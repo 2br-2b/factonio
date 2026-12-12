@@ -81,6 +81,8 @@ RESERVED_SYSTEM_DECISIONS: frozenset[str] = frozenset({
     "bootstrap_verify", "update_repo", "issue_intake_triage", "issue_intake_verify_fix", "skill_eval",
     # Owner-only: written by the countersign CLI / Desktop action (`trail.countersign`), never by an agent tool.
     "countersign_rejection",
+    # Written only by the role-drift guard in the worker's `pre_tool_call` hook (`entrypoints.agent_tools`).
+    "role_drift",
 })
 
 

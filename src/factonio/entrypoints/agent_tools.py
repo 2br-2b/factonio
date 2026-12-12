@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -88,6 +89,8 @@ from .agent_tools_workflow import (
     tool_status,
     UPDATE_REPO_TOOL,
 )
+
+logger = logging.getLogger("factonio.agent_tools")
 
 
 def runtime_actor(ctx: Any = None) -> str:
@@ -366,6 +369,59 @@ def define_handoff_directive() -> Optional[dict[str, Any]]:
     return {"action": "block", "message": define_guardrails.handoff_message(failures)}
 
 
+ROLE_DRIFT_EXEMPT_TOOL = "kanban_block"
+# Card ids whose first `role_drift` detection in this process is already on the Decision Trail. Read and written
+# under `_ROLE_DRIFT_LOCK`: parallel tool calls and delegated children run the hook on concurrent threads.
+_ROLE_DRIFT_LOGGED: set[str] = set()
+_ROLE_DRIFT_LOCK = threading.Lock()
+
+
+def _log_role_drift_once(card: define_guardrails.DefineCard,
+                         findings: tuple[define_guardrails.DriftFinding, ...]) -> None:
+    """Append the Card's one ``role_drift`` row for this process; the Card is marked only after the append succeeds."""
+    if card.card_id in _ROLE_DRIFT_LOGGED:
+        return
+    with _ROLE_DRIFT_LOCK:
+        if card.card_id in _ROLE_DRIFT_LOGGED:
+            return
+        log_decision("role_drift", phase="define", actor="worker", card_id=card.card_id,
+                     workstream=card.workstream or None, result="blocked",
+                     why="A Define Card's checkout holds modified tracked files; editing them is Build work.",
+                     evidence=define_guardrails.role_drift_evidence(findings))
+        _ROLE_DRIFT_LOGGED.add(card.card_id)
+
+
+def role_drift_directive(card_id: str) -> Optional[dict[str, Any]]:
+    """``pre_tool_call`` directive for any tool but ``kanban_block`` of the worker's own Define Card: block while one of
+    its checkouts reports a modified tracked file (``None`` for any other Card). The first detection per process
+    appends one ``role_drift`` Decision Trail row; a failed write is retried on the next call and never unblocks."""
+    card = define_guardrails.load_define_card(card_id)
+    if card is None:
+        return None
+    findings = define_guardrails.role_drift_findings(card)
+    if not findings:
+        return None
+    try:
+        _log_role_drift_once(card, findings)
+    except Exception:  # the Trail row is evidence, not the gate: the block below stands either way
+        logger.warning("role_drift Decision Trail write failed for %s", card.card_id, exc_info=True)
+    return {"action": "block", "message": define_guardrails.role_drift_message(findings)}
+
+
+def role_drift_gate(tool_name: str) -> Optional[dict[str, Any]]:
+    """`role_drift_directive` for every tool but ``kanban_block`` in a Kanban worker (``None`` with no Card id, before
+    any read); any exception blocks."""
+    card_id = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
+    if not card_id or tool_name == ROLE_DRIFT_EXEMPT_TOOL:
+        return None
+    try:
+        return role_drift_directive(card_id)
+    except Exception as exc:
+        return {"action": "block", "message": (
+            f"BLOCKED: role_drift guard failed closed: {scrub_public(str(exc))}. Call kanban_block with kind "
+            '"needs_input" and reason "role_drift: guard failed closed".')}
+
+
 def make_pre_tool_call_hook(ctx: Any) -> Callable[..., Optional[dict[str, Any]]]:
     """The ``pre_tool_call`` hook ``register`` binds to ``ctx`` (fast ``None`` for non-gated tools)."""
 
@@ -375,6 +431,9 @@ def make_pre_tool_call_hook(ctx: Any) -> Callable[..., Optional[dict[str, Any]]]
                 return policy_gate_directive(ctx, tool_name, args)
             except Exception as exc:
                 return {"action": "block", "message": f"BLOCKED: {tool_name} policy gate failed closed: {exc}"}
+        drift = role_drift_gate(tool_name)
+        if drift is not None:
+            return drift
         if tool_name in COMPLETION_BARRIER_TOOLS:
             try:
                 barrier = completion_barrier_directive(ctx, tool_name, args)

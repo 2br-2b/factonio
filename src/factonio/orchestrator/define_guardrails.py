@@ -1,7 +1,9 @@
-"""Define Card guardrails: identify the worker's Define Card and check its declared outputs before `kanban_complete`.
+"""Define Card guardrails: identify the worker's Define Card, refuse its tool calls while a checkout it can see holds
+a modified tracked file (role drift), and check its declared outputs before `kanban_complete`.
 
-Core: `define_card_from_row`, `define_handoff_failures` and `handoff_message` are pure. Shell: `load_define_card`
-reads the Card row once per process (read-only) and `read_handoff_state` reads the declared output paths.
+Core: `define_card_from_row`, `define_handoff_failures`, `handoff_message` and the `role_drift_*` formatters are
+pure. Shell: `load_define_card` reads the Card row once per process (read-only), `read_handoff_state` reads the
+declared output paths and `role_drift_findings` runs read-only `git status` in the Card's checkouts.
 """
 
 from __future__ import annotations
@@ -10,11 +12,13 @@ import functools
 import os
 import re
 import stat
+import threading
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from ..foundation.git_cli import clean_git_env, parse_status_z, run_git_ro
 from ..foundation.store_kanban import get_hermes_home_path, open_kanban_ro, resolve_kanban_db_path, task_workstream
 from ..foundation.vocabulary import contains_holdout_reference
 from ..verification.panel import classify_phase, parse_arena_tag, parse_workstream_mode
@@ -33,7 +37,15 @@ _TASK_DAG_HEADING_RE = re.compile(r"^##[ \t]+Task DAG\b.*$", re.MULTILINE)
 _SECTION_END_RE = re.compile(r"^#{1,2}[ \t]", re.MULTILINE)
 _UNIT_LINE_RE = re.compile(r"^\s*(\d+\.|[-*])\s+`[a-z0-9][a-z0-9-]*`", re.MULTILINE)
 _SAFE_SUFFIX_RE = re.compile(r"\.[A-Za-z0-9]{1,10}")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 HANDOFF_PREFIX = "BLOCKED: kanban_complete define handoff:"
+ROLE_DRIFT_PREFIX = "BLOCKED: role_drift:"
+ROLE_DRIFT_SCRATCH_DEPTH = 3
+ROLE_DRIFT_MAX_FILES = 10
+_WALK_SKIP_DIRS = frozenset({"node_modules"})
+_CARD_LOAD_LOCK = threading.Lock()
+# One checkout that reports modified tracked files: ``(checkout path, sorted paths relative to it)``.
+DriftFinding = tuple[Path, tuple[str, ...]]
 
 
 @dataclass(frozen=True)
@@ -97,8 +109,10 @@ def define_card_from_row(row: Mapping[str, Any], *, scratch_root: Path) -> Optio
 
 def load_define_card(card_id: str) -> Optional[DefineCard]:
     """The worker's Define Card, read once per process from ``kanban.db`` (read-only). ``None`` when the database
-    file or the row is absent or the Card is not a Define Card; any other error propagates (not cached)."""
-    return _cached_define_card(str(resolve_kanban_db_path()), str(get_hermes_home_path()), card_id)
+    file or the row is absent or the Card is not a Define Card; any other error propagates (not cached). Lookups are
+    serialised so concurrent first calls (parallel tool calls, delegated children) read the row once."""
+    with _CARD_LOAD_LOCK:
+        return _cached_define_card(str(resolve_kanban_db_path()), str(get_hermes_home_path()), card_id)
 
 
 @functools.lru_cache(maxsize=64)
@@ -277,3 +291,97 @@ def read_handoff_state(card: DefineCard) -> HandoffState:
         report_ok=_nonempty_readable(card.report_path),
         scenario_entries=_scan_scenarios(card.scenario_dir),
     )
+
+
+# --- pure role-drift messages ----------------------------------------------------------------------------------
+
+
+def _shown(text: str) -> str:
+    """``text`` with each C0/C1 control, DEL and Unicode line or paragraph separator escaped (``\\xNN``, or
+    ``\\uNNNN`` above U+00FF), so a path can never split a refusal line, ``str.splitlines()`` included."""
+    return _CONTROL_CHAR_RE.sub(lambda m: f"\\x{ord(m.group()):02x}" if ord(m.group()) < 0x100
+                                else f"\\u{ord(m.group()):04x}", text)
+
+
+def _drift_entry(checkout: Path, files: tuple[str, ...]) -> str:
+    more = len(files) - ROLE_DRIFT_MAX_FILES
+    shown = ", ".join(_shown(f) for f in files[:ROLE_DRIFT_MAX_FILES])
+    return f"{_shown(str(checkout))}: {shown}" + (f" (+{more} more)" if more > 0 else "")
+
+
+def role_drift_reason(findings: tuple[DriftFinding, ...]) -> str:
+    """The ``kanban_block`` reason the refusal hands the worker."""
+    return "role_drift: " + "; ".join(_drift_entry(checkout, files) for checkout, files in findings)
+
+
+def role_drift_message(findings: tuple[DriftFinding, ...]) -> str:
+    total = sum(len(files) for _, files in findings)
+    lines = "\n".join(f"- {_drift_entry(checkout, files)}" for checkout, files in findings)
+    return (f"{ROLE_DRIFT_PREFIX} this Define Card's checkouts hold {total} modified tracked file(s). Editing tracked "
+            f"files is Build work.\n{lines}\n"
+            'Stop now. Call kanban_block with kind "needs_input" and this reason:\n'
+            f"{role_drift_reason(findings)}\n"
+            "Every tool except kanban_block stays refused while these files are modified.")
+
+
+def role_drift_evidence(findings: tuple[DriftFinding, ...]) -> dict[str, Any]:
+    """Decision Trail ``evidence`` of a ``role_drift`` row (files capped like the refusal, ``count`` uncapped)."""
+    return {"checkouts": [{"path": str(checkout), "files": list(files[:ROLE_DRIFT_MAX_FILES]), "count": len(files)}
+                          for checkout, files in findings],
+            "total": sum(len(files) for _, files in findings)}
+
+
+# --- shell: read the Card's checkouts --------------------------------------------------------------------------
+
+
+def scratch_checkouts(scratch: Path) -> list[Path]:
+    """Every directory at depth 0 to `ROLE_DRIFT_SCRATCH_DEPTH` under ``scratch`` holding a ``.git`` entry (of any
+    type, so a broken one fails `git status` closed). The walk never descends into a checkout or ``node_modules`` and
+    never follows a symlink, ``scratch`` itself included; an absent ``scratch`` (or a directory removed mid-walk)
+    yields nothing, any other `OSError` propagates."""
+    found: list[Path] = []
+    pending = [] if scratch.is_symlink() else [(scratch, 0)]
+    while pending:
+        directory, depth = pending.pop()
+        try:
+            with os.scandir(directory) as listing:
+                entries = list(listing)
+        except FileNotFoundError:
+            continue
+        if any(entry.name == ".git" for entry in entries):
+            found.append(directory)
+        elif depth < ROLE_DRIFT_SCRATCH_DEPTH:
+            pending.extend((Path(entry.path), depth + 1) for entry in entries
+                           if entry.name not in _WALK_SKIP_DIRS and entry.is_dir(follow_symlinks=False))
+    return sorted(found)
+
+
+def _modified_tracked_files(checkout: Path) -> tuple[str, ...]:
+    """``git status`` of ``checkout`` itself: an absolute directory holding its own ``.git`` entry (a gitfile for a
+    linked worktree or submodule). Git is pointed at it explicitly, so neither parent discovery nor the checkout's
+    ``core.worktree`` / ``core.bare`` can make it read another tree, and the command line overrides the checkout's
+    ``core.fsmonitor`` hook and submodule ``ignore`` settings, which could hide a modification. Anything else raises
+    before git runs."""
+    if not checkout.is_absolute():
+        raise RuntimeError(f"checkout path {checkout} is not absolute")
+    try:
+        os.lstat(checkout / ".git")
+    except FileNotFoundError:
+        raise RuntimeError(f"{checkout} is not a git checkout (no .git entry)") from None
+    proc = run_git_ro(["-c", "core.fsmonitor=false", f"--git-dir={checkout / '.git'}", f"--work-tree={checkout}",
+                       "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=untracked"],
+                      cwd=checkout, env=clean_git_env(), text=False)
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip() or f"exit {proc.returncode}"
+        raise RuntimeError(f"git status in {checkout} failed: {detail}")
+    # Bytes, not text mode: universal newlines would report a carriage return in a file name as a newline.
+    return tuple(sorted({path for _, path in parse_status_z(proc.stdout.decode("utf-8"))}))
+
+
+def role_drift_findings(card: DefineCard) -> tuple[DriftFinding, ...]:
+    """Each of the Card's checkouts (its workspace, then `scratch_checkouts`) whose ``git status`` reports a
+    modified or staged tracked file. A non-zero git exit raises."""
+    checkouts = [card.workspace] if card.workspace is not None else []
+    checkouts += [c for c in scratch_checkouts(card.scratch) if c not in checkouts]
+    findings = ((checkout, _modified_tracked_files(checkout)) for checkout in checkouts)
+    return tuple((checkout, files) for checkout, files in findings if files)

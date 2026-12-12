@@ -30,10 +30,13 @@ HAND_VERIFY_MD = (
 
 
 def _git(repo: Path, *args: str) -> str:
+    """``git`` in ``repo``, never redirected by an inherited ``GIT_DIR``-style variable (a caller's Git hook)."""
+    from factonio.foundation.git_cli import clean_git_env
+
     proc = subprocess.run(
         ["git", "-c", "user.name=Factonio Test", "-c", "user.email=test@example.com",
          "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", *args],
-        cwd=str(repo), capture_output=True, text=True, check=True,
+        cwd=str(repo), capture_output=True, text=True, check=True, env=clean_git_env(),
     )
     return proc.stdout.strip()
 
