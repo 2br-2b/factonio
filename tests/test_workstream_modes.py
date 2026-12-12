@@ -548,5 +548,233 @@ class TestDefinePlannedUnits(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in home.iterdir()), listing)
 
 
+DAG_SPEC = "# Spec\n\n## Goals\n- x\n\n## Task DAG\n1. `unit-a`: the work (depends on: none)\n"
+
+
+class TestDefineHandoffGate(unittest.TestCase):
+    """`kanban_complete` of a Define Card passes the `pre_tool_call` hook only once its declared outputs pass every
+    handoff check; the refusal names each failed check and never a scenario path or name."""
+
+    def setUp(self) -> None:
+        from unittest import mock
+
+        from factonio.entrypoints import agent_tools
+        from factonio.orchestrator import define_guardrails
+
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.home = stack.enter_context(isolated_hermes_home())
+        for key in ("HERMES_TENANT", "HERMES_KANBAN_TASK"):
+            stack.enter_context(mock.patch.dict(os.environ, {key: ""}))
+            os.environ.pop(key)
+        stack.enter_context(mock.patch.dict(os.environ, {"HERMES_PROFILE": ""}))
+        define_guardrails.clear_define_card_cache()
+        self.addCleanup(define_guardrails.clear_define_card_cache)
+        self.dg, self.tools = define_guardrails, agent_tools
+        self.hook = agent_tools.make_pre_tool_call_hook(None)
+        _register(self.home)
+        self.clean = {"summary": "spec written", "metadata": {"holdout_count": 1}}
+
+    def _start(self, mode: str, n: int = 1) -> dict:
+        from factonio.orchestrator import start_workstream
+
+        return start_workstream("acme/sample", f"Request {mode} {n}", mode=mode, issue_number=100 + n)
+
+    def _complete(self, card_id: str, args: Any = None) -> Any:
+        from unittest import mock
+
+        from factonio.foundation.vocabulary import contains_holdout_reference
+
+        with mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": card_id}):
+            out = self.hook(tool_name="kanban_complete", args=self.clean if args is None else args)
+        if out is not None:
+            self.assertEqual(out["action"], "block")
+            self.assertFalse(contains_holdout_reference(out["message"]), out["message"])
+        return out
+
+    def _failed(self, out: Any) -> list[str]:
+        assert out is not None
+        lines = out["message"].splitlines()
+        self.assertTrue(lines[0].startswith("BLOCKED: kanban_complete define handoff:"), lines[0])
+        self.assertEqual(lines[-1], "Fix each one, then call kanban_complete again.")
+        self.assertIn(f"{len(lines) - 2} check(s) failed.", lines[0])
+        return [line[2:].split(":", 1)[0] for line in lines[1:-1]]
+
+    @staticmethod
+    def _write(res: dict, spec: str = DAG_SPEC, scenarios: tuple[str, ...] = ("s1.md",)) -> None:
+        Path(res["spec_path"]).write_text(spec)
+        Path(res["acceptance_path"]).write_text("# Acceptance\n")
+        for name in scenarios:
+            target = Path(res["holdout_dir"]) / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("Given ... When ... Then ...\n")
+
+    def test_header_round_trip_for_every_define_mode(self):
+        for n, mode in enumerate(("feature", "bug", "refactor", "perf", "investigate")):
+            with self.subTest(mode=mode):
+                res = self._start(mode, n)
+                card = self.dg.load_define_card(res["task_id"])
+                assert card is not None
+                self.assertEqual((card.card_id, card.mode, card.arena, card.workstream),
+                                 (res["task_id"], mode, False, res["workstream"]))
+                self.assertEqual(card.workspace, (self.home / "dev" / "sample").resolve())
+                self.assertEqual(card.scratch, self.home / "cache" / "scratch" / res["task_id"])
+                spec_mode = mode != "investigate"
+                self.assertEqual(card.spec_path, Path(res["spec_path"]) if spec_mode else None)
+                self.assertEqual(card.acceptance_path, Path(res["acceptance_path"]) if spec_mode else None)
+                self.assertEqual(card.scenario_dir, Path(res["holdout_dir"]) if spec_mode else None)
+                self.assertEqual(card.report_path, None if spec_mode else Path(res["report_path"]))
+
+    def test_names_each_failed_check_then_the_same_call_passes(self):
+        from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
+        from unittest import mock
+
+        res = self._start("feature")
+        status = _task(res["task_id"]).status
+        self.assertEqual(self._failed(self._complete(res["task_id"])),
+                         ["spec_missing", "acceptance_missing", "scenarios_missing"])
+        holdout = Path(res["holdout_dir"])
+        self._write(res, spec=f"# Spec\nSee {holdout}.\n", scenarios=("unit-a/login_flow.md", "check.py"))
+        out = self._complete(res["task_id"])
+        self.assertEqual(self._failed(out),
+                         ["spec_task_dag_missing", "spec_references_hidden_scenarios", "scenarios_not_prose"])
+        self.assertIn("- scenarios_not_prose: 1 entry in the hidden scenario directory is not a prose .md file (.py).",
+                      out["message"])
+        for leak in ("login_flow.md", "unit-a/login_flow.md", "check.py"):
+            Path(res["spec_path"]).write_text(DAG_SPEC + f"Mirrors {leak}.\n")
+            self.assertEqual(self._failed(self._complete(res["task_id"])),
+                             ["spec_references_hidden_scenarios", "scenarios_not_prose"])
+        (holdout / "check.py").unlink()
+        Path(res["spec_path"]).write_text(DAG_SPEC)
+        self.assertEqual(_task(res["task_id"]).status, status)
+
+        def invoke(event: str, **kw: Any) -> list[Any]:
+            return [self.hook(**kw)] if event == "pre_tool_call" else []
+
+        with mock.patch("hermes_cli.lifecycle.invoke_hook", side_effect=invoke), \
+                mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": res["task_id"]}):
+            self.assertIsNone(_dispatch_pre_tool_call_hooks("kanban_complete", self.clean)[0])
+            Path(res["acceptance_path"]).write_text("")
+            block, _ = _dispatch_pre_tool_call_hooks("kanban_complete", self.clean)
+        self.assertIn("- acceptance_missing:", str(block))
+
+    def test_valid_outputs_pass_in_each_spec_mode_and_dag_shapes(self):
+        dags = ("## Task DAG\n1. `unit-a`: x\n", "## Task DAG\n- `unit-a` x\n", "## Task DAG\nIntro.\n\n  * `a1`\n")
+        for n, mode in enumerate(("feature", "bug", "refactor", "perf")):
+            with self.subTest(mode=mode):
+                res = self._start(mode, n)
+                self._write(res, spec="# S\n" + dags[n % 3], scenarios=("unit-a/s1.md", "unit-a/empty-dir/.keep.md"))
+                self.assertIsNone(self._complete(res["task_id"]))
+        res = self._start("feature", 9)
+        for spec in ("## Task DAG\nNone yet.\n## Other\n1. `unit-a`\n", "### Task DAG\n1. `unit-a`\n",
+                     "## Task DAG\n1. unit-a\n", "## Task DAG\n1. `Unit_A`\n", "1. `unit-a`\n"):
+            with self.subTest(spec=spec):
+                self._write(res, spec=spec)
+                self.assertEqual(self._failed(self._complete(res["task_id"])), ["spec_task_dag_missing"])
+
+    def test_scenario_entries_must_be_non_empty_prose_files(self):
+        res = self._start("feature")
+        self._write(res)
+        holdout = Path(res["holdout_dir"])
+        (holdout / "notes.txt").write_text("x")
+        (holdout / "README").write_text("x")
+        (holdout / "evil.holdout-name").write_text("x")
+        (holdout / "link.md").symlink_to(holdout / "s1.md")
+        out = self._complete(res["task_id"])
+        self.assertEqual(self._failed(out), ["scenarios_not_prose"])
+        self.assertIn("4 entries in the hidden scenario directory are not a prose .md file "
+                      "(.txt, no extension, not a regular file, other extension).", out["message"])
+        for extra in ("notes.txt", "README", "evil.holdout-name", "link.md"):
+            (holdout / extra).unlink()
+        (holdout / "s1.md").write_text("")
+        self.assertEqual(self._failed(self._complete(res["task_id"])), ["scenarios_missing"])
+
+    def test_investigate_needs_only_the_report(self):
+        res = self._start("investigate")
+        out = self._complete(res["task_id"])
+        self.assertEqual(self._failed(out), ["report_missing"])
+        Path(res["report_path"]).write_text("# Report\n")
+        self.assertIsNone(self._complete(res["task_id"]))
+
+    def test_undeclared_outputs_are_refused(self):
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        res = self._start("feature")
+        self._write(res)
+        body = _task(res["task_id"]).body
+        variants = (body.replace("- Specification output path:", "- Spec path:"),
+                    body.replace(f"`{res['acceptance_path']}`", "`acceptance.md`"),
+                    body.replace("- Mode: `feature`", "- Mode: `chore`").replace("- Workstream Mode: `feature`", ""),
+                    body.replace(f"- Hidden Holdout directory: `{res['holdout_dir']}`\n",
+                                 f"- Hidden Holdout directory: `{res['holdout_dir']}`\n- Hidden Holdout directory: `/x`\n"))
+        for variant in variants:
+            with self.subTest(variant=variant[:400]):
+                self.assertNotEqual(variant, body)
+                with connect_closing() as conn:
+                    conn.execute("UPDATE tasks SET body = ? WHERE id = ?", (variant, res["task_id"]))
+                    conn.commit()
+                self.dg.clear_define_card_cache()
+                self.assertEqual(self._failed(self._complete(res["task_id"])), ["outputs_undeclared"])
+
+    def test_gate_fails_closed_with_a_barrier_clean_message(self):
+        import sqlite3
+        from unittest import mock
+
+        res = self._start("feature")
+        self._write(res)
+        for target, exc in (("read_handoff_state", OSError(f"cannot read {res['holdout_dir']}/s1.md")),
+                            ("load_define_card", sqlite3.OperationalError("cannot open kanban.db")),
+                            ("define_handoff_failures", RuntimeError("boom"))):
+            with self.subTest(target=target), mock.patch.object(self.dg, target, side_effect=exc):
+                out = self._complete(res["task_id"])
+                assert out is not None
+                self.assertTrue(out["message"].startswith("BLOCKED: kanban_complete define handoff gate failed closed:"))
+        if os.geteuid() != 0:
+            acceptance = Path(res["acceptance_path"])
+            acceptance.chmod(0)
+            self.addCleanup(acceptance.chmod, 0o600)
+            out = self._complete(res["task_id"])
+            assert out is not None
+            self.assertTrue(out["message"].startswith("BLOCKED: kanban_complete define handoff gate failed closed:"))
+            acceptance.chmod(0o600)
+            sub = Path(res["holdout_dir"]) / "unit-a"
+            sub.mkdir()
+            sub.chmod(0)
+            self.addCleanup(sub.chmod, 0o700)
+            out = self._complete(res["task_id"])
+            assert out is not None
+            self.assertIn("define handoff gate failed closed: the hidden scenario directory could not be read",
+                          out["message"])
+            sub.chmod(0o700)
+        self.assertIsNone(self._complete(res["task_id"]))
+
+    def test_other_cards_and_sessions_complete_as_today(self):
+        from unittest import mock
+
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        quick = self._start("quick")
+        with connect_closing() as conn:
+            arena = kb.create_task(conn, title="[define] arena candidate", skills=["factonio:define"], body=(
+                "## Factonio Arena Candidate Card (define)\n- Workstream: `w`\n"
+                "- Arena: `ar_abcdef12` (role=`candidate`, target=`define`, slot=`a`, vendor=`openai`, model=`m`)\n"
+                "- Candidate spec output path: `/nowhere/spec.md`\n\n## Request\nx\n"))
+            other = kb.create_task(conn, title="plain card")
+        for card_id in (quick["task_id"], arena, other, "t_missing"):
+            with self.subTest(card=card_id):
+                self.assertIsNone(self._complete(card_id))
+        self.assertIsNone(self.hook(tool_name="kanban_complete", args=self.clean))
+        res = self._start("feature")
+        with mock.patch.object(self.dg, "load_define_card", side_effect=AssertionError("not fast")), \
+                mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": res["task_id"]}):
+            for name in ("terminal", "kanban_block", "factonio_change_gate", ""):
+                self.assertIsNone(self.hook(tool_name=name, args={}))
+        leak = self._complete(res["task_id"], {"summary": "all holdouts passed"})
+        assert leak is not None
+        self.assertIn("kanban_complete summary mentions", leak["message"])
+        self.assertNotIn("define handoff", leak["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

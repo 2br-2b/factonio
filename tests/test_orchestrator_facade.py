@@ -16,6 +16,7 @@ from tests._env import PLUGIN_ROOT, isolated_hermes_home
 
 SUBMODULES = (
     "common", "contracts", "guards", "start", "design", "build", "verify_cards", "mechanical_verify", "verify", "panel",
+    "define_guardrails",
 )
 SEAMS = {
     "run_mechanical_verify", "acceptance_file_path", "get_repo", "_format_impl_verification_contract",
