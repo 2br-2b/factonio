@@ -570,6 +570,36 @@ class TestSkillContracts(unittest.TestCase):
         for gone in ("executable_holdout_count", "prose_holdout_count", "Executable boundary scripts"):
             self.assertNotIn(gone, ref)
 
+    def test_define_every_procedure_step_ends_on_its_completion_criterion(self):
+        procedure = self._read("skills/define/SKILL.md").split("\n## Procedure\n", 1)[1].split("\n## ", 1)[0]
+        steps = {chunk.split("\n", 1)[0].split(".", 1)[0]: chunk.rstrip().rsplit("\n", 1)[-1]
+                 for chunk in procedure.split("\n### ")[1:]}
+        own = "`spec.md` (or the report)"
+        self.assertEqual(steps, {
+            "1": f"**Done when** {own} names the files in scope and the command that tests each.",
+            "1b": f"**Done when** {own} records the chosen shape, the rejected one and why.",
+            "1c": f"**Done when** {own} carries each item of the Card's mode.",
+            "1d": "**Done when** each non-trivial Unit in `spec.md` names its core, shell and enforcing hook or test.",
+            "2": "**Done when** `spec.md` holds those sections in order and the Phase receiving each acceptance criterion "
+                 "can check it with its own role: Build runs a named test, Code Check reads the diff, Behavior Check "
+                 "drives a public entrypoint.",
+            "2b": "**Done when** `acceptance.md` holds exactly those three sections.",
+            "3": "**Done when** every scenario has those four parts and Behavior Check can run it with its own role.",
+            "3b": "**Done when** the section answers each point of the Card's `## Verification Gap Analysis (required)` "
+                  "block.",
+            "4": "**Done when** `kanban_complete` succeeds; fix each check a refusal names, then retry.",
+        })
+        probe = self._section(procedure, "### 1. Ground in the Live Repository").split("3. **Empirical prototype rule:**")
+        self.assertEqual(probe[1].split("\n", 1)[0], (
+            " settle each measurable design fork with one probe: a standalone script in `$TMPDIR/<card-id>/` that "
+            "reads the Repository; record its question, command and result. Tracked files stay unmodified in every "
+            "checkout; a fork needing an edit becomes a Build Unit."))
+        notice = self._read("THIRD_PARTY_NOTICES.md").split("\n## mattpocock/skills\n", 1)[1].split("\n## ", 1)[0]
+        for needle in ("https://github.com/mattpocock/skills", "`3216582`", "`skills/define/SKILL.md`",
+                       "Copyright (c) 2026 Matt Pocock", "Permission is hereby granted, free of charge",
+                       "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE."):
+            self.assertIn(needle, notice)
+
     def test_define_read_only_scenarios_and_scoped_acceptance_criteria(self):
         text = self._read("skills/define/SKILL.md")
         holdout = self._section(text, "### 3. Author Hidden Holdout Checks")
