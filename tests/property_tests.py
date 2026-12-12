@@ -24,6 +24,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unicodedata
 import urllib.parse
 from pathlib import Path
 from typing import Any, Optional
@@ -2985,6 +2986,314 @@ class TestStorageAdvisoryProperties(unittest.TestCase):
     def test_memory_backed_mount_is_total(self, text: str, path: str) -> None:
         self.assertIn(harness_profiles.memory_backed_mount(text, path), (None, True, False))
 
+
+
+# --- Cold sidebar read: every fast path equals the base implementation it replaces ----------------------------------
+# Each `_base_*` oracle below is the pre-optimization implementation, kept verbatim over the unchanged primitives.
+stamps = _load("verification.panel_parts.stamps")
+refs = _load("verification.panel_parts.refs")
+audit = _load("trail.audit")
+trail_store = _load("trail.store")
+ledger = _load("projections.ledger")
+ws_core = _load("metrics.workstream_summary.core")
+card_memo = _load("metrics.card_memo")
+_BASE_SECTION_HEADING_RE = re.compile(r"^[ \t]*##(?:[ \t]|$)", re.MULTILINE)
+COLD_PIECES = st.sampled_from([
+    "\r", "\n", "\r\n", "\t", " ", "  ", "#", "##", "## ", "##\t", " ## x", "###", "!", "/", "x", "ab", "`", "_", "-",
+    "## Request", "## unit", "## Brief\n", "- Unit: ", "- Unit: `u-1`", "- Unit: u-2", "- Unit: bad slug", "- Unit: `holdout`",
+    "https://", "https://github.com/", "/pull/", "https://gitlab.example/g/sub/r/-/merge_requests/4", "/-/merge_requests/",
+    "https://github.com/o/r/pull/7", "o/r#12", "g/s/r!3", "a/b#0", "[x](https://github.com/o/r/pull/9)", "(o/r#5)",
+    "- Mode: `perf`", "- Workstream Mode: `investigate`", "- Investigation report path: `r.md`", " Contract (",
+    "## Performance Contract (benchmark-checklist)", "## Investigation Contract (read-only)", "[define] [investigate]",
+    "holdout", "HOLDOUT/s1.md", "h\u200bo\u200bldout", "ｈｏｌｄｏｕｔ", "ho\x1b[31mldout", "\x1b]0;x\x07", "\x1b", "\x00",
+    "\x07", "\x7f", "\x85", "\u2028", "\u00a0", "é", "ſ", "\u212a", "\ud800", "~/", "C:\\x", "\\", ".hermes", "HERMES_HOME",
+    "Plugin-Data", "/home/u", "=/tmp/x", "skip", " test", "skip-test", "Skip_Gate", "gate_loosening", "checks_skipped",
+    "force merge", "raise\ttimeout", "\\u0076", '"verdict"', "decision_kind", "factonio:build", "FACTONIO:VERIFY-CODE",
+])
+COLD_TEXT = st.lists(st.one_of(COLD_PIECES, st.text(max_size=4)), max_size=14).map("".join)
+
+
+def _base_card_header_block(body: Any) -> str:
+    if not isinstance(body, str):
+        return ""
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    if stamps._UNTRUSTED_HEADING_RE.match(text):
+        return ""
+    cut = next((m.start() for m in _BASE_SECTION_HEADING_RE.finditer(text) if m.start() > 0), len(text))
+    return text[:cut]
+
+
+def _base_pr_ref_from_text(task: dict[str, Any]) -> Optional[dict[str, Any]]:
+    blob = f"{task.get('title') or ''}\n{task.get('body') or ''}\n{task.get('result') or ''}"
+    for tok in refs._TEXT_TOKEN_RE.finditer(blob):
+        found = refs._change_url_target((tok.group(1) or tok.group(0)).strip(refs._TOKEN_WRAPPERS))
+        if found:
+            return found
+    for word in blob.split():
+        m_ref = refs._PR_REF_RE.search(word.partition("://")[0])
+        if m_ref:
+            return refs._change_target(m_ref.group(1), int(m_ref.group(2)), None)
+    return None
+
+
+def _base_parse_json_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(x) for x in raw]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return [str(x) for x in parsed]
+        except ValueError:
+            pass
+    return []
+
+
+def _base_unit_slug_anywhere(text: Any) -> Optional[str]:
+    if not isinstance(text, str):
+        return None
+    raws = [m.group(1) for regex in (stamps.UNIT_STAMP_RE, stamps.UNIT_BARE_RE) for m in regex.finditer(text)]
+    slugs = {verification._unit_or_none(raw) for raw in raws}
+    return slugs.pop() if len(slugs) == 1 and None not in slugs else None
+
+
+def _base_mode_from_headings(body: str) -> Optional[str]:
+    lines = {line.rstrip() for line in body.splitlines()}
+    return next((k for heading, k in stamps.MODE_HEADINGS if heading in lines), None)
+
+
+def _base_parse_workstream_mode(task: dict[str, Any], runs: Optional[list[dict[str, Any]]] = None
+                                ) -> Optional[dict[str, Any]]:
+    body = str(task.get("body") or "")
+    header = _base_card_header_block(body)
+    m = verification._MODE_LINE_RE.search(header)
+    if m and m.group(1) in vocabulary.WORKSTREAM_MODES:
+        mode: Optional[str] = m.group(1)
+    elif "[define] [investigate]" in str(task.get("title") or "").lower():
+        mode = "investigate"
+    else:
+        mode = _base_mode_from_headings(body)
+    if mode is None:
+        return None
+    report_path = None
+    if mode == "investigate":
+        rm = verification._REPORT_LINE_RE.search(header)
+        if rm:
+            report_path = rm.group(1).strip()
+        elif runs:
+            meta_path = refs.parse_json_dict(runs[-1].get("metadata")).get("report_path")
+            report_path = meta_path.strip() if isinstance(meta_path, str) and meta_path.strip() else None
+    return {"mode": mode, "report_path": report_path}
+
+
+def _base_normalize_card_phase(phase: Any) -> str:
+    key = vocabulary._phase_key(phase, "phase")
+    key = vocabulary.CARD_PHASE_ALIASES.get(key, key)
+    if key not in vocabulary.CARD_PHASES:
+        raise ValueError(key)
+    return key
+
+
+def _base_metadata_verdict(runs: list[dict[str, Any]]) -> Optional[str]:
+    last = runs[-1] if runs else {}
+    verdict = str(refs.parse_json_dict(last.get("metadata")).get("verdict") or "").strip().lower()
+    return "inconclusive" if verdict in vocabulary.INCONCLUSIVE_VERDICTS else verdict or None
+
+
+def _base_has_holdout_reference(text: str) -> bool:
+    return bool(vocabulary.HOLDOUT_RE.search(vocabulary.fold_text(text))
+                or vocabulary.HOLDOUT_RE.search(vocabulary.fold_text_plain(text)))
+
+
+def _base_public_key(key: Any) -> bool:
+    return not _base_has_holdout_reference(str(key)) and (not isinstance(key, str) or _base_is_utf8_text(key))
+
+
+def _base_is_utf8_text(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _base_scrub_public(value: Any) -> Any:
+    if isinstance(value, str):
+        if _base_has_holdout_reference(str(value or "")):
+            return vocabulary.HOLDOUT_REDACTED
+        return value if _base_is_utf8_text(value) else value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _base_scrub_public(v) for k, v in value.items() if _base_public_key(k)}
+    if isinstance(value, (list, tuple)):
+        return [_base_scrub_public(v) for v in value]
+    return value
+
+
+def _base_is_host_path_value(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return bool(vocabulary._HOST_PATH_START_RE.match(text) or vocabulary._HOST_PATH_MARKER_RE.search(text)
+                or vocabulary._HOST_PATH_TOKEN_RE.search(text))
+
+
+def _base_clip_line(value: Any, limit: int) -> Optional[str]:
+    if not isinstance(value, str) or _base_has_holdout_reference(value):
+        return None
+    folded = "".join(" " if ch.isspace() or unicodedata.category(ch)[0] == "C" else ch for ch in value)
+    s = re.sub(" +", " ", folded).strip()
+    return f"{s[:limit - 1].rstrip()}…" if len(s) > limit else s or None
+
+
+def _base_clean_token(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or any(ch.isspace() or unicodedata.category(ch).startswith("C") for ch in text):
+        return None
+    return text
+
+
+def _base_norm_token_text(text: str) -> str:
+    return re.sub(r"[\s\-]+", "_", text.lower())
+
+
+def _base_gate_loosening_tokens(row: dict[str, Any], evidence: Any, decision_l: str, result_l: str) -> list[str]:
+    if audit._receipt_gate_check_exempt(evidence, decision_l, result_l):
+        evidence = {k: v for k, v in evidence.items() if k != "gate_loosening"}
+    if audit._is_non_enacting(decision_l.strip(), result_l):
+        keys = {_base_norm_token_text(str(k)) for k, v in evidence.items() if audit._truthy_flag(v)}
+        return [t for t in vocabulary.GATE_LOOSENING_TOKENS if _base_norm_token_text(t) in keys]
+    asserted = {k: v for k, v in evidence.items() if v is not None and v is not False}
+    haystack = _base_norm_token_text(" ".join([str(row["decision"] or ""), str(row["why"] or ""),
+                                               str(row["result"] or ""), json.dumps(asserted, sort_keys=True, default=str)]))
+    return [t for t in vocabulary.GATE_LOOSENING_TOKENS if _base_norm_token_text(t) in haystack]
+
+
+def _either(fn: Any, *args: Any) -> Any:
+    try:
+        return ("ok", fn(*args))
+    except ValueError as exc:
+        return ("raises", type(exc))
+
+
+COLD_EVIDENCE_VALUES = st.one_of(st.none(), st.booleans(), st.integers(-2, 3), COLD_TEXT,
+                                 st.just({"loosened": False}), st.just({"loosened": True}),
+                                 st.lists(COLD_TEXT, max_size=2), st.dictionaries(COLD_TEXT, COLD_TEXT, max_size=2))
+COLD_EVIDENCE = st.dictionaries(st.one_of(COLD_PIECES, COLD_TEXT), COLD_EVIDENCE_VALUES, max_size=5)
+COLD_DECISIONS = st.sampled_from(["mechanical_verify", "deterministic_verify", "note", "correction", "spawn_build",
+                                  "verify_panel_consensus", "merge_pr", "skip_design_phase", "Force-Merge", ""])
+COLD_RESULTS = st.sampled_from(["pass", "fail", "pending", "refused", "reject", "", " Escalate "])
+
+
+class TestColdReadFastPathProperties(unittest.TestCase):
+    """Every cold-read fast path returns exactly what the base implementation returns, for every input."""
+
+    @BOUNDED
+    @given(body=st.one_of(COLD_TEXT, st.none(), st.integers()), title=COLD_TEXT, result=COLD_TEXT,
+           skills=st.one_of(COLD_TEXT, st.lists(COLD_TEXT, max_size=2).map(json.dumps),
+                            COLD_TEXT.map(lambda t: f'["{t}"]'), st.lists(COLD_TEXT, max_size=2)))
+    def test_card_header_and_stamp_parsers_match_base(self, body: Any, title: str, result: str, skills: Any) -> None:
+        self.assertEqual(stamps.card_header_block(body), _base_card_header_block(body))
+        self.assertEqual(verification.unit_slug_anywhere(body), _base_unit_slug_anywhere(body))
+        self.assertEqual(stamps.parse_json_list(skills), _base_parse_json_list(skills))
+        text = body if isinstance(body, str) else ""
+        task = {"id": "t1", "title": title, "body": text, "result": result, "skills": skills}
+        self.assertEqual(refs.pr_ref_from_text(task), _base_pr_ref_from_text(task))
+        self.assertEqual(verification.parse_workstream_mode(task), _base_parse_workstream_mode(task))
+        # Reusing a header must preserve the full-body fallback parsers.
+        runs = [{"id": 1, "metadata": json.dumps({"verdict": result})}]
+        self.assertEqual(card_memo.targets_once(task, runs, {}), verification.card_targets(task, runs))
+        self.assertEqual(card_memo.workstream_mode_once(task, runs, {}), verification.parse_workstream_mode(task, runs))
+
+    @BOUNDED
+    @given(raw=st.one_of(COLD_TEXT, st.dictionaries(st.sampled_from(["verdict", "x"]), COLD_TEXT).map(json.dumps),
+                         st.just('{"\\u0076erdict": "reject"}'), st.none(), st.just({"verdict": " Inconclusive "})),
+           outcome=st.sampled_from([None, "", "changes_requested", "inconclusive", "done"]),
+           phase=st.sampled_from(["build", "verify-code", "verify-behavior", "define", "other"]),
+           status=st.sampled_from(["done", "running", "blocked"]))
+    def test_metadata_verdict_matches_base(self, raw: Any, outcome: Any, phase: str, status: str) -> None:
+        runs = [{"metadata": raw, "outcome": outcome}]
+        self.assertEqual(verification._metadata_verdict(runs), _base_metadata_verdict(runs))
+
+    @BOUNDED
+    @given(text=COLD_TEXT, limit=st.integers(1, 12), value=JSON_VALUES)
+    def test_barrier_and_text_helpers_match_base(self, text: str, limit: int, value: Any) -> None:
+        self.assertEqual(vocabulary.contains_holdout_reference(text), _base_has_holdout_reference(text))
+        self.assertEqual(vocabulary.has_holdout_reference(text), _base_has_holdout_reference(text))
+        self.assertEqual(vocabulary.is_utf8_text(text), _base_is_utf8_text(text))
+        self.assertEqual(vocabulary._public_key(text), _base_public_key(text))
+        self.assertEqual(vocabulary.is_host_path_value(text), _base_is_host_path_value(text))
+        self.assertEqual(vocabulary.norm_token_text(text), _base_norm_token_text(text))
+        self.assertEqual(ws_core.clip_line(text, limit), _base_clip_line(text, limit))
+        self.assertEqual(summaries_core._clean_token(text), _base_clean_token(text))
+        for phase in (text, text.strip().lower(), *vocabulary.CARD_PHASES, *vocabulary.CARD_PHASE_ALIASES):
+            self.assertEqual(_either(vocabulary.normalize_card_phase, phase), _either(_base_normalize_card_phase, phase))
+        self.assertEqual(audit.phase_family(text), re.split(r"[-:_./ ]", text.strip().lower(), maxsplit=1)[0])
+        for item in (value, {text: [value, text]}, [text, {"k": text}]):
+            self.assertEqual(json.dumps(vocabulary.scrub_public(item), sort_keys=True),
+                             json.dumps(_base_scrub_public(item), sort_keys=True))
+
+    @BOUNDED
+    @given(decision=COLD_DECISIONS, why=COLD_TEXT, result=COLD_RESULTS, evidence=COLD_EVIDENCE,
+           ascii_only=st.booleans(), malformed=st.booleans())
+    def test_gate_loosening_tokens_match_base(self, decision: str, why: str, result: str, evidence: dict[str, Any],
+                                              ascii_only: bool, malformed: bool) -> None:
+        try:
+            raw_json = json.dumps(evidence, ensure_ascii=ascii_only)
+        except (TypeError, ValueError):
+            return
+        raw_json = raw_json[:-1] if malformed else raw_json
+        decoded = trail_store.decode_evidence(raw_json)
+        row = {"id": "d1", "decision": decision, "why": why, "result": result, "evidence": decoded}
+        decision_l, result_l = decision.lower(), result.strip().lower()
+        found = audit._gate_loosening_finding({"evidence_json": raw_json}, row, decoded, decision_l, result_l,
+                                              lambda: {"decision_id": "d1"})
+        self.assertEqual(found["tokens"] if found else [], _base_gate_loosening_tokens(row, decoded, decision_l, result_l))
+
+    @BOUNDED
+    @given(extra=COLD_EVIDENCE, result=COLD_RESULTS, ascii_only=st.booleans())
+    def test_receipt_key_prefilter_preserves_nested_and_escaped_tokens(self, extra: dict[str, Any], result: str,
+                                                                      ascii_only: bool) -> None:
+        for extra_fields in (extra, {"nested": extra}, {"gate_loosening_text": "gate_loosening"},
+                             {"nested": {"gate_loosening": True}}, {"x": "skip\\ttest"}):
+            evidence = {**extra_fields, "gate_loosening": {"loosened": False}}
+            raw = json.dumps(evidence, ensure_ascii=ascii_only)
+            row = {"id": "d1", "decision": "mechanical_verify", "why": "checked", "result": result}
+            found = audit._gate_loosening_finding({"evidence_json": raw}, row, evidence,
+                                                  "mechanical_verify", result.strip().lower(), lambda: {})
+            self.assertEqual(found["tokens"] if found else [],
+                             _base_gate_loosening_tokens(row, evidence, "mechanical_verify", result.strip().lower()))
+
+    @BOUNDED
+    @given(rows=st.lists(st.tuples(st.sampled_from(["w1", "w2", "w3"]), COLD_DECISIONS,
+                                   st.sampled_from(["owner", "human", "factonio", "", "Operator"]),
+                                   st.one_of(COLD_EVIDENCE.map(json.dumps), COLD_TEXT,
+                                             st.sampled_from(['{"decision_kind": "note"}', '{"decision_kind": "x"}',
+                                                              '{"\\u0064ecision_kind": "correction"}', ""]),
+                                             ).map(lambda t: t.encode("utf-8", "replace").decode()),  # SQLite text
+                                   st.booleans()), max_size=8))
+    def test_human_counts_on_matches_base(self, rows: list[tuple[str, str, str, str, bool]]) -> None:
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE decisions (id TEXT, ts TEXT, workstream TEXT, decision TEXT, actor TEXT, why TEXT, "
+                     "result TEXT, evidence_json TEXT, supersedes_id TEXT)")
+        for i, (ws, decision, actor, evidence_json, superseded) in enumerate(rows):
+            conn.execute("INSERT INTO decisions VALUES (?, ?, ?, ?, ?, '', '', ?, NULL)",
+                         (f"d{i}", str(i), ws, decision, actor, evidence_json))
+            if superseded:
+                conn.execute("INSERT INTO decisions VALUES (?, ?, 'other', 'note', 'owner', '', '', '{}', ?)",
+                             (f"s{i}", str(i), f"d{i}"))
+        base = dict.fromkeys(["w1", "w2", "w3"], 0)
+        for ws, decision, actor, evidence_json, superseded in rows:
+            category = ledger.classify_row(decision, actor, trail_store.decode_evidence(evidence_json))[1].category
+            base[ws] += not superseded and category == "human"
+        self.assertEqual(ledger.human_counts_on(conn, ["w1", "w2", "w3"]), base)
 
 # `/v2` workstream read model: list/detail agreement, 5-state status and keyset paging properties live beside the
 # route tests they mirror; importing the class here makes the required `property-tests` hook run them.

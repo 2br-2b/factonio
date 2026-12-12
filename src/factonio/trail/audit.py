@@ -5,14 +5,17 @@ Verification receipt lookups (`decisions` re-exports them)."""
 
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
 import sqlite3
 import stat
+from collections.abc import Callable, Mapping
 from contextlib import closing
+from functools import partial
 from pathlib import Path
-from typing import Any, Iterable, Mapping, NamedTuple, Optional, Union
+from typing import Any, Iterable, NamedTuple, Optional, Sequence, Union
 
 from ..foundation.validators import (
     OWNER_REPO_RE,
@@ -85,9 +88,42 @@ class _Resolver(NamedTuple):
 _ResolverIndex = dict[str, list[_Resolver]]  # audit workstream -> its active resolvers in (ts, seq) order
 
 
+class _OrderedResolvers(list[_Resolver]):
+    """One workstream's resolvers whose ``ts`` are all ``str`` or all real numbers (``kind``): SQLite's ``ORDER BY
+    ts, rowid`` is then also Python's ``(ts, seq)`` order, so the later rows are one bisected suffix."""
+    kind: Optional[str] = None
+
+
+def _ts_kind(ts: Any) -> Optional[str]:
+    return "str" if type(ts) is str else "num" if type(ts) in (int, float) and ts == ts else None
+
+
+def _ordered(resolvers: list[_Resolver]) -> list[_Resolver]:
+    out = _OrderedResolvers(resolvers)
+    kinds = {_ts_kind(r.ts) for r in resolvers}
+    out.kind = kinds.pop() if len(kinds) == 1 else None
+    return out
+
+
 def phase_family(phase: Any) -> str:
     """``verify-diff`` / ``verify:blackbox`` / ``verify_panel`` all belong to ``verify``."""
-    return re.split(r"[-:_./ ]", str(phase or "").strip().lower(), maxsplit=1)[0]
+    text = str(phase or "").strip().lower()
+    return text if text.isalpha() else re.split(r"[-:_./ ]", text, maxsplit=1)[0]
+
+
+_NORM_LOOSENING_TOKENS = tuple((token, norm_token_text(token)) for token in GATE_LOOSENING_TOKENS)
+# `norm_token_text(text)` lowercases and turns each maximal ``[\s-]+`` run into ``_``, so a normalized token
+# (letter words joined by single ``_``) occurs in it exactly when its words occur in ``text.lower()`` joined by a
+# literal ``_`` or one separator run: one search over the lowercased text, without rewriting it.
+_LOOSENING_RES = tuple(
+    (token, re.compile(r"(?:_|[\s\-]+)".join(map(re.escape, norm.split("_"))))) for token, norm in _NORM_LOOSENING_TOKENS
+)
+# One word every match of each token contains (its longest): a text without any of them matches no token.
+_LOOSENING_ANCHORS = tuple(sorted({max(norm.split("_"), key=len) for _, norm in _NORM_LOOSENING_TOKENS}))
+_ANCHOR_RE = re.compile("|".join(map(re.escape, _LOOSENING_ANCHORS)))
+_LOOSENING_NORMS = frozenset(norm for _, norm in _NORM_LOOSENING_TOKENS)
+# Matches wherever any `_LOOSENING_RES` pattern does.
+_ANY_LOOSENING_RE = re.compile("|".join(pattern.pattern for _, pattern in _LOOSENING_RES))
 
 
 def _is_nullish(value: Any) -> bool:
@@ -111,8 +147,12 @@ def _truthy_flag(value: Any) -> bool:
 
 def _override_keys(evidence: Mapping[str, Any]) -> list[str]:
     """Gate-loosening tokens named by a truthy top-level evidence *key* (an explicit override)."""
-    keys = {norm_token_text(str(k)) for k, v in evidence.items() if _truthy_flag(v)}
-    return [t for t in GATE_LOOSENING_TOKENS if norm_token_text(t) in keys]
+    keys = set()
+    for k, v in evidence.items():
+        norm = norm_token_text(str(k))
+        if norm in _LOOSENING_NORMS and norm not in keys and _truthy_flag(v):
+            keys.add(norm)
+    return [t for t, norm in _NORM_LOOSENING_TOKENS if norm in keys]
 
 
 def _evidence_pr_number(evidence: Any) -> Optional[int]:
@@ -191,8 +231,8 @@ def _base_branch(evidence: Any) -> Optional[str]:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _resolver(raw: sqlite3.Row) -> _Resolver:
-    evidence = row_to_dict(raw)["evidence"]
+def _resolver(raw: sqlite3.Row, row: Optional[dict[str, Any]] = None) -> _Resolver:
+    evidence = (row_to_dict(raw) if row is None else row)["evidence"]
     cards, prs = _archived_scope(raw["decision"], raw["result"], evidence)
     return _Resolver(
         raw["ts"], raw["_seq"], _audit_scope(raw), _evidence_pr_number(evidence), str(raw["repo_slug"] or ""),
@@ -217,12 +257,20 @@ def _empty_audit(filters: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _finding(kind: str, head: dict[str, Any], message: str, **extra: Any) -> dict[str, Any]:
-    return {"kind": kind, **head, "message": message, **extra}
+# A finding's row head, built only when a finding is (most rows have none).
+_Head = Callable[[], dict[str, Any]]
+
+
+def _row_head(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {"decision_id": row["id"], **{k: row[k] for k in _BASE_KEYS}}
+
+
+def _finding(kind: str, head: _Head, message: str, **extra: Any) -> dict[str, Any]:
+    return {"kind": kind, **head(), "message": message, **extra}
 
 
 def _missing_evidence_finding(
-    row: dict[str, Any], evidence: Mapping[str, Any], head: dict[str, Any]
+    row: dict[str, Any], evidence: Mapping[str, Any], head: _Head
 ) -> Optional[dict[str, Any]]:
     gaps = []
     if not str(row["why"] or "").strip():
@@ -235,7 +283,7 @@ def _missing_evidence_finding(
 
 
 def _weak_evidence_finding(
-    decision_l: str, family: str, evidence: Mapping[str, Any], head: dict[str, Any]
+    decision_l: str, family: str, evidence: Mapping[str, Any], head: _Head
 ) -> Optional[dict[str, Any]]:
     override = any(tok in decision_l for tok in _OVERRIDE_DECISION_TOKENS)
     if not (family in _HIGH_STAKES_PHASES or override):
@@ -284,10 +332,21 @@ def _scope_resolves(row: dict[str, Any], evidence: Any, r: _Resolver) -> bool:
 
 def _escalation_closed(raw: sqlite3.Row, row: dict[str, Any], evidence: Any, resolvers: _ResolverIndex) -> bool:
     matches = _same_target if str(row["result"] or "").strip().lower() == "fail" else _scope_resolves
+    candidates: Sequence[_Resolver] = resolvers.get(_audit_scope(row)[0], ())
+    after = (raw["ts"], raw["_seq"])
+    kind = getattr(candidates, "kind", None)
+    if kind is not None and kind == _ts_kind(after[0]) and type(after[1]) is int:
+        # Only the suffix past `after` can pass `(r.ts, r.seq) > after`; same rows, same order, same calls.
+        candidates = candidates[bisect.bisect_right(candidates, after, key=lambda r: (r.ts, r.seq)):]
     return any(
-        (r.ts, r.seq) > (raw["ts"], raw["_seq"]) and matches(row, evidence, r)
-        for r in resolvers.get(_audit_scope(row)[0], ())
+        (r.ts, r.seq) > after and matches(row, evidence, r)
+        for r in candidates
     )
+
+
+def _is_escalation(family: str, result_l: str) -> bool:
+    """A row `_unclosed_escalation_finding` checks against later resolvers (an escape row or escalation result)."""
+    return (family == "escape" or result_l in _ESCALATION_RESULTS) and result_l not in _RESOLVING_RESULTS
 
 
 def _unclosed_escalation_finding(
@@ -297,9 +356,9 @@ def _unclosed_escalation_finding(
     family: str,
     result_l: str,
     resolvers: _ResolverIndex,
-    head: dict[str, Any],
+    head: _Head,
 ) -> Optional[dict[str, Any]]:
-    if not (family == "escape" or result_l in _ESCALATION_RESULTS) or result_l in _RESOLVING_RESULTS:
+    if not _is_escalation(family, result_l):
         return None
     if _escalation_closed(raw, row, evidence, resolvers):
         return None
@@ -325,26 +384,43 @@ def _receipt_gate_check_exempt(evidence: Mapping[str, Any], decision_l: str, res
     )
 
 
-def _gate_loosening_tokens(row: dict[str, Any], evidence: Mapping[str, Any], decision_l: str, result_l: str) -> list[str]:
+def _gate_loosening_tokens(row: dict[str, Any], evidence: Mapping[str, Any], decision_l: str, result_l: str,
+                           raw_evidence: Optional[str] = None) -> list[str]:
+    """``raw_evidence``: the lowercased `evidence_json` text ``evidence`` decodes from, only when it is ASCII without
+    a ``\\u`` escape. Then every token match in the serialized evidence lies inside one JSON string (or the
+    ``value`` wrapper key) whose letters, ``_``, ``-`` and spaces appear verbatim in it: no token matches when
+    none of their anchor words occurs in ``decision`` / ``why`` / ``result`` or that text."""
     if _receipt_gate_check_exempt(evidence, decision_l, result_l):
         evidence = {k: v for k, v in evidence.items() if k != "gate_loosening"}
+        # Only the exempt top-level key is removed. Repeated/nested spellings retain the conservative slow path;
+        # its value stays in the prefilter so this cannot hide another token in the serialized asserted evidence.
+        if raw_evidence is not None and raw_evidence.count('"gate_loosening"') == 1:
+            raw_evidence = raw_evidence.replace('"gate_loosening"', '""')
     if _is_non_enacting(decision_l.strip(), result_l):
         return _override_keys(evidence)
+    if raw_evidence is not None:
+        text = f"{str(row['decision'] or '')} {str(row['why'] or '')} {str(row['result'] or '')}\n".lower() + raw_evidence
+        if _ANCHOR_RE.search(text) is None or _ANY_LOOSENING_RE.search(text) is None:
+            return []
     # False/None evidence values record that a gate was *not* loosened; leave them out.
     asserted = {k: v for k, v in evidence.items() if v is not None and v is not False}
-    haystack = norm_token_text(
-        " ".join(
-            [str(row["decision"] or ""), str(row["why"] or ""), str(row["result"] or ""),
-             json.dumps(asserted, sort_keys=True, default=str)]
-        )
+    text = " ".join(
+        [str(row["decision"] or ""), str(row["why"] or ""), str(row["result"] or ""),
+         json.dumps(asserted, sort_keys=True, default=str)]
     )
-    return [t for t in GATE_LOOSENING_TOKENS if norm_token_text(t) in haystack]
+    lowered = text.lower()
+    if _ANY_LOOSENING_RE.search(lowered) is None:
+        return []
+    return [token for token, pattern in _LOOSENING_RES if pattern.search(lowered)]
 
 
 def _gate_loosening_finding(
-    row: dict[str, Any], evidence: Mapping[str, Any], decision_l: str, result_l: str, head: dict[str, Any]
+    raw: sqlite3.Row, row: dict[str, Any], evidence: Mapping[str, Any], decision_l: str, result_l: str,
+    head: _Head,
 ) -> Optional[dict[str, Any]]:
-    tokens = _gate_loosening_tokens(row, evidence, decision_l, result_l)
+    raw_json = raw["evidence_json"]
+    raw_evidence = raw_json.lower() if type(raw_json) is str and raw_json.isascii() and "\\u" not in raw_json else None
+    tokens = _gate_loosening_tokens(row, evidence, decision_l, result_l, raw_evidence)
     if not tokens:
         return None
     return _finding(
@@ -361,21 +437,22 @@ def is_non_enacting_kind(decision: Any, evidence: Any) -> bool:
     return isinstance(kind, str) and kind in _NON_ENACTING_KINDS and str(decision or "").strip().lower() == kind
 
 
-def _row_findings(raw: sqlite3.Row, resolvers: _ResolverIndex) -> list[dict[str, Any]]:
+def _row_findings(raw: sqlite3.Row, resolvers: _ResolverIndex, row: Optional[dict[str, Any]] = None
+                  ) -> list[dict[str, Any]]:
     """Every finding for one active row, in `AUDIT_FINDING_KINDS` check order (none for a non-enacting kind)."""
-    row = row_to_dict(raw)
+    row = row_to_dict(raw) if row is None else row
     evidence = row["evidence"]
     if is_non_enacting_kind(row["decision"], evidence):
         return []
     decision_l = str(row["decision"] or "").lower()
     result_l = str(row["result"] or "").strip().lower()
     family = phase_family(row["phase"])
-    head = {"decision_id": row["id"], **{k: row[k] for k in _BASE_KEYS}}
+    head = partial(_row_head, row)
     candidates = [
         _missing_evidence_finding(row, evidence, head),
         _weak_evidence_finding(decision_l, family, evidence, head),
         _unclosed_escalation_finding(raw, row, evidence, family, result_l, resolvers, head),
-        _gate_loosening_finding(row, evidence, decision_l, result_l, head),
+        _gate_loosening_finding(raw, row, evidence, decision_l, result_l, head),
     ]
     return [f for f in candidates if f is not None]
 
@@ -454,23 +531,52 @@ def audit_trail_evidence(
         return _unreadable(str(exc))
 
 
-def _active_resolvers(conn: sqlite3.Connection, superseded: set[Any]) -> _ResolverIndex:
-    """Active resolving rows grouped by audit workstream (``r.scope[0]``), each list in ``(ts, seq)`` order."""
-    marks = ", ".join("?" for _ in _RESOLVING_RESULTS)
-    archive_marks = ", ".join("?" for _ in _ARCHIVING_RESULTS)
-    partial_marks = ", ".join("?" for _ in _PARTIAL_ARCHIVE_RESULTS)
+_RESOLVER_WHERE = (
+    f" WHERE lower(trim(result)) IN ({', '.join('?' for _ in _RESOLVING_RESULTS)})"
+    f" OR (trim(decision) IN ({', '.join('?' for _ in _ARCHIVING_RESULTS)})"
+    f" AND lower(trim(result)) IN ({', '.join('?' for _ in _PARTIAL_ARCHIVE_RESULTS)}))"
+)
+_RESOLVER_PARAMS = (*sorted(_RESOLVING_RESULTS), *sorted(_ARCHIVING_RESULTS), *_PARTIAL_ARCHIVE_RESULTS)
+
+
+def _active_resolvers(conn: sqlite3.Connection, superseded: set[Any],
+                      built: Optional[list[_Resolver]] = None) -> _ResolverIndex:
+    """Active resolving rows grouped by audit workstream (``r.scope[0]``), each list in ``(ts, seq)`` order.
+
+    ``built``: those rows' resolvers, already in ``(ts, seq)`` order (read in the caller's snapshot)."""
     index: _ResolverIndex = {}
-    for raw in conn.execute(
-        f"SELECT rowid AS _seq, * FROM decisions"
-        f" WHERE lower(trim(result)) IN ({marks})"
-        f" OR (trim(decision) IN ({archive_marks}) AND lower(trim(result)) IN ({partial_marks}))"
-        f" ORDER BY ts ASC, rowid ASC",
-        [*sorted(_RESOLVING_RESULTS), *sorted(_ARCHIVING_RESULTS), *_PARTIAL_ARCHIVE_RESULTS],
-    ).fetchall():
+    if built is not None:
+        for r in built:
+            index.setdefault(r.scope[0], []).append(r)
+        return {ws: _ordered(rs) for ws, rs in index.items()}
+    for raw in conn.execute(f"SELECT rowid AS _seq, * FROM decisions{_RESOLVER_WHERE} ORDER BY ts ASC, rowid ASC",
+                            _RESOLVER_PARAMS).fetchall():
         if raw["id"] not in superseded:
             r = _resolver(raw)
             index.setdefault(r.scope[0], []).append(r)
-    return index
+    return {ws: _ordered(rs) for ws, rs in index.items()}
+
+
+def _streamed_findings(conn: sqlite3.Connection, superseded: set[Any], active: list[sqlite3.Row],
+                       picked: set[int]) -> list[dict[str, Any]]:
+    """Every finding of the unfiltered audit's ``active`` rows (which include every resolving row, ``picked`` by
+    rowid) in one streaming pass: each row is decoded once and only what outlives it is kept — its resolver, its
+    findings, or the row itself when its escalation needs the complete resolver index."""
+    built: list[_Resolver] = []
+    slots: list[Any] = []  # per row with findings, in row order: its findings, or `(raw, row)` until resolved
+    for raw in active:
+        row = row_to_dict(raw)
+        if raw["_seq"] in picked:
+            built.append(_resolver(raw, row))
+        if _is_escalation(phase_family(row["phase"]), str(row["result"] or "").strip().lower()):
+            slots.append((raw, row))
+        elif found := _row_findings(raw, {}, row):  # not an escalation: the resolvers are never consulted
+            slots.append(found)
+    resolvers = _active_resolvers(conn, superseded, built)
+    findings: list[dict[str, Any]] = []
+    for slot in slots:
+        findings.extend(_row_findings(slot[0], resolvers, slot[1]) if type(slot) is tuple else slot)
+    return findings
 
 
 def audit_trail_on_conn(
@@ -501,22 +607,24 @@ def audit_trail_on_conn(
         superseded = {
             r[0] for r in conn.execute("SELECT supersedes_id FROM decisions WHERE supersedes_id IS NOT NULL")
         }
-        resolvers = _active_resolvers(conn, superseded)
+        picked = None if where_sql else {
+            seq for (seq,) in conn.execute(f"SELECT rowid FROM decisions{_RESOLVER_WHERE}", _RESOLVER_PARAMS)}
+        resolvers = _active_resolvers(conn, superseded) if picked is None else None
 
+    active = [raw for raw in rows if raw["id"] not in superseded]
     findings: list[dict[str, Any]] = []
-    active = 0
-    for raw in rows:
-        if raw["id"] in superseded:
-            continue
-        active += 1
-        findings.extend(_row_findings(raw, resolvers))
+    if resolvers is not None:
+        for raw in active:
+            findings.extend(_row_findings(raw, resolvers))
+    else:
+        findings = _streamed_findings(conn, superseded, active, picked or set())
 
     counts = {kind: sum(1 for f in findings if f["kind"] == kind) for kind in AUDIT_FINDING_KINDS}
     return {
         "ok": True,
         "clean": not findings,
         "inspected": len(rows),
-        "active_inspected": active,
+        "active_inspected": len(active),
         "counts": counts,
         "findings": findings,
         "filters": filters,

@@ -12,7 +12,8 @@ import json
 import math
 import re
 import unicodedata
-from typing import Any, Mapping, Optional
+from collections.abc import Mapping
+from typing import Any, Optional
 
 from ..foundation.vocabulary import HOLDOUT_REDACTED, contains_holdout_reference, fold_text, scrub_public
 
@@ -68,6 +69,8 @@ def _clean_token(value: Any) -> Optional[str]:
     if not isinstance(value, str):
         return None
     text = value.strip()
+    if text.isascii() and text.isprintable():  # printable ASCII: the space is its only whitespace or control
+        return text if text and " " not in text else None
     if not text or any(ch.isspace() or unicodedata.category(ch).startswith("C") for ch in text):
         return None
     return text

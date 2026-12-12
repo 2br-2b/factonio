@@ -9,7 +9,8 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from collections.abc import Mapping
+from typing import Any, Iterable, Optional, Sequence, Union
 
 from ...foundation.validators import WORKSTREAM_RE
 from ...foundation.vocabulary import canonical_or_legacy, contains_holdout_reference
@@ -255,17 +256,18 @@ _OFFSET_TS_RE = re.compile(
 )
 
 
-def _finite(value: Any) -> Optional[Fraction]:
+def _finite(value: Any) -> Optional[Union[int, Fraction]]:
     """A non-bool finite JSON number as an exact rational (no float overflow on scaling or summing), else ``None``.
 
     Floats go through ``str`` (the shortest round-trip decimal, as serialized in JSON) so decimal sums such as
-    0.3 + 0.7 are exactly 1 rather than the binary 0.99999...; ints stay exact."""
+    0.3 + 0.7 are exactly 1 rather than the binary 0.99999...; ints stay exact (as themselves: callers only compare,
+    add, multiply by ints and floor, never divide)."""
     if type(value) is int:
-        return Fraction(value)
+        return value
     return Fraction(str(value)) if type(value) is float and math.isfinite(value) else None
 
 
-def _positive_seconds(value: Any) -> Optional[Fraction]:
+def _positive_seconds(value: Any) -> Optional[Union[int, Fraction]]:
     t = _finite(value)
     return t if t is not None and t > 0 else None
 
@@ -295,7 +297,7 @@ def _wall_seconds(cards: Sequence[Card], trail_rows: Sequence[Any]) -> Optional[
     ends += [Fraction(ms) for row in trail_rows if (ms := _landing_ms(row)) is not None]
     if start is None or not ends:
         return None
-    return math.floor(max(Fraction(0), max(ends) - start * 1000) / 1000)
+    return math.floor(Fraction(max(0, max(ends) - start * 1000), 1000))
 
 
 def completion_durations(cards: Sequence[Card], trail_rows: Optional[Sequence[Any]]

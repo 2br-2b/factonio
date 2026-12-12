@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import contextlib
 import json
 import random
 import shutil
@@ -14,7 +15,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import closing
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 from unittest import mock
 
 from tests._env import PLUGIN_ROOT, isolated_hermes_home
@@ -622,6 +623,26 @@ class TestDecisionsApi(unittest.TestCase):
 # --- kind-aware audit ---------------------------------------------------------------------------------------------
 
 
+DEEP_EVIDENCE = "[" * 1100 + "0" + "]" * 1100  # valid JSON; whether the C decoder accepts this depth is per-runtime
+_REAL_LOADS = json.loads
+
+
+@contextlib.contextmanager
+def undecodable(payload: str) -> Iterator[list[int]]:
+    """Every `json.loads` (production reads the shared `json` module at call time) raises RecursionError for exactly
+    ``payload``, as a decoder past its nesting limit does, and delegates any other input; yields ``[attempts]``."""
+    attempts = [0]
+
+    def loads(s: Any, *args: Any, **kwargs: Any) -> Any:
+        if s == payload:
+            attempts[0] += 1
+            raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+        return _REAL_LOADS(s, *args, **kwargs)
+
+    with mock.patch.object(json, "loads", loads):
+        yield attempts
+
+
 class TestKindAwareAudit(unittest.TestCase):
     """`trail --audit` never flags a `note` / `correction` written with its own `decision_kind`; legacy rows (and
     rows whose kind does not match their code) are audited exactly as before."""
@@ -669,6 +690,32 @@ class TestKindAwareAudit(unittest.TestCase):
             self.assertEqual([r.status_code for r in (note, target, fix)], [201, 201, 201])
             found = self._findings()
         self.assertEqual(set(found), {target.json()["decision"]["id"]})
+
+    def test_superseded_evidence_is_never_decoded_but_active_evidence_still_is(self):
+        from factonio import trail
+
+        deep = DEEP_EVIDENCE
+        with isolated_hermes_home(), undecodable(deep) as attempts:
+            _insert([
+                (*_row("d_old", _ts(0), "pivot", why="", phase="merge", workstream="w")[:9], deep, "", None),
+                _row("d_fix", _ts(1), "correction", why="skip tests", phase="merge", workstream="w",
+                     evidence={"decision_kind": "correction"}, supersedes="d_old"),
+                _row("d_gate", _ts(2), "override_gate", why="skip tests", phase="merge", workstream="w",
+                     evidence={"p": 1}),
+            ])
+            audits = [trail.audit_trail_evidence(), trail.audit_trail_evidence(workstream="w"),
+                      trail.audit_trail_evidence(phase="merge")]
+            for audit in audits:
+                self.assertEqual((audit["ok"], audit["inspected"], audit["active_inspected"]), (True, 3, 2), audit)
+                self.assertEqual(audit["findings"], audits[0]["findings"])
+            self.assertEqual({(f["decision_id"], f["kind"]) for f in audits[0]["findings"]},
+                             {("d_gate", "weak_evidence"), ("d_gate", "gate_loosening")})
+            self.assertEqual(attempts, [0])  # the superseded row's evidence was never handed to the decoder
+            _insert([(*_row("d_live", _ts(3), "pivot", workstream="w")[:9], deep, "", None)])
+            for workstream in (None, "w"):  # active evidence is decoded as before: no swallowed error
+                with self.assertRaises(RecursionError):
+                    trail.audit_trail_evidence(workstream=workstream)
+            self.assertEqual(attempts, [2])
 
 
 # --- keyset reachability under concurrent appends ---------------------------------------------------------------

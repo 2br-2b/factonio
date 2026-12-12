@@ -7,12 +7,18 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Optional
 
 from ..foundation.store_kanban import KANBAN_WORKSTREAM_COLUMN, WORKSTREAM_SELECT
-from ..foundation.vocabulary import WORKER_PROFILE
+from ..foundation.vocabulary import INCONCLUSIVE_VERDICTS, REJECT_VERDICTS, WORKER_PROFILE
+from ..verification.panel import card_verdict, classify_phase
+
+# A named workstream's `GET /status` shares decided by one read of an exact store state (`thread_cards`
+# ``status_shares``): ``(unresolved_attention, rejected, inconclusive)`` over its live cards.
+StatusShare = tuple[int, int, int]
 
 
 def _facade() -> ModuleType:
@@ -125,3 +131,54 @@ def session_scope(
             params.extend(values)
     where.append("(" + " OR ".join(clauses) + ")")
     return workstream_ids
+
+
+# Latest run of every live card whose verdict could be reject / inconclusive: any non-empty run metadata (parsed
+# by `card_verdict`'s exact JSON parser, so an escaped ``verdict`` key still counts) or a fail-closed run outcome
+# (`explicit_verify_verdict`). `card_verdict` re-decides each candidate exactly.
+_VERDICT_OUTCOMES = tuple(sorted({"changes_requested", *INCONCLUSIVE_VERDICTS}))
+_VERDICT_CANDIDATES_SQL = (
+    f"SELECT t.id, t.title, t.status, t.{WORKSTREAM_SELECT}, t.skills, r.outcome, r.metadata FROM tasks t "
+    "JOIN task_runs r ON r.id = (SELECT MAX(r2.id) FROM task_runs r2 WHERE r2.task_id = t.id) "
+    "WHERE t.assignee = ? AND t.status != 'archived' AND (coalesce(r.metadata, '') != ''"
+    + "".join(" OR instr(lower(coalesce(r.outcome, '')), ?) > 0" for _ in _VERDICT_OUTCOMES) + ")"
+)
+
+
+def verdict_tally(conn: sqlite3.Connection, assignee: str, known: Optional[Mapping[str, StatusShare]] = None
+                  ) -> tuple[int, int, set[str]]:
+    """``(rejected, inconclusive, their workstream keys)`` over every live card's latest-run verdict. A named
+    workstream in ``known`` (shares decided on this exact store state) adds its share's tallies; its cards are not
+    re-decided."""
+    known = {k: share for k, share in (known or {}).items() if k}
+    rejected, inconclusive = sum(s[1] for s in known.values()), sum(s[2] for s in known.values())
+    keys = {k for k, share in known.items() if share[1] or share[2]}
+    for r in conn.execute(_VERDICT_CANDIDATES_SQL, (assignee, *_VERDICT_OUTCOMES)):
+        key = str(r["workstream"] or "")
+        if key in known:
+            continue
+        row = dict(r)
+        verdict = card_verdict(classify_phase(row), str(row["status"] or ""), [row])
+        if verdict in REJECT_VERDICTS:
+            rejected += 1
+        elif verdict in INCONCLUSIVE_VERDICTS:
+            inconclusive += 1
+        else:
+            continue
+        keys.add(key)
+    return rejected, inconclusive, keys
+
+
+def verdict_counts(cards: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, int]]:
+    """``{workstream or "": (rejected, inconclusive)}`` of Thread Cards (their latest-run ``verdict``)."""
+    out: dict[str, tuple[int, int]] = {}
+    for card in cards:
+        key = str(card.get("workstream") or "")
+        rejected, inconclusive = out.get(key, (0, 0))
+        verdict = card.get("verdict")
+        if verdict in REJECT_VERDICTS:
+            rejected += 1
+        elif verdict in INCONCLUSIVE_VERDICTS:
+            inconclusive += 1
+        out[key] = (rejected, inconclusive)
+    return out

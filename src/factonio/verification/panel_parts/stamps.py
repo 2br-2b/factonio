@@ -26,12 +26,14 @@ MODE_HEADINGS: tuple[tuple[str, str], ...] = (
     ("## Behavior-Preservation Contract (refactor)", "refactor"),
     ("## Performance Contract (benchmark-checklist)", "perf"),
 )
+# Shared by every `MODE_HEADINGS` heading: text without it holds none of them.
+MODE_HEADING_HINT = " Contract ("
 REPO_LINE_RE = re.compile(r"^- Repository: `([^`\n]+)`", re.MULTILINE)
 # `Unit` stamps: the orchestrator-written backticked line, or a strict single-token line (no prose).
 UNIT_STAMP_RE = re.compile(r"^- Unit: `([^`\n]*)`[ \t\r]*$", re.MULTILINE)
 UNIT_BARE_RE = re.compile(r"^- Unit: ([^\s`]+)[ \t\r]*$", re.MULTILINE)
-# Any level-2 Markdown heading line, however indented and whether `##` is followed by spaces, a tab or nothing.
-_SECTION_HEADING_RE = re.compile(r"^[ \t]*##(?:[ \t]|$)", re.MULTILINE)
+# Any level-2 Markdown heading line (`^[ \t]*##(?:[ \t]|$)`, multiline), however indented and whether `##` is
+# followed by spaces, a tab or nothing.
 # Free-text sections a card body may carry; a body that opens with one has no trusted header at all.
 _UNTRUSTED_HEADING_RE = re.compile(
     r"[ \t]*##[ \t]+(?:Request|Unit|Brief|Description|Problem|Instructions|Prior Institutional Memory)", re.IGNORECASE
@@ -46,6 +48,11 @@ def parse_json_list(raw: Any) -> list[str]:
     if isinstance(raw, list):
         return [str(x) for x in raw]
     if isinstance(raw, str) and raw.strip():
+        inner = raw[2:-2]
+        # A one-string list without escapes or control characters (``["factonio:build"]``) decodes to that string.
+        if raw.startswith('["') and raw.endswith('"]') and len(raw) >= 4 and '"' not in inner and "\\" not in inner \
+                and inner.isprintable():
+            return [inner]
         try:
             parsed = json.loads(raw)
             if isinstance(parsed, list):
@@ -65,11 +72,28 @@ def card_header_block(body: Any) -> str:
     """
     if not isinstance(body, str):
         return ""
-    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    text = body.replace("\r\n", "\n").replace("\r", "\n") if "\r" in body else body
     if _UNTRUSTED_HEADING_RE.match(text):
         return ""
-    cut = next((m.start() for m in _SECTION_HEADING_RE.finditer(text) if m.start() > 0), len(text))
-    return text[:cut]
+    return text[:_first_heading_after_start(text)]
+
+
+def _first_heading_after_start(text: str) -> int:
+    """Start of the first level-2 heading line after the first line (else ``len(text)``) of an LF-only text, found
+    by scanning for ``##`` instead of trying a multiline regex at every position.
+
+    One forward pass: every ``rfind`` stays inside the span the preceding ``find`` already scanned, and a failed
+    candidate skips to the next line (any later ``##`` on it follows non-blank text), so the work is linear."""
+    pos = text.find("\n") + 1  # the first line never holds the cut
+    while pos:
+        i = text.find("##", pos)
+        if i == -1:
+            break
+        start = text.rfind("\n", pos - 1, i) + 1
+        if not text[start:i].strip(" \t") and text[i + 2:i + 3] in ("", " ", "\t", "\n"):
+            return start
+        pos = text.find("\n", i) + 1
+    return len(text)
 
 
 def parse_panel_tag(body: Any) -> Optional[dict[str, Any]]:

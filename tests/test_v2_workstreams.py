@@ -10,8 +10,10 @@ from __future__ import annotations
 import atexit
 import contextlib
 import json
+import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1559,6 +1561,23 @@ class TestV2WorkstreamRoutes(unittest.TestCase):
                     self.assertEqual((res.status_code, res.json()["detail"]["code"]), (503, "store_unavailable"))
                     self.assertNotIn(str(home), res.text)
 
+    def test_a_corrected_undecodable_trail_row_keeps_every_startup_route_200(self):
+        from factonio import trail
+        from tests.test_v2_trail_ledger import DEEP_EVIDENCE, undecodable
+
+        with _home() as home, undecodable(DEEP_EVIDENCE):
+            _seed(home)
+            trail.log_decision("start_workstream", workstream="retired-ws", why="Plan")
+            with contextlib.closing(sqlite3.connect(trail.trail_db_path())) as conn:
+                conn.execute("INSERT INTO decisions(id, ts, workstream, decision, why, result, evidence_json) VALUES"
+                             " ('d_old', '2026-01-01', 'retired-ws', 'note', 'recorded', 'ok', ?)", (DEEP_EVIDENCE,))
+                conn.commit()
+            trail.log_decision("correction", workstream="retired-ws", why="corrected", result="ok",
+                               evidence={"decision_kind": "correction"}, supersedes_id="d_old")
+            _, client = _client()
+            for route in ("/v2/workstreams?scope=global", "/v2/inbox?scope=global", "/status"):
+                self.assertEqual(client.get(f"{API}{route}").status_code, 200, route)
+
     def test_a_store_recreated_at_the_same_path_never_serves_a_stale_memo(self):
         for same_identity in (False, True):  # True: the OS reused the inode, only the row anchor tells them apart
             with self.subTest(same_identity=same_identity), _home() as home:
@@ -1587,6 +1606,194 @@ class TestV2WorkstreamRoutes(unittest.TestCase):
         for text in texts:
             self.assertIn("ws-paths", text)
             self.assertNotIn("/workspaces/acme-api", text)
+
+
+def _seed_scale(home: Any, n: int) -> tuple[dict[str, str], list[str]]:
+    """``n`` workstreams of 3 cards (define, a Unit-stamped Build, a rejecting Code Check), each run with its own
+    metadata, plus 2 workstream-less cards (one rejected, one blocked); ``(bodies by card id, run metadata texts)``."""
+    from hermes_cli.kanban_db_connect import connect_closing
+
+    bodies: dict[str, str] = {}
+    metas: list[str] = []
+    phases = (("define", "", ""), ("build", "- Unit: `u-1`\n", ""), ("verify-code", "", "reject"))
+    cards = [(f"scale-{w}", w, k, phase) for w in range(n) for k, phase in enumerate(phases)]
+    cards += [(None, n, 0, ("verify-code", "", "reject")), (None, n + 1, 0, ("build", "", ""))]
+    with connect_closing(db_path=home / "kanban.db") as conn:
+        for workstream, w, k, (phase, stamp, verdict) in cards:
+            tid = f"t_{w}_{k}"
+            bodies[tid] = (f"- Repository: `acme/api` ({tid})\n{stamp}\n## Unit\nSee https://github.com/acme/api/pull/{w + 1} "
+                           f"and acme/api#{w + 1}.\n")
+            status = "blocked" if workstream is None and phase == "build" else "done"
+            conn.execute("INSERT INTO tasks (id, title, assignee, status, tenant, skills, created_at, body) "
+                         "VALUES (?, ?, 'factonio', ?, ?, ?, ?, ?)",
+                         (tid, f"[{phase}] scale {w}", status, workstream, json.dumps([f"factonio:{phase}"]),
+                          T0 + 10 * w + k, bodies[tid]))
+            for r, meta in enumerate(({"repo": "acme/api", "pr_number": w + 1}, {"verdict": verdict} if verdict else {})):
+                metas.append(json.dumps({**meta, "run": f"{tid}-{r}"}))
+                conn.execute("INSERT INTO task_runs (task_id, profile, status, started_at, ended_at, outcome, metadata) "
+                             "VALUES (?, 'factonio', 'completed', ?, ?, 'completed', ?)",
+                             (tid, T0 + r, T0 + r + 5, metas[-1]))
+    return bodies, metas
+
+
+def _cold_work(n: int) -> dict[str, Any]:
+    """Deterministic work counts of one memo-cold `load_scope(None)` over `_seed_scale` (no timing)."""
+    from factonio.metrics import card_summaries
+    from factonio.verification import panel
+    from factonio.verification.panel_parts import stamps
+
+    with _home() as home:
+        bodies, metas = _seed_scale(home, n)
+        cuts: list[str] = []
+        decodes: list[str] = []
+        key_reads: list[int] = []
+        heading, loads, keys = stamps._UNTRUSTED_HEADING_RE, json.loads, card_summaries._workstream_keys
+        spy = mock.Mock(match=lambda text, *a: (cuts.append(text), heading.match(text, *a))[1])
+        targets = mock.Mock(side_effect=panel.local_target_from_body)
+
+        def decode(text: Any, *args: Any, **kwargs: Any) -> Any:
+            decodes.append(text)
+            return loads(text, *args, **kwargs)
+
+        def workstream_keys(cards: Any, workstream: Any) -> Any:
+            key_reads.append(len(cards))
+            return keys(cards, workstream)
+
+        with mock.patch.object(stamps, "_UNTRUSTED_HEADING_RE", spy), mock.patch("json.loads", side_effect=decode), \
+                mock.patch.object(panel, "local_target_from_body", targets), \
+                mock.patch.object(card_summaries, "_workstream_keys", side_effect=workstream_keys):
+            views = ws.load_scope(None).views
+    resolved = [c.args[0] for c in targets.call_args_list]
+    return {"views": len(views), "targets": [sum(1 for text in resolved if text and body.startswith(text))
+                                             for body in bodies.values()], "key_reads": key_reads,
+            "body_cuts": [cuts.count(b) for b in bodies.values() if b in cuts],
+            "meta_decodes": [decodes.count(m) for m in metas if m in decodes], "all_cuts": len(cuts)}
+
+
+class TestColdReadWorkCounts(unittest.TestCase):
+    """Per memo-cold read every card's target, header and runs are decided once and work scales linearly."""
+
+    def test_each_card_and_run_is_parsed_at_most_once_per_read(self):
+        work = _cold_work(3)
+        self.assertEqual(work["views"], 3)
+        self.assertEqual(max(work["targets"]), 1, work["targets"])  # every card, the workstream-less ones included
+        self.assertTrue(work["body_cuts"] and max(work["body_cuts"]) == 1, work["body_cuts"])
+        self.assertTrue(work["meta_decodes"] and max(work["meta_decodes"]) == 1, work["meta_decodes"])
+        self.assertEqual(work["key_reads"], [3, 3, 3])  # once per workstream, over that workstream's cards only
+
+    def test_per_card_work_scales_linearly_with_workstream_count(self):
+        small, mid, large = (_cold_work(n) for n in (2, 4, 6))
+        for key in ("targets", "body_cuts", "meta_decodes", "key_reads"):
+            totals = [sum(work[key]) for work in (small, mid, large)]
+            self.assertEqual(totals[2] - totals[1], totals[1] - totals[0], (key, totals))
+        self.assertEqual(large["all_cuts"] - mid["all_cuts"], mid["all_cuts"] - small["all_cuts"])
+
+    def test_stalled_overlapping_reads_never_touch_the_process_collector(self):
+        for initially in ("enabled", "disabled"):  # each in its own process: thresholds and rlimits stay there
+            with self.subTest(gc=initially), isolated_hermes_home():
+                env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+                proc = subprocess.run([sys.executable, "-c", _ISOLATION_CHILD, initially], env=env, cwd=PLUGIN_ROOT,
+                                      capture_output=True, text=True, timeout=180)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(json.loads(proc.stdout.splitlines()[-1]), {
+                "views": [3, 3], "failed": "boom", "state": [initially == "enabled"] * 3, "threshold": [50, 5, 5],
+                "reclaimed": initially == "enabled", "collections": initially == "enabled", "fd_errors": 0})
+
+    def test_status_share_race_falls_back_without_memoizing_mixed_counts(self):
+        with _home() as home:
+            _seed_scale(home, 1)
+            api, _client_unused = _client()
+            ws.load_scope(None)
+            real = api._metrics.status_counts_or_raise
+
+            def race(*args: Any, **kwargs: Any) -> Any:
+                with contextlib.closing(sqlite3.connect(home / "kanban.db")) as conn:
+                    conn.execute("UPDATE tasks SET status = 'archived' WHERE tenant = 'scale-0'")
+                    conn.execute("INSERT INTO task_events (task_id, kind, created_at) VALUES ('t_0_0', 'edited', 2)")
+                    conn.commit()
+                return real(*args, **kwargs)
+
+            with mock.patch.object(api._metrics, "status_counts_or_raise", side_effect=race):
+                raced, repos = api._status_counts()
+            fresh = api._metrics.status_counts(home / "kanban.db", repos=repos)
+            self.assertEqual(raced, fresh)
+            self.assertEqual(api._status_counts()[0], fresh)
+
+    def test_status_counts_are_identical_before_and_after_the_cold_sidebar_read(self):
+        from factonio.metrics import card_scope
+
+        with _home() as home:
+            _seed_scale(home, 3)
+            _api, client = _client()
+            alone = client.get(f"{API}/status").json()["counts"]
+            memo.clear()
+            self.assertEqual(client.get(f"{API}/v2/workstreams").status_code, 200)
+            with mock.patch.object(card_scope, "card_verdict", side_effect=card_scope.card_verdict) as verdicts:
+                after = client.get(f"{API}/status").json()["counts"]
+        self.assertEqual(after, alone)
+        self.assertEqual((alone["rejected"], alone["blocked"], alone["unresolved_attention"] >= 1), (4, 1, True))
+        self.assertEqual(verdicts.call_count, 2)  # only the 2 workstream-less candidate cards are re-decided
+
+
+# One process (`TestColdReadWorkCounts`): a memo-cold `load_scope(None)` stalled inside its projection, a second read
+# coalesced onto it and a failing memo computation overlap unrelated work whose unreachable cycles each own a file,
+# under a low descriptor limit. The caller's collector state and thresholds hold throughout, and cycles keep being
+# reclaimed while the reads stall (only when the caller left the collector enabled).
+_ISOLATION_CHILD = """
+import gc, json, os, resource, sys, threading, weakref
+from unittest import mock
+from factonio.projections import memo, workstreams as ws
+from tests.test_v2_workstreams import _home, _seed_scale
+
+enabled = sys.argv[1] == "enabled"
+gc.enable() if enabled else gc.disable()
+gc.set_threshold(50, 5, 5)
+collections, state, views = [], [gc.isenabled()], []
+gc.callbacks.append(lambda phase, info: phase == "start" and collections.append(info["generation"]))
+entered, release, waiting = threading.Event(), threading.Event(), threading.Event()
+project, await_others = ws._project_batch, memo.Batch._await_others
+
+def stalled(*args, **kwargs):
+    entered.set()
+    assert release.wait(60)
+    return project(*args, **kwargs)
+
+class FileCycle:
+    def __init__(self):
+        self.cycle, self.file = self, open(os.devnull, "rb")
+
+with _home() as home, mock.patch.object(ws, "_project_batch", side_effect=stalled), \\
+        mock.patch.object(memo.Batch, "_await_others", lambda b: waiting.set() or await_others(b)):
+    _seed_scale(home, 3)
+    readers = [threading.Thread(target=lambda: views.append(len(ws.load_scope(None).views))) for _ in range(2)]
+    readers[0].start()
+    assert entered.wait(60)
+    readers[1].start()
+    assert waiting.wait(60)
+    try:
+        memo.get_or_compute("isolation-fail", 1, lambda: {}["boom"])
+    except KeyError as exc:
+        failed = exc.args[0]
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/proc/self/fd")) + 200, hard))
+    del collections[:]
+    refs, fd_errors = [], 0
+    try:
+        for _ in range(2000 if enabled else 100):
+            refs.append(weakref.ref(FileCycle()))
+    except OSError:
+        fd_errors += 1
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    state.append(gc.isenabled())
+    reclaimed, during = sum(r() is None for r in refs) > 0, bool(collections)
+    release.set()
+    for reader in readers:
+        reader.join(60)
+    state.append(gc.isenabled())
+print(json.dumps({"views": views, "failed": failed, "state": state, "threshold": list(gc.get_threshold()),
+                  "reclaimed": reclaimed, "collections": during, "fd_errors": fd_errors}))
+"""
 
 
 def _grain_read() -> tuple[list[str], dict[str, Any]]:

@@ -541,20 +541,21 @@ def read_harness_facts(slug: str, entry: Mapping[str, Any]) -> HarnessFacts:
     return HarnessFacts(checkout=True, present=True, digest=digest, commands=commands, record=record)
 
 
-def _models(slug: Optional[str]) -> dict[str, dict[str, Any]]:
+def _models(slug: Optional[str], reads: Optional[config.ConfigReads] = None) -> dict[str, dict[str, Any]]:
     try:
-        return config.resolve_all_phase_models(repo_slug=slug)
+        return config.resolve_all_phase_models(repo_slug=slug, reads=reads)
     except (OSError, ValueError):
         raise StoreUnavailableError(SETTINGS_UNAVAILABLE) from None
 
 
 def _compute_repos(settings: dict[str, Any], registry: dict[str, dict[str, Any]], worker: bool) -> dict[str, Any]:
-    global_models = _models(None)
+    reads: config.ConfigReads = {}  # one config read per batch, not per repository and phase
+    global_models = _models(None, reads)
     repos = []
     for slug, entry in registry.items():
         aliases = _aliases(entry)
         harness = harness_view(slug, read_harness_facts(slug, entry), worker=worker, aliases=aliases)
-        repos.append(repo_view(slug, entry, settings, models=repo_models(_models(slug), global_models),
+        repos.append(repo_view(slug, entry, settings, models=repo_models(_models(slug, reads), global_models),
                                harness=harness, aliases=aliases))
     return public_tree({"repos": repos, "defaults": _public_defaults(settings)}, _all_aliases(registry))
 

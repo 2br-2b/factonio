@@ -634,16 +634,22 @@ def clamp_limit(limit: Any) -> int:
     return max(1, min(MAX_LIMIT, value))
 
 
-def row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
-    """Public row shape; key order follows the documented `/trail` API contract."""
+def decode_evidence(evidence_json: Any) -> dict[str, Any]:
+    """A row's public ``evidence`` (`row_to_dict`): its decoded `evidence_json` object, a non-object wrapped as
+    ``{"value": ...}``, ``{}`` when blank or malformed."""
     try:
-        evidence = json.loads(row["evidence_json"] or "{}")
+        evidence = json.loads(evidence_json or "{}")
     except ValueError:
         evidence = {}
+    return evidence if isinstance(evidence, dict) else {"value": evidence}
+
+
+def row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    """Public row shape; key order follows the documented `/trail` API contract."""
     out: dict[str, Any] = {}
     for key in COLUMNS:
         if key == "evidence_json":
-            out["evidence"] = evidence if isinstance(evidence, dict) else {"value": evidence}
+            out["evidence"] = decode_evidence(row["evidence_json"])
         elif key == "workstream":
             out[key] = row_workstream(row)
         else:

@@ -14,7 +14,8 @@ import stat
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from collections.abc import Mapping
+from typing import Any, Iterable, Optional, Sequence
 
 from ..config.config import resolve_repo_max_retries
 from ..foundation.registries import resolve_repo_forge_id

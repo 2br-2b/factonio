@@ -15,6 +15,7 @@ import sqlite3
 import stat
 from contextlib import closing, contextmanager
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, Union
 
 from .vocabulary import INACTIVE_CARD_STATUSES as INACTIVE_CARD_STATUSES  # re-export for callers
@@ -238,6 +239,11 @@ def task_workstream(task: Any) -> str:
 RoOpener = Callable[[PathLike], Optional[sqlite3.Connection]]
 RunsByTask = dict[str, list[dict[str, Any]]]
 _CARD_COLUMNS = f"rowid AS seq, id, title, status, {WORKSTREAM_SELECT}, skills, created_at, result, body"
+# `_CARD_COLUMNS` row keys after ``seq``.
+CARD_KEYS = ("id", "title", "status", "workstream", "skills", "created_at", "result", "body")
+# ``{task id: (row with every `CARD_KEYS` key, its `load_runs_by_task` runs)}`` the caller already read in the very
+# same read transaction.
+KnownCards = Mapping[str, tuple[Mapping[str, Any], list[dict[str, Any]]]]
 
 
 def load_runs_by_task(conn: sqlite3.Connection, task_ids: list[Any]) -> dict[str, list[dict[str, Any]]]:
@@ -440,6 +446,7 @@ def query_workstreams_cards(
     conn: Optional[sqlite3.Connection] = None,
     open_ro: Optional[RoOpener] = None,
     include_card_fields: bool = False,
+    known: Optional[KnownCards] = None,
 ) -> tuple[str, dict[str, list[dict[str, Any]]], RunsByTask]:
     """Every card (archived included, chronological) of each of ``workstreams`` plus one runs map.
 
@@ -447,13 +454,14 @@ def query_workstreams_cards(
     supplied ``conn`` is reused and never closed; otherwise `kanban.db` is opened once, strictly read-only.
     Statuses match `query_workstream_cards`: ``"ok"``, ``"missing"`` (absent DB) or ``"unreadable"`` (any open /
     query failure); a failure always yields empty tasks and runs. ``include_card_fields`` selects the full Thread
-    Card column set so one read feeds both snapshots and card serialization.
+    Card column set so one read feeds both snapshots and card serialization. ``known`` (`KnownCards`, lent ``conn``
+    only) supplies rows and runs already read in that transaction, so only their order is read again.
     """
     if not all(isinstance(t, str) for t in workstreams):
         raise ValueError("workstreams must be strings")
     wanted = sorted(set(workstreams))
-    if conn is not None:
-        return _workstreams_read(conn, wanted, assignee, include_card_fields)
+    if conn is not None:  # ``known`` (`KnownCards`) is only ever read in the lent ``conn``'s transaction
+        return _workstreams_read(conn, wanted, assignee, include_card_fields, known)
     status, own = _open_strict(db_path, open_ro)
     if own is None:
         return status, {}, {}
@@ -461,13 +469,41 @@ def query_workstreams_cards(
         return _workstreams_read(own, wanted, assignee, include_card_fields)
 
 
+def _known_workstreams_rows(
+    conn: sqlite3.Connection, workstreams: list[str], assignee: str, known: KnownCards
+) -> dict[str, list[dict[str, Any]]]:
+    """`_workstreams_rows` (``_CARD_COLUMNS``) reading only the order and the rows ``known`` lacks."""
+    where = f"assignee = ? AND {KANBAN_WORKSTREAM_COLUMN} IN ({{placeholders}})"
+    order = chunked_in_query(conn, f"SELECT rowid AS seq, id, {WORKSTREAM_SELECT} FROM tasks WHERE {where} "
+                             "ORDER BY created_at ASC, rowid ASC", workstreams, prefix_params=[assignee])
+    fetched = {r["seq"]: dict(r) for r in chunked_in_query(
+        conn, f"SELECT {_CARD_COLUMNS} FROM tasks WHERE rowid IN ({{placeholders}})",
+        [r["seq"] for r in order if r["id"] not in known])}
+    out: dict[str, list[dict[str, Any]]] = {t: [] for t in workstreams}
+    for r in order:
+        row = known.get(r["id"])
+        out[r["workstream"]].append(
+            fetched[r["seq"]] if row is None else {"seq": r["seq"], **{k: row[0][k] for k in CARD_KEYS}})
+    return out
+
+
 def _workstreams_read(
-    conn: sqlite3.Connection, workstreams: list[str], assignee: str, include_card_fields: bool
+    conn: sqlite3.Connection, workstreams: list[str], assignee: str, include_card_fields: bool,
+    known: Optional[KnownCards] = None,
 ) -> tuple[str, dict[str, list[dict[str, Any]]], RunsByTask]:
     try:
-        tasks = _workstreams_rows(conn, workstreams, assignee, include_card_fields) if workstreams else {}
+        known = known if known and not include_card_fields else {}
+        if not workstreams:
+            tasks: dict[str, list[dict[str, Any]]] = {}
+        elif known:
+            tasks = _known_workstreams_rows(conn, workstreams, assignee, known)
+        else:
+            tasks = _workstreams_rows(conn, workstreams, assignee, include_card_fields)
         ids = [t["id"] for rows in tasks.values() for t in rows]
-        return "ok", tasks, (load_runs_by_task(conn, ids) if ids else {})
+        missing = [i for i in ids if i not in known]
+        runs = load_runs_by_task(conn, missing) if missing else {}
+        runs.update((i, known[i][1]) for i in ids if i in known and known[i][1])
+        return "ok", tasks, runs
     except sqlite3.Error:
         return "unreadable", {}, {}
 

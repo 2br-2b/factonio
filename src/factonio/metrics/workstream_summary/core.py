@@ -7,7 +7,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import datetime
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from collections.abc import Mapping
+from typing import Any, Iterable, Optional, Sequence
 
 from ...foundation.validators import FULL_SHA_RE, validate_repo_path
 from ...foundation.vocabulary import (
@@ -495,10 +496,16 @@ def can_publish(card: Card, cards: Sequence[Card], panels: Panels) -> bool:
     return _standard_verified(standard)
 
 
+_ASCII_CONTROLS_TO_SPACE = {cp: " " for cp in (*range(0x20), 0x7F)}
+
+
 def clip_line(value: Any, limit: int) -> Optional[str]:
     """One collapsed line of raw text: whitespace folded, barrier-checked, ellipsized past ``limit`` code points."""
     if not isinstance(value, str) or contains_holdout_reference(value):
         return None
-    folded = "".join(" " if ch.isspace() or unicodedata.category(ch)[0] == "C" else ch for ch in value)
-    s = re.sub(" +", " ", folded).strip()
+    if value.isascii():  # every ASCII whitespace or control character is a C0 control, DEL or the space itself
+        folded = value if value.isprintable() else value.translate(_ASCII_CONTROLS_TO_SPACE)
+    else:
+        folded = "".join(" " if ch.isspace() or unicodedata.category(ch)[0] == "C" else ch for ch in value)
+    s = (re.sub(" +", " ", folded) if "  " in folded else folded).strip()
     return f"{s[:limit - 1].rstrip()}…" if len(s) > limit else s or None

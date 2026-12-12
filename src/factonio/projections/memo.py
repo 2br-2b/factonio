@@ -119,6 +119,42 @@ def get_or_compute(key: Hashable, version: Hashable, fn: Callable[[], _T]) -> _T
     return value
 
 
+_INFLIGHT: dict[Hashable, _Flight] = {}
+
+
+def coalesce(key: Hashable, fn: Callable[[], _T]) -> _T:
+    """``fn()``, shared with every concurrent caller of the same ``key`` while it runs (its value or exception);
+    nothing is stored: a call after it finished runs ``fn()`` again. ``key`` must pin every input of ``fn``."""
+    with _LOCK:
+        flight = _INFLIGHT.get(key)
+        leader = flight is None
+        if flight is None:
+            flight = _INFLIGHT[key] = _Flight()
+    if not leader:
+        flight.done.wait()
+        if flight.error is not None:
+            raise flight.error
+        shared: _T = flight.value
+        return shared
+    try:
+        value = flight.value = fn()
+        return value
+    except BaseException as exc:
+        flight.error = exc
+        raise
+    finally:
+        with _LOCK:
+            del _INFLIGHT[key]
+        flight.done.set()
+
+
+def peek(key: Hashable, version: Hashable) -> Any:
+    """The value memoized for ``key`` at exactly ``version``, else ``None`` (never computes, waits or reorders)."""
+    with _LOCK:
+        hit = _ENTRIES.get(key)
+    return hit[1] if hit is not None and hit[0] == version else None
+
+
 def clear() -> None:
     with _LOCK:
         _ENTRIES.clear()

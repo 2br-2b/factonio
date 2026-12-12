@@ -16,7 +16,8 @@ from __future__ import annotations
 import math
 import sys
 from types import ModuleType
-from typing import Any, Iterable, Mapping, Optional
+from collections.abc import Mapping
+from typing import Any, Iterable, Optional
 
 from ..summaries import stable_unit_key, unit_entity_key
 from ..foundation.vocabulary import GLOSSARY_CANONICAL_PHASES, INCONCLUSIVE_VERDICTS, REJECT_VERDICTS, VERIFY_PHASES
@@ -143,8 +144,17 @@ _WORKSTREAM_KINDS = {"unit_names": "unit_name", "panel_summaries": "panel_disagr
                      "gate_summaries": "gate_hold"}
 
 
-def _enrich_workstreams(cards: list[dict[str, Any]], workstreams: dict[str, dict[str, Any]]) -> None:
-    keys = {workstream: _workstream_keys(cards, workstream) for workstream in workstreams}
+WorkstreamKeys = dict[str, dict[str, str]]
+
+
+def _enrich_workstreams(cards: list[dict[str, Any]], workstreams: dict[str, dict[str, Any]],
+                        keys_out: Optional[dict[str, WorkstreamKeys]] = None) -> None:
+    by_workstream: dict[Any, list[dict[str, Any]]] = {}
+    for card in cards:
+        by_workstream.setdefault(card.get("workstream"), []).append(card)
+    keys = {workstream: _workstream_keys(by_workstream.get(workstream, []), workstream) for workstream in workstreams}
+    if keys_out is not None:
+        keys_out.update(keys)
     names = _read("workstream_name", workstreams)
     details = {
         field: _read(kind, (ent for per in keys.values() for ent in per[field].values()))
@@ -163,11 +173,13 @@ def card_summary_kinds(card: Mapping[str, Any]) -> tuple[str, ...]:
                                          ("watchdog_alert", card.get("status") not in _SETTLED_STATUSES)) if read)
 
 
-def summary_read_set(cards: list[dict[str, Any]], workstream: str) -> frozenset[tuple[str, str]]:
+def summary_read_set(cards: list[dict[str, Any]], workstream: str,
+                     keys: Optional[WorkstreamKeys] = None) -> frozenset[tuple[str, str]]:
     """Every ``(kind, entity_key)`` `enrich_with_summaries` reads for ``workstream``'s entry and cards (the same
-    `_workstream_keys` / `card_summary_kinds` selection), so a cached projection knows which rows it depends on."""
+    `_workstream_keys` / `card_summary_kinds` selection), so a cached projection knows which rows it depends on.
+    ``keys``: the `_workstream_keys` the same read's `enrich_with_summaries` already derived (``keys_out``)."""
     mine = [c for c in cards if c.get("workstream") == workstream]
-    keys = _workstream_keys(mine, workstream)
+    keys = _workstream_keys(mine, workstream) if keys is None else keys
     return frozenset({("workstream_name", workstream),
                       *((kind, ent) for field, kind in _WORKSTREAM_KINDS.items() for ent in keys[field].values()),
                       *((kind, str(c.get("id"))) for c in mine for kind in card_summary_kinds(c))})
@@ -186,9 +198,11 @@ def _enrich_cards(cards: list[dict[str, Any]], run_starts: Mapping[str, Optional
 
 
 def enrich_with_summaries(cards: list[dict[str, Any]], workstreams: dict[str, dict[str, Any]],
-                          run_starts: Mapping[str, Optional[float]]) -> None:
-    """Add the additive summary fields in place (``run_starts``: card id -> latest run start)."""
-    _enrich_workstreams(cards, workstreams)
+                          run_starts: Mapping[str, Optional[float]],
+                          keys_out: Optional[dict[str, WorkstreamKeys]] = None) -> None:
+    """Add the additive summary fields in place (``run_starts``: card id -> latest run start); an optional
+    ``keys_out`` sink receives each workstream's `_workstream_keys` (for `summary_read_set`)."""
+    _enrich_workstreams(cards, workstreams, keys_out)
     _enrich_cards(cards, run_starts)
 
 

@@ -37,7 +37,8 @@ from .panel_parts.stamps import (
     ARENA_ROLES as _ARENA_ROLES, ARENA_TAG_RE as _ARENA_TAG_RE, BEHAVIOR_TASK_KEYS as _BEHAVIOR_TASK_KEYS,
     card_header_block as _card_header_block, classify_phase, CODE_TASK_KEYS as _CODE_TASK_KEYS,
     evidence_id as _evidence_id, has_pr_metadata as _has_pr_metadata, KANBAN_UNAVAILABLE as _KANBAN_UNAVAILABLE,
-    mechanical_checks_row_matches as _mechanical_checks_row_matches, MODE_HEADINGS as _MODE_HEADINGS,
+    mechanical_checks_row_matches as _mechanical_checks_row_matches, MODE_HEADING_HINT as _MODE_HEADING_HINT,
+    MODE_HEADINGS as _MODE_HEADINGS,
     MODE_LINE_RE as _MODE_LINE_RE, PANEL_MODEL_RE as _PANEL_MODEL_RE, parse_json_list as parse_json_list,
     parse_panel_tag, phase_passed as _phase_passed, REPO_LINE_RE as _REPO_LINE_RE, REPORT_LINE_RE as _REPORT_LINE_RE,
     status_result as _status_result, UNIT_BARE_RE as _UNIT_BARE_RE, UNIT_STAMP_RE as _UNIT_STAMP_RE,
@@ -50,7 +51,8 @@ from .panel_parts.consensus import (
 )
 from .panel_parts.refs import (
     card_pr_key as _card_pr_key, card_status as _card_status, check_unit_retry_budget as check_unit_retry_budget,
-    closure as _closure, counted_cards as _counted_cards, extract_pr_ref, merged_keys as _merged_keys, parse_json_dict,
+    closure as _closure, counted_cards as _counted_cards, extract_pr_ref,
+    merged_keys as _merged_keys, parse_json_dict,
     positive_int as _positive_int, pr_ref_from_text, retry_entry as _retry_entry, task_run_count as _run_count,
 )
 
@@ -63,7 +65,10 @@ _LOCAL_TARGET_RE = re.compile(
 
 def _metadata_verdict(runs: list[dict[str, Any]]) -> Optional[str]:
     last = runs[-1] if runs else {}
-    verdict = str(parse_json_dict(last.get("metadata")).get("verdict") or "").strip().lower()
+    raw = last.get("metadata")
+    if isinstance(raw, str) and '"verdict"' not in raw and "\\u" not in raw:  # no `verdict` key decodes from it
+        return None
+    verdict = str(parse_json_dict(raw).get("verdict") or "").strip().lower()
     if verdict in INCONCLUSIVE_VERDICTS:
         return "inconclusive"
     return verdict or None
@@ -120,22 +125,24 @@ def parse_arena_tag(body: Any) -> Optional[dict[str, Optional[str]]]:
     return {k: None if v is None or contains_holdout_reference(v) else v for k, v in tag.items()}
 
 
-def parse_workstream_mode(task: Mapping[str, Any], runs: Optional[list[dict[str, Any]]] = None) -> Optional[dict[str, Any]]:
+def parse_workstream_mode(task: Mapping[str, Any], runs: Optional[list[dict[str, Any]]] = None, *,
+                          header: Optional[str] = None) -> Optional[dict[str, Any]]:
     """``{mode, report_path}`` stamped on a workstream card, or ``None`` for cards without mode data.
 
     Sources, in order: the first ``- Workstream Mode:`` / ``- Mode:`` header line, the ``[define] [investigate]`` title tag, then a
     mode contract heading anywhere in the body. ``report_path`` is only set for ``investigate``: the header's
-    ``- Investigation report path:`` line, else the latest run's ``metadata.report_path``.
+    ``- Investigation report path:`` line, else the latest run's ``metadata.report_path``. A caller that already cut
+    the body's `card_header_block` passes it as ``header``.
     """
     body = str(task.get("body") or "")
-    header = _card_header_block(body)
+    header = _card_header_block(body) if header is None else header
     mode: Optional[str] = None
     m = _MODE_LINE_RE.search(header)
     if m and m.group(1) in WORKSTREAM_MODES:
         mode = m.group(1)
     elif "[define] [investigate]" in str(task.get("title") or "").lower():
         mode = "investigate"
-    else:
+    elif _MODE_HEADING_HINT in body:
         lines = {line.rstrip() for line in body.splitlines()}
         mode = next((k for heading, k in _MODE_HEADINGS if heading in lines), None)
     if mode is None:
@@ -165,7 +172,7 @@ def unit_slug_anywhere(text: Any) -> Optional[str]:
     (malformed, control characters, Information Barrier reference) or two stamps naming different Units.
     Card generation uses this to refuse any stray stamp; reading a card uses `parse_unit_slug`.
     """
-    if not isinstance(text, str):
+    if not isinstance(text, str) or "- Unit: " not in text:  # both stamp patterns start with it
         return None
     raws = [m.group(1) for regex in (_UNIT_STAMP_RE, _UNIT_BARE_RE) for m in regex.finditer(text)]
     slugs = {_unit_or_none(raw) for raw in raws}
@@ -319,16 +326,18 @@ def extract_local_target(task: dict[str, Any], runs: list[dict[str, Any]]) -> Op
     return None
 
 
-def card_targets(task: dict[str, Any], runs: list[dict[str, Any]]) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+def card_targets(task: dict[str, Any], runs: list[dict[str, Any]], *, header: Optional[str] = None
+                 ) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
     """``(pr, local_target)``; at most one is set.
 
     A stamped local card has no PR, even if its branch name looks like ``a/b#1``. Verification cards
     only ever take their target from the orchestrator stamp: worker-reported ``branch`` / ``head_sha``
     metadata on a PR-target lane must never turn it into a local-branch lane. Otherwise the newest run
     carrying a structured target (PR or local handoff) wins; free-text ``owner/repo#N`` mentions in the
-    title/body/result (e.g. ``- GitHub Issue:`` or ``- Stack parent PR:`` lines) are only a fallback.
+    title/body/result (e.g. ``- GitHub Issue:`` or ``- Stack parent PR:`` lines) are only a fallback. A caller that
+    already cut the body's `card_header_block` passes it as ``header``.
     """
-    stamped = local_target_from_body(task.get("body"))
+    stamped = local_target_from_body(task.get("body") if header is None else header)
     if stamped is not None:
         return None, stamped
     if classify_phase(task) in VERIFY_PHASES:

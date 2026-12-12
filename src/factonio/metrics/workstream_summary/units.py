@@ -4,7 +4,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Container, Iterable, Mapping, Optional, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, Container, Optional
 
 from ...foundation.validators import FULL_SHA_RE
 from ...foundation.vocabulary import canonical_or_legacy
@@ -117,9 +118,10 @@ def unresolved_count(cards: Sequence[Card], merged_prs: Sequence[Any], covered: 
     units: dict[str, list[Card]] = {}
     for card, key in keyed:
         units.setdefault(key, []).append(card)
+    settled = {key: unit_is_settled(key, unit, merged_prs) for key, unit in units.items()}
     return sum(
         1 for card, key in keyed
-        if not unit_is_settled(key, units[key], merged_prs) and card_needs_attention(card, key, units[key], covered)
+        if not settled[key] and card_needs_attention(card, key, units[key], covered)
     )
 
 
@@ -147,6 +149,7 @@ class Scope:
         self.covered: Mapping[str, Mapping[str, Any]] = covered or {}
         self._keys: dict[bool, dict[int, str]] = {}
         self._units: dict[bool, dict[str, list[Card]]] = {}
+        self._settled: dict[str, bool] = {}  # merged unit key -> `unit_is_settled` (a pure function of this scope)
 
     def _index(self, merged: bool) -> dict[int, str]:
         if merged not in self._keys:
@@ -166,7 +169,10 @@ class Scope:
         return self._units[merged][key]
 
     def in_merged_unit(self, card: Card) -> bool:
-        return unit_is_settled(self.key(card), self.unit_cards(card), self.merged_prs)
+        key = self.key(card)
+        if key not in self._settled:
+            self._settled[key] = unit_is_settled(key, self.unit_cards(card), self.merged_prs)
+        return self._settled[key]
 
     def unresolved(self, card: Card, kind: str, merged: bool = False) -> bool:
         """``kind``: ``reject`` / ``inconclusive`` (unsuperseded verdict) or ``block`` (any unresolved block)."""

@@ -21,8 +21,8 @@ from tests._env import PLUGIN_ROOT, isolated_hermes_home
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
 
-# The Report Parser / Formal Backend port suites are this module's mutation hardening for those `ports` / `registries`
-# shapes: the `mutation-core` manifest runs only this module, so it re-exports them instead of duplicating them.
+# Port and cold-read fast-path suites: the `mutation-core` manifest runs only this module, so it re-exports them.
+from tests.test_mutation_hardening_cold_read import TestColdReadFastPathHardening as TestColdReadFastPathHardening
 from tests.test_foundation_layer import TestReportAndFormalPorts as TestReportAndFormalPorts
 from tests.test_formal_backend_contracts import TestValidateFormalConfig as TestValidateFormalConfig
 from tests.test_report_parser_contracts import TestValidateReportConfig as TestValidateReportConfig

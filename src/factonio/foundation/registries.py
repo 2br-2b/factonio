@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from typing import Any, Generic, Iterable, Mapping, Optional, TypeVar
+from collections.abc import Mapping
+from typing import Any, Generic, Iterable, Optional, TypeVar
 
 from .journey_contract import JourneyContract, validate_journeys
 from .ports import (

@@ -12,6 +12,7 @@ titles and the batched `thread_cards` read of the workstreams whose version is n
 from __future__ import annotations
 
 import base64
+import copy
 import binascii
 import json
 import os
@@ -20,7 +21,9 @@ import sqlite3
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Hashable, Mapping, NamedTuple, Optional, Sequence
+from types import MappingProxyType
+from collections.abc import Mapping
+from typing import Any, Callable, Hashable, NamedTuple, Optional, Sequence
 
 from .. import metrics, summaries, trail
 from ..config import config
@@ -53,12 +56,14 @@ from .watermark import (
     Watermark,
     format_version,
     has_table,
-    kanban_anchor,
+    kanban_anchors,
     open_kanban,
     open_trail,
     read_fingerprints,
+    status_shares_key,
+    status_version,
     store_identities,
-    trail_anchor,
+    trail_anchors,
     watermark_on,
     workstream_maxima,
 )
@@ -596,6 +601,9 @@ def _changes(cards: Sequence[Card], registry: Mapping[str, Any]) -> dict[tuple[s
         pr = card.get("pr")
         if not isinstance(pr, Mapping) or not isinstance(pr.get("repo"), str) or type(pr.get("number")) is not int:
             continue
+        key = (pr["repo"].lower(), pr["number"])
+        if key in out:  # the value depends only on the key: `_registry_entry` matches case-insensitively
+            continue
         hit = _registry_entry(registry, pr["repo"])
         entry = dict(hit[1], slug=hit[0]) if hit else None
         try:
@@ -603,7 +611,7 @@ def _changes(cards: Sequence[Card], registry: Mapping[str, Any]) -> dict[tuple[s
         except ValueError:
             forge = None
         url = change_url(entry, pr["number"]) if entry else None
-        out[(pr["repo"].lower(), pr["number"])] = {"forge": forge, "url": url}
+        out[key] = {"forge": forge, "url": url}
     return out
 
 
@@ -682,8 +690,9 @@ def audit_by_workstream(flagged: Sequence[Mapping[str, Any]]) -> dict[str, list[
 def _facts(ws: str, result: Mapping[str, Any], registry: Mapping[str, Any], whys: Mapping[str, str],
            runs: Mapping[str, list[tuple[Any, Any]]], version: str, roots: tuple[str, ...],
            reasons: Mapping[str, Any], audit: Sequence[Mapping[str, Any]], human: Optional[int],
-           policies: Optional[dict[str, Policy]] = None) -> Optional[WorkstreamFacts]:
-    cards = [c for c in result.get("cards") or () if isinstance(c, dict) and c.get("workstream") == ws]
+           policies: Optional[dict[str, Policy]] = None, mine: Optional[Sequence[Card]] = None) -> Optional[WorkstreamFacts]:
+    cards = [c for c in (result.get("cards") if mine is None else mine) or ()
+             if isinstance(c, dict) and c.get("workstream") == ws]
     if not cards:
         return None
     meta = (result.get("workstreams") or {}).get(ws) or {}
@@ -699,23 +708,30 @@ def _facts(ws: str, result: Mapping[str, Any], registry: Mapping[str, Any], whys
 def _project_batch(names: list[str], registry: Mapping[str, Any], versions: Mapping[str, str],
                    roots: tuple[str, ...], kconn: sqlite3.Connection, tconn: Optional[sqlite3.Connection],
                    live: Mapping[str, list[dict[str, Any]]], audits: Mapping[str, Sequence[Mapping[str, Any]]],
-                   reads: Optional[dict[str, ReadSet]] = None) -> dict[str, WorkstreamView]:
+                   reads: Optional[dict[str, ReadSet]] = None,
+                   shares: Optional[dict[str, metrics.StatusShare]] = None) -> dict[str, WorkstreamView]:
     """Project ``names`` over the request's open stores (each already inside its read snapshot), its one live
     Mechanical Verification progress read ``live`` and its open audit rows ``audits``; ``reads`` receives each
-    name's gate targets and `summaries.db` keys (`ReadSet`)."""
+    name's gate targets and `summaries.db` keys (`ReadSet`), ``shares`` each name's `GET /status` share
+    (`metrics.thread_cards` ``status_shares``)."""
     gates: dict[str, list[dict[str, Any]]] = {}
+    keys: dict[str, Any] = {}
     result = metrics.thread_cards(resolve_kanban_db_path(), workstreams=names, conn=kconn, trail_conn=tconn,
-                                  live_checks=live, gate_targets=gates)
+                                  live_checks=live, gate_targets=gates, summary_keys=keys, status_shares=shares)
     whys, runs = _start_whys(tconn, names), _runs(kconn, names)
     cards = [c for c in result.get("cards") or () if isinstance(c, dict)]
+    by_ws: dict[Any, list[dict[str, Any]]] = {}
+    for card in cards:
+        by_ws.setdefault(card.get("workstream"), []).append(card)
     reasons, policies = _block_reasons(kconn, cards), dict[str, Policy]()
     humans = ledger.human_counts_on(tconn, names)
     out = {}
     for ws in names:
+        mine = by_ws.get(ws, [])
         if reads is not None:
-            reads[ws] = (tuple(gates.get(ws, ())), metrics.summary_read_set(cards, ws))
+            reads[ws] = (tuple(gates.get(ws, ())), metrics.summary_read_set(mine, ws, keys.get(ws)))
         facts = _facts(ws, result, registry, whys, runs, versions[ws], roots, reasons, audits.get(ws, ()),
-                       None if humans is None else humans[ws], policies)
+                       None if humans is None else humans[ws], policies, mine)
         if facts is not None:
             out[ws] = project_view(facts)
     return out
@@ -824,6 +840,7 @@ class ScopeRead(NamedTuple):
     loose_replies: list[dict[str, Any]]  # `loose_replies` of the scope's workstream-less cards (none with ``only``)
     flagged: list[dict[str, Any]]  # every open `trail --audit` row (`ledger.flagged_on`), the views' audits included
     focus: Optional[FocusRead] = None  # chat ``focus_session``'s scope from the same read, when one is given
+    versions: tuple[tuple[str, Hashable], ...] = ()  # ``(name, memo version)`` of each of ``views``: equal, same views
 
 
 def load_scope(session_id: Optional[str] = None, only: Optional[str] = None,
@@ -896,6 +913,24 @@ def _flagged(tconn: Optional[sqlite3.Connection], registry: Mapping[str, Any], m
     return flagged
 
 
+# Batch name of the `GET /status` ``unresolved_attention`` shares a cold read decides (never a workstream slug).
+_STATUS_SHARES = ""
+
+
+def _scope_reads(kconn: Optional[sqlite3.Connection], tconn: Optional[sqlite3.Connection], mark: Watermark,
+                 session_id: Optional[str], only: Optional[str], focus_session: Optional[str]) -> tuple[Any, ...]:
+    """``(names, focused, names_all, versions, anchors)`` of one scope at ``mark`` (a pure function of the two read
+    snapshots): the workstreams, their ``k``/``t`` versions and each one's anchoring rows (see `load_scope`)."""
+    names = _scope_names(kconn, session_id, only)
+    focused = _scope_names(kconn, focus_session, only) if focus_session is not None else None
+    names_all = sorted({*names, *(focused or ())})
+    maxima = workstream_maxima(kconn, names_all, until_k=mark.k, until_t=mark.t, trail_conn=tconn)
+    kanchors = kanban_anchors(kconn, (maxima[n][0] for n in names_all))
+    tanchors = trail_anchors(tconn, (maxima[n][1] or 0 for n in names_all))
+    return (names, focused, names_all, {n: format_version(*maxima[n]) for n in names_all},
+            {n: (kanchors[maxima[n][0]], tanchors[maxima[n][1] or 0]) for n in names_all})
+
+
 def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Optional[str] = None) -> ScopeRead:
     paths = (os.path.realpath(resolve_kanban_db_path()), os.path.realpath(trail.trail_db_path()))
     try:
@@ -905,27 +940,35 @@ def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Op
             mark = watermark_on(kconn, tconn, identities)
             registry = _registry()  # read after the "r" fingerprint: a later change re-keys the next request
             roots = host_roots(registry)
-            fp, lin = mark.fingerprints(), mark.lineage()
-            grain = (fp["g"], _stat_token(summaries.summaries_db_path()))  # before any gate / summary read
-            extra = (fp["c"], fp["r"], lin["ki"], lin["ti"], paths, roots)
-            names = _scope_names(kconn, session_id, only)
-            focused = _scope_names(kconn, focus_session, only) if focus_session is not None else None
-            names_all = sorted({*names, *(focused or ())})
-            maxima = workstream_maxima(kconn, names_all, until_k=mark.k, until_t=mark.t, trail_conn=tconn)
-            versions = {n: format_version(*maxima[n]) for n in names_all}
-            live = metrics.read_live_check_progress(names_all)
+            grain = (mark.fingerprints()["g"], _stat_token(summaries.summaries_db_path()))  # before any gate / summary read
             flagged = _flagged(tconn, registry, mark, paths[1], token)
-            audits = audit_by_workstream(flagged)
+            # Concurrent reads of one exact store state (watermark, paths, scope) share one scope read.
+            scope_key = (mark, paths, roots, session_id, only, focus_session)
+            names, focused, names_all, versions, anchors = memo.coalesce(
+                ("v2_scope", *scope_key), lambda: _scope_reads(kconn, tconn, mark, session_id, only, focus_session))
+            fp, lin = mark.fingerprints(), mark.lineage()
+            extra = (fp["c"], fp["r"], lin["ki"], lin["ti"], paths, roots)
+            live, audits = metrics.read_live_check_progress(names_all), audit_by_workstream(flagged)
             bases: dict[str, Hashable] = {
-                n: (versions[n], kanban_anchor(kconn, maxima[n][0]), trail_anchor(tconn, maxima[n][1] or 0), extra,
-                    json.dumps(live.get(n, []), sort_keys=True),
+                n: (versions[n], *anchors[n], extra, json.dumps(live.get(n, []), sort_keys=True),
                     json.dumps(audits.get(n, []), sort_keys=True, default=str)) for n in names_all}
             grained = _grain_versions(bases, grain)
-            batch.claim({n: (("v2_workstream", n), grained[n]) for n in names_all}, lambda own: _project_grained(
-                own, bases, grained, grain, lambda o, reads: _project_batch(
-                    o, registry, versions, roots, kconn, tconn, live, audits, reads)) if kconn is not None else {})
-            running, loose = _scope_extras(kconn, session_id, only, roots)
-            focus_extras = _scope_extras(kconn, focus_session, only, roots) if focused is not None else None
+            shares: dict[str, metrics.StatusShare] = {}
+
+            def compute(own: list[str]) -> dict[str, Any]:
+                names_own = [n for n in own if n != _STATUS_SHARES]
+                out: dict[str, Any] = _project_grained(names_own, bases, grained, grain, lambda o, reads: _project_batch(
+                    o, registry, versions, roots, kconn, tconn, live, audits, reads, shares)) \
+                    if kconn is not None and names_own else {}
+                if _STATUS_SHARES in own and shares:  # published with the views: only a clean read stores it
+                    out[_STATUS_SHARES] = MappingProxyType(dict(shares))
+                return out
+
+            batch.claim({**{n: (("v2_workstream", n), grained[n]) for n in names_all},
+                         _STATUS_SHARES: (status_shares_key(paths), status_version(mark))}, compute)
+            (running, loose), focus_extras = copy.deepcopy(memo.coalesce(("v2_scope_extras", *scope_key), lambda: (
+                _scope_extras(kconn, session_id, only, roots),
+                _scope_extras(kconn, focus_session, only, roots) if focused is not None else None)))
     except StoreChangedError:
         raise
     except (sqlite3.Error, OSError) as exc:
@@ -933,4 +976,5 @@ def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Op
     cached = batch.values  # stored only once both snapshots closed unchanged; waited-on names included
     focus = None if focused is None or focus_extras is None else \
         FocusRead(frozenset(focused), [cached[n] for n in focused if n in cached], *focus_extras)
-    return ScopeRead([cached[n] for n in names if n in cached], running, loose, flagged, focus)
+    return ScopeRead([cached[n] for n in names if n in cached], running, loose, flagged, focus,
+                     tuple((n, grained[n]) for n in names if n in cached))

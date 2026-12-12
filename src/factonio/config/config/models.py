@@ -4,13 +4,24 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from ...foundation.store_kanban import get_root_hermes_home_path, normalize_reasoning_effort
 from ...foundation.vocabulary import REASONING_EFFORT_LEVELS, ROUTER_PROVIDERS, VENDOR_ALIASES
 
 
 EFFORT_KEY = "reasoning_effort"
+ConfigReads = dict[tuple[Any, ...], Any]
+
+
+def read_once(reads: Optional[ConfigReads], key: tuple[Any, ...], read: Callable[[], Any]) -> Any:
+    """``read()`` at most once per ``reads`` batch: one caller's own dict (never module state), so a batch of
+    phase-model resolutions parses each config file once instead of once per phase and repository."""
+    if reads is None:
+        return read()
+    if key not in reads:
+        reads[key] = read()
+    return reads[key]
 
 
 def effort_is_set(raw: Any) -> bool:
@@ -56,14 +67,19 @@ def _parse_aux_slot_yaml(safe_load: Any, cfg_path: Path, task_key: str) -> tuple
         return "", "", None
 
 
-def read_aux_slot_from_yaml(task_key: str) -> tuple[str, str, Any]:
-    """Direct YAML fallback when auxiliary_task_config isn't hydrated (e.g. cold CLI tests)."""
+def read_aux_slot_from_yaml(task_key: str, reads: Optional[ConfigReads] = None) -> tuple[str, str, Any]:
+    """Direct YAML fallback when auxiliary_task_config isn't hydrated (e.g. cold CLI tests); a ``reads`` batch parses
+    each distinct file text once."""
     from hermes_yaml import safe_load
 
     cfg_path = get_root_hermes_home_path() / "config.yaml"
     if not cfg_path.is_file():
         return "", "", None
-    return _parse_aux_slot_yaml(safe_load, cfg_path, task_key)
+
+    def load(text: str) -> Any:
+        return read_once(reads, ("yaml", text), lambda: safe_load(text))
+
+    return _parse_aux_slot_yaml(load, cfg_path, task_key)
 
 
 def _model_override(override: Any) -> Optional[tuple[Optional[str], str]]:

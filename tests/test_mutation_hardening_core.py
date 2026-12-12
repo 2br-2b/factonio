@@ -28,6 +28,7 @@ from factonio.harness import schema as hs
 from factonio.summaries import core as sc
 from factonio.trail import render as tr
 from tests.test_harness_schema_v4_core import V2_RETIRED, TestSchemaV4 as TestSchemaV4
+from tests.test_mutation_hardening_cold_read import TestColdReadFastPathHardening as TestColdReadFastPathHardening
 CRAP = {"crap_check.py": "C"}
 
 FV_CFG: dict[str, Any] = {

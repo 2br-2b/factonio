@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Mapping, Optional, Sequence
+from collections.abc import Mapping
+from typing import Any, Optional, Sequence
 
 from ...foundation.ports import CHANGE_STATES
 from ...foundation.validators import FULL_SHA_RE

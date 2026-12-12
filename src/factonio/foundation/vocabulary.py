@@ -9,8 +9,9 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Any, Mapping, Optional
+from typing import Any, Optional
 
 PLUGIN_ID = "factonio"
 WORKER_PROFILE = "factonio"
@@ -210,11 +211,17 @@ def normalize_phase(phase: Any) -> str:
 
 def normalize_card_phase(phase: Any) -> str:
     """Card / eval phase in any canonical, legacy or separator spelling -> one of `CARD_PHASES`."""
+    if type(phase) is str and phase in _CANONICAL_CARD_PHASES:
+        return phase
     key = _phase_key(phase, "phase")
     key = CARD_PHASE_ALIASES.get(key, key)
     if key not in CARD_PHASES:
         raise ValueError(f"unknown phase {phase!r}; expected one of {', '.join(CARD_PHASES)}")
     return key
+
+
+# Phases `normalize_card_phase` maps to themselves (already stripped, lowercase and unaliased).
+_CANONICAL_CARD_PHASES = frozenset(p for p in CARD_PHASES if CARD_PHASE_ALIASES.get(p.strip().lower(), p) == p)
 
 
 def normalize_verify_subphase_keys(subphase: Any) -> tuple[str, ...]:
@@ -486,9 +493,17 @@ def fold_text_plain(text: str) -> str:
     return _drop_controls(unicodedata.normalize("NFKC", str(text)))
 
 
+def _ascii_holdout(text: str) -> bool:
+    """`has_holdout_reference` of ESC-free ASCII ``text``: holding no escape sequence and NFKC-stable, both its
+    readings are the ASCII control fold (the identity on printable ASCII)."""
+    return HOLDOUT_RE.search(text if text.isprintable() else text.translate(_ASCII_DROP_TABLE)) is not None
+
+
 def has_holdout_reference(text: str, folded: Optional[str] = None) -> bool:
     # Fail closed if EITHER reading names holdout: stripping a sequence must never hide a marker
     # that byte-deletion alone would have exposed (e.g. an unterminated OSC swallowing the path).
+    if folded is None and type(text) is str and text.isascii() and "\x1b" not in text:
+        return _ascii_holdout(text)
     folded = fold_text(text) if folded is None else folded
     return bool(HOLDOUT_RE.search(folded) or HOLDOUT_RE.search(fold_text_plain(text)))
 
@@ -505,7 +520,10 @@ def redact_holdout_text(text: str) -> str:
 
 def contains_holdout_reference(text: Any) -> bool:
     """True when ``text`` mentions a holdout path or name (after the same folding the redactor uses)."""
-    return has_holdout_reference(str(text or ""))
+    s = str(text or "")
+    if s.isascii() and s.isprintable():  # both barrier readings are `s` itself
+        return HOLDOUT_RE.search(s) is not None
+    return has_holdout_reference(s)
 
 
 def canonical_or_legacy(mapping: Mapping[Any, Any], key: str, legacy_key: str, default: Any = None) -> Any:
@@ -551,7 +569,10 @@ def timeout_or_none(value: Any) -> Optional[int]:
 
 def is_utf8_text(value: Any) -> bool:
     """A ``str`` that encodes to UTF-8: no unpaired UTF-16 surrogate (e.g. ``"\\ud800"`` from a JSON escape)."""
-    if not isinstance(value, str):
+    if type(value) is str:
+        if value.isascii():
+            return True
+    elif not isinstance(value, str):
         return False
     try:
         value.encode("utf-8")
@@ -570,6 +591,8 @@ def is_public_hook_name(value: Any) -> bool:
 
 
 def _public_key(key: Any) -> bool:
+    if type(key) is str and key.isascii() and key.isprintable():  # UTF-8, and both barrier readings are `key`
+        return HOLDOUT_RE.search(key) is None
     return not contains_holdout_reference(str(key)) and (not isinstance(key, str) or is_utf8_text(key))
 
 
@@ -580,13 +603,18 @@ def scrub_public(value: Any) -> Any:
     cannot encode to UTF-8 (an unpaired surrogate) has each such code point replaced with ``?`` and such a key is
     dropped, so a public JSON response never fails to encode.
     """
+    kind = type(value)  # exact-type dispatch first: the hot JSON shapes skip the `Mapping` ABC check below
+    if kind is str and value.isascii() and value.isprintable():  # UTF-8, and both barrier readings are `value`
+        return HOLDOUT_REDACTED if HOLDOUT_RE.search(value) else value
+    if kind is int or kind is bool or value is None:
+        return value
     if isinstance(value, str):
         if contains_holdout_reference(value):
             return HOLDOUT_REDACTED
         return value if is_utf8_text(value) else value.encode("utf-8", "replace").decode("utf-8")
     if isinstance(value, float) and not math.isfinite(value):
         return None
-    if isinstance(value, Mapping):
+    if kind is dict or kind is not list and kind is not tuple and isinstance(value, Mapping):
         return {k: scrub_public(v) for k, v in value.items() if _public_key(k)}
     if isinstance(value, (list, tuple)):
         return [scrub_public(v) for v in value]
@@ -607,13 +635,21 @@ _HOST_PATH_TOKEN_RE = re.compile(
 )
 
 
+# `_HOST_PATH_START_RE` (anchored), `_HOST_PATH_MARKER_RE` (case-insensitive) or `_HOST_PATH_TOKEN_RE`, in one scan.
+_HOST_PATH_ANY_RE = re.compile(
+    rf"\A(?:{_HOST_PATH_START_RE.pattern})|(?i:{_HOST_PATH_MARKER_RE.pattern})|(?:{_HOST_PATH_TOKEN_RE.pattern})"
+)
+
+
 def is_host_path_value(value: Any) -> bool:
     """A string evidence value that is, or embeds, a host filesystem path (never raises; non-strings are ``False``)."""
     if not isinstance(value, str):
         return False
-    text = value.strip()
-    return bool(_HOST_PATH_START_RE.match(text) or _HOST_PATH_MARKER_RE.search(text)
-                or _HOST_PATH_TOKEN_RE.search(text))
+    if value.isascii() and "/" not in value and "\\" not in value:  # every pattern but the markers needs one
+        low = value.lower()
+        if "hermes" not in low and "plugin-data" not in low:
+            return False
+    return _HOST_PATH_ANY_RE.search(value.strip()) is not None
 
 
 def scrub_host_paths(value: Any) -> Any:
@@ -632,7 +668,10 @@ _TOKEN_SEP_RE = re.compile(r"[\s\-]+")
 
 def norm_token_text(text: str) -> str:
     # "skip test", "skip-test" and "skip_test" all name the same gate change.
-    return _TOKEN_SEP_RE.sub("_", text.lower())
+    low = text.lower()
+    if low.isascii() and low.replace("_", "").isalnum():  # an identifier: no separator run to collapse
+        return low
+    return _TOKEN_SEP_RE.sub("_", low)
 
 
 def scrub_loosening_hints(why: str, fallback: str) -> str:

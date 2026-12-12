@@ -200,6 +200,7 @@ class TestCardsMechanicalVerifications(unittest.TestCase):
 
         from factonio import trail
         from factonio.trail import decisions
+        from factonio.trail import live_progress as trail_live
 
         with isolated_hermes_home():
             oldest = _log_receipt(trail, _receipt())
@@ -212,8 +213,8 @@ class TestCardsMechanicalVerifications(unittest.TestCase):
             _log_receipt(trail, _receipt(pr_number=9), workstream="unwanted")
             real = decisions.public_gate
 
-            def gate(row: Any) -> Any:  # a barrier-tainted receipt is one `public_gate` rejects
-                return None if row["id"] == tainted["id"] else real(row)
+            def gate(row: Any, *ev: Any) -> Any:  # a barrier-tainted receipt is one `public_gate` rejects
+                return None if row["id"] == tainted["id"] else real(row, *ev)
 
             with mock.patch.object(decisions, "public_gate", side_effect=gate) as calls:
                 out = trail.mechanical_verify_from_trail(["t1"])
@@ -221,6 +222,12 @@ class TestCardsMechanicalVerifications(unittest.TestCase):
                              {7: older["id"], 8: kept8["id"], 9: only9["id"]})
             self.assertEqual(calls.call_count, 3 + 3, "3 accepted keys + 3 rejected rows; `oldest` is never scrubbed")
             self.assertNotIn(oldest["id"], {c.args[0]["id"] for c in calls.call_args_list})
+            with mock.patch.object(decisions, "row_to_dict", wraps=decisions.row_to_dict) as receipt_decodes, \
+                    mock.patch.object(trail_live, "row_to_dict", wraps=trail_live.row_to_dict) as gate_decodes:
+                ids = {g["pr_number"]: g["decision_id"] for g in trail.mechanical_verify_from_trail(["t1"])["t1"]}
+            self.assertEqual(ids, {7: tainted["id"], 8: kept8["id"], 9: only9["id"]})
+            self.assertEqual((receipt_decodes.call_count, gate_decodes.call_count), (7, 0),
+                             "each wanted receipt's evidence is decoded once, never again by `public_gate`")
 
     def test_fast_path_requires_receipt_id_or_full_matching_head_sha(self):
         from factonio import trail

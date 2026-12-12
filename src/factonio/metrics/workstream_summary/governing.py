@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Mapping, Optional, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any, Optional
 
 from ...foundation.validators import FULL_SHA_RE, validate_change_id, validate_default_branch
 from ...foundation.vocabulary import contains_holdout_reference

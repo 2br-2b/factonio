@@ -25,7 +25,7 @@ from ..foundation.store_kanban import chunked_in_query
 from ..foundation.validators import validate_workstream_slug
 from ..foundation.vocabulary import HOLDOUT_REDACTED, contains_holdout_reference, scrub_host_paths, scrub_public
 from ..trail.audit import audit_trail_on_conn, is_non_enacting_kind
-from ..trail.store import COLUMNS, read_trail_snapshot, row_to_dict
+from ..trail.store import COLUMNS, decode_evidence, read_trail_snapshot, row_to_dict
 from .. import trail
 from . import memo, taxonomy
 from .evidence import finding_resolution
@@ -493,13 +493,21 @@ def human_counts_on(conn: Optional[sqlite3.Connection], names: Sequence[str]) ->
     if not out or not has_table(conn, "decisions"):
         return out
     col = trail.workstream_column(conn, "decisions")
-    sql = (f"SELECT d.* FROM decisions d WHERE d.{col} IN ({{placeholders}}) "
-           "AND NOT EXISTS (SELECT 1 FROM decisions s WHERE s.supersedes_id = d.id)")
-    for raw in chunked_in_query(conn, sql, list(out)):
-        row = row_to_dict(raw)
-        if classify_row(str(row.get("decision") or ""), str(row.get("actor") or ""),
-                        row["evidence"])[1].category == "human":
-            out[str(row["workstream"])] += 1
+    plain: dict[tuple[str, str], bool] = {}  # ``(code, actor)`` -> human, for rows without ``decision_kind``
+    sql = (f"SELECT d.{col} AS workstream, d.decision, d.actor, d.evidence_json FROM decisions d "
+           f"WHERE d.{col} IN ({{placeholders}}) AND NOT EXISTS (SELECT 1 FROM decisions s WHERE s.supersedes_id = d.id)")
+    for workstream, decision, actor, evidence_json in chunked_in_query(conn, sql, list(out)):
+        # Only a top-level ``decision_kind`` evidence key affects `classify_row`: JSON text that cannot spell that
+        # key (not even through a ``\u`` escape) is never decoded, and its row classifies by code and actor alone.
+        code, who = str(decision or ""), str(actor or "")
+        if isinstance(evidence_json, str) and "decision_kind" not in evidence_json and "\\u" not in evidence_json:
+            if (code, who) not in plain:
+                plain[(code, who)] = classify_row(code, who, {})[1].category == "human"
+            human = plain[(code, who)]
+        else:
+            human = classify_row(code, who, decode_evidence(evidence_json))[1].category == "human"
+        if human:
+            out[str(workstream)] += 1
     return out
 
 

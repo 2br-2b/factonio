@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import gc
 import itertools
 import json
 import sqlite3
@@ -541,6 +542,24 @@ class TestMemo(unittest.TestCase):
         leader.join(10)
         self.assertEqual((claimed, out), ([["y", "z"]], {"x": "a", "y": "computed", "h": "h"}))
         self.assertEqual((memo.get_or_compute("z", 1, lambda: "later"), memo._FLIGHTS), ("later", {}))
+
+    def test_computations_leave_the_callers_collector_state_alone(self):
+        self.addCleanup(gc.enable if gc.isenabled() else gc.disable)
+        seen: list[bool] = []
+        for initially in (True, False):
+            gc.enable() if initially else gc.disable()
+            seen.clear()
+            self.assertEqual(memo.get_or_compute(("g", initially), 1, lambda: seen.append(gc.isenabled()) or "v"), "v")
+            with self.assertRaises(KeyError):
+                memo.get_or_compute(("g", initially), 2, lambda: seen.append(gc.isenabled()) or {}["missing"])
+            self.assertEqual((seen, gc.isenabled()), ([initially] * 2, initially))
+        self.results, calls = [], []
+        gc.enable()
+        leader, release = self._leader("v1", "a", calls)  # a caller's own toggle mid-computation is kept
+        gc.disable()
+        release.set()
+        leader.join(10)
+        self.assertEqual((self.results, gc.isenabled()), (["a"], False))
 
 
 class TestWatermark(unittest.TestCase):

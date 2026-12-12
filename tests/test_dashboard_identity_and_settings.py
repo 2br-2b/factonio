@@ -967,3 +967,31 @@ class TestStatusCapabilitiesAndSchemas(unittest.TestCase):
                  for n in ast.walk(ast.parse(schemas_path.read_text(encoding="utf-8")))
                  if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
         self.assertEqual(roots, {"typing", "pydantic"})
+
+
+class TestRepoViewsConfigReads(unittest.TestCase):
+    """`GET /v2/repos` (`load_repos`) parses each config file a bounded number of times, whatever the repo count."""
+
+    def _yaml_parses(self, repo_count: int) -> tuple[int, int]:
+        import hermes_yaml
+
+        from factonio.projections import memo, repos
+        from factonio.repos import add_repo
+
+        with isolated_hermes_home() as home:
+            (home / "config.yaml").write_text("model: m\nauxiliary:\n  factonio_build:\n    model: x\n", encoding="utf-8")
+            for i in range(repo_count):
+                (home / "dev" / f"r{i}").mkdir(parents=True)
+                add_repo(f"acme/r{i}", local_path=str(home / "dev" / f"r{i}"), clone=False, inspect_remote=False)
+            memo.clear()
+            with mock.patch.object(hermes_yaml, "safe_load", side_effect=hermes_yaml.safe_load) as parses:
+                payload = repos.load_repos()
+            memo.clear()
+        return len(payload["repos"]), parses.call_count
+
+    def test_load_repos_parses_config_yaml_a_constant_number_of_times(self):
+        one, five = self._yaml_parses(1), self._yaml_parses(5)
+        self.assertEqual((one[0], five[0]), (1, 5))
+        self.assertEqual(five[1], one[1])  # O(1) per call, never O(repos x phases)
+        self.assertLessEqual(five[1], 6)
+

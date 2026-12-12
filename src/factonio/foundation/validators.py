@@ -11,7 +11,8 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from collections.abc import Mapping
+from typing import Any, Callable, Optional
 
 from .vocabulary import OPT_IN_DEFAULT, OPT_IN_STATES, REPO_OPT_IN_FIELDS, contains_holdout_reference, is_utf8_text
 

@@ -55,6 +55,7 @@ _projection_memo = importlib.import_module(f"{_PKG_NAME}.projections.memo")
 _projection_taxonomy = importlib.import_module(f"{_PKG_NAME}.projections.taxonomy")
 _projection_watermark = importlib.import_module(f"{_PKG_NAME}.projections.watermark")
 _projection_workstreams = importlib.import_module(f"{_PKG_NAME}.projections.workstreams")
+_projection_status_shares = importlib.import_module(f"{_PKG_NAME}.projections.status_shares")
 _repos = importlib.import_module(f"{_PKG_NAME}.repos")
 _trail = importlib.import_module(f"{_PKG_NAME}.trail")
 _validators = importlib.import_module(f"{_PKG_NAME}.foundation.validators")
@@ -123,6 +124,7 @@ _CAPABILITY_ROUTES: dict[str, tuple[str, str]] = {
 @router.get("/status")
 def status(profile: Optional[str] = Query(None)):
     """High-level status pill and readiness summary, validated through `schemas.StatusResponse`."""
+    attention = _status_attention()  # first: joins the cold sidebar read whose per-workstream shares `counts` reuses
     counts, repos = _status_counts()
     models = _config.resolve_all_phase_models()
     warning = _config.check_cross_model_warning()
@@ -134,7 +136,7 @@ def status(profile: Optional[str] = Query(None)):
         "cross_model_warning": warning,
         "api_version": _schemas.API_VERSION,
         "capabilities": sorted(_CAPABILITY_ROUTES),
-        "attention": _status_attention(),
+        "attention": attention,
     }
     return _schemas.StatusResponse.model_validate(payload).model_dump(mode="json")
 
@@ -151,10 +153,17 @@ def _status_counts() -> tuple[dict[str, int], dict[str, Any]]:
         return _metrics.status_counts(_kanban_db(), repos=repos), repos
     repos, db = _validation.registered_repos(), _kanban_db()
     key = ("status_counts", os.path.realpath(db), os.path.realpath(_trail.trail_db_path()))
-    version = (mark.k, mark.t, mark.lin, mark.fingerprints()["r"])
+    version = _projection_status_shares.status_version(mark)
+    shares = _projection_status_shares.status_shares(mark)  # decided by a read of this exact store state, if any
+    def compute() -> dict[str, int]:
+        counts = _metrics.status_counts_or_raise(db, repos=repos, shares=shares)
+        if shares is not None and _projection_status_shares.status_version(_projection_watermark.read_watermark()) != version:
+            raise _projection_watermark.StoreChangedError("status shares changed during the counts read")
+        return counts
+
     try:
-        counts = _projection_memo.get_or_compute(key, version, lambda: _metrics.status_counts_or_raise(db, repos=repos))
-    except (sqlite3.Error, OSError):
+        counts = _projection_memo.get_or_compute(key, version, compute)
+    except (sqlite3.Error, OSError, _projection_watermark.StoreUnavailableError):
         return _metrics.status_counts(db, repos=repos), repos
     return dict(counts), repos
 
@@ -769,12 +778,19 @@ def v2_workstreams(request: Request):
     read = _v2_store(lambda: _projection_workstreams.load_scope(parsed.session_id,
                                                                 focus_session=parsed.focus_session))
     roots = _projection_workstreams.host_roots(registry)
-    summaries = []
-    for view in read.views:
-        detail, refs = _v2_attention_view(view, roots)
-        member = None if read.focus is None else detail["workstream"] in read.focus.names
-        summaries.append(_projection_workstreams.summary_of(detail, refs["needs"], refs["framing_need"], member))
-    return _v2_public(_schemas.WorkstreamListResponse, _projection_workstreams.page_summaries(summaries, parsed))
+
+    def page() -> dict[str, Any]:
+        summaries = []
+        for view in read.views:
+            detail, refs = _v2_attention_view(view, roots)
+            member = None if read.focus is None else detail["workstream"] in read.focus.names
+            summaries.append(_projection_workstreams.summary_of(detail, refs["needs"], refs["framing_need"], member))
+        return _v2_public(_schemas.WorkstreamListResponse, _projection_workstreams.page_summaries(summaries, parsed))
+
+    if read.focus is not None:
+        return page()
+    # Equal view versions name the very same memoized views: one page build (and body) serves them all.
+    return JSONResponse(_projection_memo.get_or_compute(("v2_workstreams_page", parsed, roots), read.versions, page))
 
 
 @router.get("/v2/inbox")

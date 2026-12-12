@@ -20,7 +20,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Hashable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -207,6 +207,28 @@ def trail_anchor(conn: Optional[sqlite3.Connection], rowid: int) -> str:
     return _row_digest(conn.execute("SELECT rowid, id, ts FROM decisions WHERE rowid = ?", (rowid,)).fetchone())
 
 
+def _anchors(conn: Optional[sqlite3.Connection], table: str, sql: str, keys: Iterable[int]) -> dict[int, str]:
+    """``{key: anchor}`` for every key in one chunked read (``ABSENT`` for ``0``, a missing row or no ``table``)."""
+    wanted = set(keys)
+    out = dict.fromkeys(wanted, ABSENT)
+    present = sorted(k for k in wanted if k != 0)
+    if conn is not None and present and has_table(conn, table):
+        for row in chunked_in_query(conn, sql, present):
+            out[int(row[0])] = _row_digest(row)
+    return out
+
+
+def kanban_anchors(conn: Optional[sqlite3.Connection], event_ids: Iterable[int]) -> dict[int, str]:
+    """`kanban_anchor` of each of ``event_ids``, read in one batch instead of one query per id."""
+    return _anchors(conn, "task_events", "SELECT id, task_id, run_id, kind, payload, created_at FROM task_events "
+                    "WHERE id IN ({placeholders})", event_ids)
+
+
+def trail_anchors(conn: Optional[sqlite3.Connection], rowids: Iterable[int]) -> dict[int, str]:
+    """`trail_anchor` of each of ``rowids``, read in one batch instead of one query per row."""
+    return _anchors(conn, "decisions", "SELECT rowid, id, ts FROM decisions WHERE rowid IN ({placeholders})", rowids)
+
+
 def store_identities() -> tuple[str, str]:
     """``(kanban.db, trail.db)`` file identity digests (`_file_identity`); read them before opening the stores."""
     return _file_identity(resolve_kanban_db_path()), _file_identity(trail.trail_db_path())
@@ -339,3 +361,13 @@ def decode_cursor(text: Any) -> Watermark:
     if encode_cursor(mark) != text:
         raise ValueError("cursor is not in canonical form")
     return mark
+
+
+def status_shares_key(paths: tuple[str, str]) -> tuple[str, str, str]:
+    """Memo key of the per-workstream `GET /status` shares (resolved store paths)."""
+    return ("status_shares", paths[0], paths[1])
+
+
+def status_version(mark: Watermark) -> Hashable:
+    """The `GET /status` ``counts`` memo version: `kanban.db` / `trail.db` watermark, lineage and registry."""
+    return (mark.k, mark.t, mark.lin, mark.fingerprints()["r"])

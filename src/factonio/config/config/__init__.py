@@ -7,6 +7,7 @@ import copy
 import os
 import tempfile
 import threading
+from functools import partial
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
@@ -50,7 +51,9 @@ from .models import (
     infer_model_vendor as infer_model_vendor,
     model_label,
     normalize_aux_slot,
+    ConfigReads,
     read_aux_slot_from_yaml,
+    read_once,
     repo_phase_override,
     resolve_effort_chain,
 )
@@ -369,13 +372,14 @@ def list_repos() -> dict[str, dict[str, Any]]:
     return merged
 
 
-def get_repo(slug_or_full: str) -> Optional[dict[str, Any]]:
+def get_repo(slug_or_full: str, repos: Optional[dict[str, dict[str, Any]]] = None) -> Optional[dict[str, Any]]:
     """Find a registered repository by slug, owner/repo name, or any spelling `normalize_repo` canonicalizes to it
-    (a GitHub URL or a ``.git`` suffix), so every caller resolves one canonical entry."""
+    (a GitHub URL or a ``.git`` suffix), so every caller resolves one canonical entry (in ``repos``, a `list_repos`
+    result already read by the caller, else a fresh read)."""
     needle = (slug_or_full or "").strip().lower()
     if not needle:
         return None
-    repos = list_repos()
+    repos = list_repos() if repos is None else repos
     entry = registered_entry(repos, needle)
     if entry is not None:
         return entry
@@ -431,7 +435,7 @@ def profile_default_model(profile_name: str = WORKER_PROFILE) -> tuple[str, str]
     return _profile_default_model(profile_name)
 
 
-def _read_aux_slot(task_key: str) -> tuple[str, str, Any]:
+def _read_aux_slot(task_key: str, reads: Optional[ConfigReads] = None) -> tuple[str, str, Any]:
     """Configured ``(provider, model, raw reasoning_effort)`` of ``auxiliary.<task_key>``.
 
     The active config slot wins when it sets any of the three, else the root YAML slot.
@@ -439,18 +443,18 @@ def _read_aux_slot(task_key: str) -> tuple[str, str, Any]:
     try:
         from hermes_cli.config import load_config_readonly
 
-        aux = (load_config_readonly() or {}).get("auxiliary")
+        aux = (read_once(reads, ("active_config",), load_config_readonly) or {}).get("auxiliary")
         slot = aux.get(task_key) if isinstance(aux, dict) else None
         found = normalize_aux_slot(slot) if isinstance(slot, dict) else ("", "", None)
         if found[0] or found[1] or effort_is_set(found[2]):
             return found
     except Exception:
         pass
-    return read_aux_slot_from_yaml(task_key)
+    return read_aux_slot_from_yaml(task_key, reads)
 
 
-def _repo_models_map(repo_slug: str) -> tuple[str, Optional[Mapping[str, Any]]]:
-    repo = get_repo(repo_slug)
+def _repo_models_map(repo_slug: str, reads: Optional[ConfigReads] = None) -> tuple[str, Optional[Mapping[str, Any]]]:
+    repo = get_repo(repo_slug, read_once(reads, ("repos",), list_repos) if reads is not None else None)
     models_map = repo.get("models") if repo is not None else None
     if repo is None or not isinstance(models_map, dict):
         return repo_slug, None
@@ -462,6 +466,7 @@ def resolve_phase_model(
     *,
     repo_slug: Optional[str] = None,
     subphase: Optional[str] = None,
+    reads: Optional[ConfigReads] = None,
 ) -> dict[str, Any]:
     """Resolve effective provider, model and ``reasoning_effort`` for a Factonio phase (``implement`` reads as ``build``).
 
@@ -475,7 +480,8 @@ def resolve_phase_model(
 
     ``reasoning_effort`` walks the same layers independently of the model (only mapping repo entries carry it):
     the first layer that sets it decides; an invalid value stops the chain as ``null`` / ``invalid`` + a warning.
-    Unknown phases and unknown subphases raise ``ValueError``.
+    Unknown phases and unknown subphases raise ``ValueError``. A ``reads`` batch dict (`read_once`) shares each
+    repository, auxiliary-slot and profile config read across one caller's resolutions.
     """
     canon_phase = normalize_phase(phase)
     subphase_keys = normalize_verify_subphase_keys(subphase) if subphase is not None else ()
@@ -485,7 +491,8 @@ def resolve_phase_model(
     effort_layers: list[tuple[str, str, Any]] = []
     found = None
     if repo_slug:
-        resolved_slug, models_map = _repo_models_map(repo_slug)
+        slug = repo_slug
+        resolved_slug, models_map = read_once(reads, ("repo", slug), lambda: _repo_models_map(slug, reads))
         if models_map is not None:
             repo_keys = (*subphase_keys, *phase_keys)
             found = repo_phase_override(resolved_slug, models_map, repo_keys, canon_phase)
@@ -494,7 +501,10 @@ def resolve_phase_model(
                 if isinstance(entry, Mapping):
                     effort_layers.append((f"repo:{resolved_slug}.models.{key}",
                                           f"repos.{resolved_slug}.models.{key}.{EFFORT_KEY}", entry.get(EFFORT_KEY)))
-    slots = [(aux_key, _read_aux_slot(aux_key)) for aux_key in aux_keys]
+    if reads is None:
+        slots = [(key, _read_aux_slot(key)) for key in aux_keys]
+    else:
+        slots = [(key, read_once(reads, ("aux", key), partial(_read_aux_slot, key, reads))) for key in aux_keys]
     effort_layers += [(f"auxiliary.{key}", f"auxiliary.{key}.{EFFORT_KEY}", slot[2]) for key, slot in slots]
     effort = resolve_effort_chain(effort_layers)
 
@@ -504,7 +514,7 @@ def resolve_phase_model(
     if canon_phase in OPT_IN_PHASES:
         return {"phase": canon_phase, "provider": None, "model": None, "source": "off", **effort}
 
-    default_provider, default_model = _profile_default_model(WORKER_PROFILE)
+    default_provider, default_model = read_once(reads, ("profile",), lambda: _profile_default_model(WORKER_PROFILE))
     return {
         "phase": canon_phase,
         "provider": default_provider or None,
@@ -514,9 +524,12 @@ def resolve_phase_model(
     }
 
 
-def resolve_all_phase_models(*, repo_slug: Optional[str] = None) -> dict[str, dict[str, Any]]:
-    """Return resolved model metadata for every Factonio phase."""
-    return {phase: resolve_phase_model(phase, repo_slug=repo_slug) for phase in PHASES}
+def resolve_all_phase_models(*, repo_slug: Optional[str] = None, reads: Optional[ConfigReads] = None
+                             ) -> dict[str, dict[str, Any]]:
+    """Return resolved model metadata for every Factonio phase, reading each config file once (a caller's
+    ``reads`` batch spans several calls, e.g. every registered repository)."""
+    reads = {} if reads is None else reads
+    return {phase: resolve_phase_model(phase, repo_slug=repo_slug, reads=reads) for phase in PHASES}
 
 
 def resolve_explicit_summary_model(repo_slug: Optional[str] = None) -> Optional[dict[str, Any]]:

@@ -81,6 +81,7 @@ from ..verification.panel import (  # public re-exports: verification projection
 from ..foundation.vocabulary import INCONCLUSIVE_VERDICTS, REJECT_VERDICTS, VERIFY_PHASES
 
 from .card_summaries import summary_read_set as summary_read_set
+from .card_scope import StatusShare as StatusShare
 from .cards import change_gate_targets, session_workstreams, status_counts, thread_cards
 from .cards import open_gate_targets as open_gate_targets
 from .cards import scope_loose_held_cards as scope_loose_held_cards
