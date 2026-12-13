@@ -139,6 +139,19 @@ class TestStartWorkstreamModes(unittest.TestCase):
             res = start_workstream("acme/sample", "Speed up parse", mode="  PERF ", issue_number=4)
             self.assertEqual(res["mode"], "perf")
 
+    def test_bug_card_probes_in_a_clone_or_worktree_never_a_scratch_copy(self):
+        from factonio.orchestrator import start_workstream
+
+        with isolated_hermes_home() as home:
+            _register(home)
+            body = _task(start_workstream("acme/sample", "Crash", mode="bug", issue_number=5)["task_id"]).body
+        contract = body[body.index("## Bug Regression Contract"):]
+        self.assertIn("`git clone` or `git worktree`", contract)
+        ref = (PLUGIN_ROOT / "skills" / "define" / "references" / "spec-and-modes-reference.md").read_text()
+        self.assertIn("`git clone` or `git worktree`", ref)
+        for text in (body, ref):
+            self.assertNotIn("scratch copy", text)
+
     def test_refactor_embeds_behavior_preservation_pins(self):
         from factonio.orchestrator import start_workstream
 
@@ -834,6 +847,8 @@ class TestRoleDriftGuard(unittest.TestCase):
         stack.enter_context(mock.patch.dict(os.environ, {"HERMES_PROFILE": ""}))
         define_guardrails.clear_define_card_cache()
         self.addCleanup(define_guardrails.clear_define_card_cache)
+        define_guardrails.clear_registered_roots_cache()
+        self.addCleanup(define_guardrails.clear_registered_roots_cache)
         stack.enter_context(mock.patch.object(agent_tools, "_ROLE_DRIFT_LOGGED", set()))
         self.dg, self.tools = define_guardrails, agent_tools
         self.hook = agent_tools.make_pre_tool_call_hook(None)
@@ -1289,6 +1304,184 @@ class TestRoleDriftGuard(unittest.TestCase):
         arena_clone = self._scratch(arena)
         (arena_clone / "README.md").write_text("edited\n")
         self.assertTrue(self._call(arena)["message"].startswith("BLOCKED: role_drift: "))
+
+    # --- copies of a registered Repository without .git ---------------------------------------------------------
+
+    _WIDE_FILES = ("README.md", "LICENSE", "Makefile", "package.json", ".gitignore")
+
+    def _wide(self, name: str = "wide", files: tuple[str, ...] = _WIDE_FILES) -> Path:
+        """A registered fixture Repository with ``files`` at its root (plus ``src/a.txt`` and a root symlink)."""
+        from factonio.repos import add_repo
+        from tests._harness_fixtures import _commit_all, _git
+
+        repo = self.home / "dev" / name
+        repo.mkdir(parents=True)
+        _git(repo, "init", "-q")
+        for rel in (*files, "src/a.txt"):
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(f"{rel}\n")
+        (repo / "link.md").symlink_to("README.md")
+        _commit_all(repo, "initial")
+        add_repo(f"acme/{name}", local_path=str(repo), clone=False, inspect_remote=False)
+        self.dg.clear_registered_roots_cache()
+        return repo
+
+    def _archive(self, repo: Path, dest: Path) -> Path:
+        import tarfile
+
+        from tests._harness_fixtures import _git
+
+        tar = self.home / f"{repo.name}.tar"
+        _git(repo, "archive", "-o", str(tar), "HEAD")
+        dest.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tar) as archive:
+            archive.extractall(dest, filter="data")
+        return dest
+
+    def test_copy_matches_is_a_subset_test_over_root_file_names(self):
+        roots = ((("acme-a",), frozenset({"a", "b", "c", "d"})), (("acme-b", "acme-c"), frozenset({"a", "b", "c", "e"})))
+        cases = {frozenset("abcd"): ("acme-a",), frozenset("abcde"): ("acme-a", "acme-b", "acme-c"),
+                 frozenset("abc"): (), frozenset("abcdx"): ("acme-a",), frozenset(): (), frozenset("abce"):
+                 ("acme-b", "acme-c")}
+        for names, expected in cases.items():
+            with self.subTest(names=sorted(names)):
+                self.assertEqual(self.dg.copy_matches(names, roots), expected)
+        self.assertEqual(self.dg.copy_matches(frozenset("abcd"), ()), ())
+
+    def test_an_archive_copy_blocks_with_its_entry_until_it_is_deleted(self):
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        repo = self._wide()
+        card = self._start()
+        copy = self._archive(repo, self.home / "cache" / "scratch" / card / "copy")
+        (copy / "README.md").write_text("edited in the copy\n")
+        entry = f"{copy}: copy of acme-wide (no .git)"
+        out = self._call(card)
+        lines = out["message"].splitlines()
+        self.assertEqual(out["action"], "block")
+        self.assertTrue(lines[0].startswith("BLOCKED: role_drift: this Define Card can see 1 copy(ies) of a "
+                                            "registered Repository without .git."), lines[0])
+        self.assertEqual(lines[1:4], [f"- {entry}", 'Stop now. Call kanban_block with kind "needs_input" and this '
+                                                    'reason:', f"role_drift: {entry}"])
+        self.assertIn("git clone or git worktree", lines[4])
+        self.assertEqual(len(lines), 5)
+        self.assertIsNone(self._call(card, "kanban_block"))
+        rows = self._rows(card)
+        self.assertEqual([r["evidence"] for r in rows], [{"checkouts": [], "total": 0, "copies": [
+            {"path": str(copy), "repositories": ["acme-wide"]}]}])
+        self.assertIn("copy", rows[0]["why"])
+        with connect_closing() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, card))
+            self.assertTrue(kb.block_task(conn, card, reason=lines[3], kind="needs_input"))
+        shutil.rmtree(copy)
+        self.assertIsNone(self._call(card))
+        self.assertEqual(len(self._rows(card)), 1)
+
+    def test_a_title_only_cards_workspace_copy_and_a_modified_clone_give_both_entries(self):
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        repo = self._wide()
+        plain = self.home / "plainws"
+        plain.mkdir()
+        with connect_closing() as conn:
+            card = kb.create_task(conn, title="[define] Follow-up", body="Fix the expectation.",
+                                  workspace_kind="dir", workspace_path=str(plain))
+        self.assertIsNone(self._call(card))
+        shutil.copytree(repo, plain, symlinks=True, dirs_exist_ok=True)  # depth 0: the workspace itself is the copy
+        shutil.rmtree(plain / ".git")
+        cp_copy = shutil.copytree(repo, self.home / "cache" / "scratch" / card / "x" / "cp", symlinks=True)
+        shutil.rmtree(cp_copy / ".git")
+        clone = self._scratch(card)
+        (clone / "README.md").write_text("edited\n")
+        msg = self._call(card)["message"]
+        entries = [f"{clone}: README.md", f"{cp_copy}: copy of acme-wide (no .git)", f"{plain}: copy of acme-wide "
+                   "(no .git)"]
+        self.assertTrue(msg.startswith("BLOCKED: role_drift: this Define Card can see 2 copy(ies) of a registered "
+                                       "Repository without .git, and its checkouts hold 1 modified tracked file(s)."))
+        self.assertEqual(msg.splitlines()[1:4], [f"- {entries[0]}", *sorted(f"- {e}" for e in entries[1:])])
+        self.assertIn("\nrole_drift: " + "; ".join([entries[0], *sorted(entries[1:])]) + "\n", msg)
+        evidence = self._rows(card)[0]["evidence"]
+        self.assertEqual((evidence["total"], [c["path"] for c in evidence["copies"]]),
+                         (1, sorted([str(plain), str(cp_copy)])))
+
+    def test_near_copies_clones_and_worktrees_pass(self):
+        from tests._harness_fixtures import _git
+
+        repo = self._wide()
+        card = self._start()
+        scratch = self.home / "cache" / "scratch" / card
+        _git(repo, "clone", "-q", str(repo), str(scratch / "clone"))
+        _git(repo, "worktree", "add", "-q", "--detach", str(scratch / "wt"))
+        lacking = self._archive(repo, scratch / "lacking")
+        (lacking / "Makefile").unlink()
+        symlinked = self._archive(repo, scratch / "symlinked")
+        (symlinked / "LICENSE").unlink()
+        (symlinked / "LICENSE").symlink_to("README.md")
+        self._archive(repo, scratch / "a" / "b" / "c" / "deep")
+        self._archive(repo, scratch / "node_modules" / "pkg")
+        self._archive(repo, scratch / "x" / "node_modules")
+        self.assertIsNone(self._call(card))
+        self.assertEqual(self._rows(card), [])
+
+    def test_small_unborn_and_missing_registrations_are_skipped(self):
+        from factonio.repos import add_repo
+        from tests._harness_fixtures import _git
+
+        small = self._wide("small", files=("README.md", "LICENSE", "go.mod"))
+        unborn = self.home / "dev" / "unborn"
+        unborn.mkdir(parents=True)
+        _git(unborn, "init", "-q")
+        add_repo("acme/unborn", local_path=str(unborn), clone=False, inspect_remote=False)
+        gone = self._wide("gone")
+        card = self._start()
+        self._archive(small, self.home / "cache" / "scratch" / card / "small")
+        self._archive(gone, self.home / "cache" / "scratch" / card / "gone")
+        shutil.rmtree(gone)
+        self.dg.clear_registered_roots_cache()
+        self.assertEqual(self.dg.registered_root_files(), ())
+        self.assertIsNone(self._call(card))
+
+    def test_an_unreadable_registration_fails_closed_until_it_is_repaired(self):
+        from factonio.config.config import list_repos, save_repos_store
+
+        repo = self._wide()
+        card = self._start()
+        self.assertIsNone(self._call(card))
+        (repo / ".git").rename(repo / "dotgit.moved")
+        self.dg.clear_registered_roots_cache()
+        for _ in range(2):  # a failure is not cached
+            out = self._call(card)
+            self.assertTrue(out["message"].startswith("BLOCKED: role_drift guard failed closed: "), out["message"])
+            self.assertIn(f"registered Repository {repo} cannot be read as a git checkout", out["message"])
+            self.assertIsNone(self._call(card, "kanban_block"))
+        (repo / "dotgit.moved").rename(repo / ".git")
+        self.assertIsNone(self._call(card))
+        copy = self._archive(repo, self.home / "cache" / "scratch" / card / "copy")
+        save_repos_store({**list_repos(), "acme-alias": {**list_repos()["acme-wide"], "slug": "acme-alias"}})
+        self.dg.clear_registered_roots_cache()
+        self.assertIn(f"- {copy}: copy of acme-alias, acme-wide (no .git)\n", self._call(card)["message"])
+
+    def test_other_cards_and_sessions_read_no_registration(self):
+        from unittest import mock
+
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        repo = self._wide()
+        with connect_closing() as conn:
+            build = kb.create_task(conn, title="[build] unit", skills=["factonio:build"], body="## Factonio Build Card\n",
+                                   workspace_kind="dir", workspace_path=str(self.workspace))
+        quick, define = self._start("quick"), self._start()
+        self._archive(repo, self.home / "cache" / "scratch" / build / "copy")
+        self.dg.clear_registered_roots_cache()
+        with mock.patch.object(self.dg, "list_repos", side_effect=AssertionError("registry read")), \
+                mock.patch.object(self.dg.git_cli, "run_git_ro", side_effect=AssertionError("git ran")):
+            for card in (build, quick, "t_missing"):
+                self.assertIsNone(self._call(card), card)
+            self.assertIsNone(self.hook(tool_name="terminal", args={}))
+            self.assertIn("registry read", self._call(define)["message"])
 
 
 if __name__ == "__main__":

@@ -1,9 +1,11 @@
 """Define Card guardrails: identify the worker's Define Card, refuse its tool calls while a checkout it can see holds
-a modified tracked file (role drift), and check its declared outputs before `kanban_complete`.
+a modified tracked file or it can see a copy of a registered Repository without `.git` (role drift), and check its
+declared outputs before `kanban_complete`.
 
-Core: `define_card_from_row`, `define_handoff_failures`, `handoff_message` and the `role_drift_*` formatters are
-pure. Shell: `load_define_card` reads the Card row once per process (read-only), `read_handoff_state` reads the
-declared output paths and `role_drift_findings` runs read-only `git status` in the Card's checkouts.
+Core: `define_card_from_row`, `define_handoff_failures`, `handoff_message`, `copy_matches` and the `role_drift_*`
+formatters are pure. Shell: `load_define_card` reads the Card row once per process (read-only),
+`registered_root_files` reads each registered Repository's root files once per process, `read_handoff_state` reads
+the declared output paths and `role_drift_findings` walks the Card's directories and runs read-only `git status`.
 """
 
 from __future__ import annotations
@@ -18,8 +20,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from ..config.config import list_repos
+from ..foundation import git_cli
 from ..foundation.git_cli import clean_git_env, parse_status_z, run_git_ro
-from ..foundation.store_kanban import get_hermes_home_path, open_kanban_ro, resolve_kanban_db_path, task_workstream
+from ..foundation.store_kanban import (
+    get_hermes_home_path,
+    get_root_hermes_home_path,
+    open_kanban_ro,
+    resolve_kanban_db_path,
+    task_workstream,
+)
 from ..foundation.vocabulary import contains_holdout_reference
 from ..verification.panel import classify_phase, parse_arena_tag, parse_workstream_mode
 from ..verification.panel_parts.stamps import card_header_block, parse_json_list
@@ -43,10 +53,28 @@ HANDOFF_PREFIX = "BLOCKED: kanban_complete define handoff:"
 ROLE_DRIFT_PREFIX = "BLOCKED: role_drift:"
 ROLE_DRIFT_SCRATCH_DEPTH = 3
 ROLE_DRIFT_MAX_FILES = 10
+# A registered Repository with fewer root files has no copy check: one to three generic names (README.md, LICENSE,
+# package.json) say little about where a directory came from.
+ROLE_DRIFT_COPY_MIN_ROOT_FILES = 4
+_ROOT_FILE_MODES = (b"100644", b"100755")
 _WALK_SKIP_DIRS = frozenset({"node_modules"})
 _CARD_LOAD_LOCK = threading.Lock()
+_ROOTS_LOAD_LOCK = threading.Lock()
 # One checkout that reports modified tracked files: ``(checkout path, sorted paths relative to it)``.
 DriftFinding = tuple[Path, tuple[str, ...]]
+# One directory with no ``.git`` entry holding every root file of a Repository: ``(directory, sorted slugs)``.
+CopyFinding = tuple[Path, tuple[str, ...]]
+# ``((slugs sharing one registered path), root file names)`` for each registered path with enough root files.
+RepositoryRoots = tuple[tuple[tuple[str, ...], frozenset[str]], ...]
+
+
+@dataclass(frozen=True)
+class RoleDrift:
+    modified: tuple[DriftFinding, ...] = ()
+    copies: tuple[CopyFinding, ...] = ()  # sorted by directory
+
+    def __bool__(self) -> bool:
+        return bool(self.modified or self.copies)
 
 
 @dataclass(frozen=True)
@@ -312,37 +340,149 @@ def _drift_entry(checkout: Path, files: tuple[str, ...]) -> str:
     return f"{_shown(str(checkout))}: {shown}" + (f" (+{more} more)" if more > 0 else "")
 
 
-def role_drift_reason(findings: tuple[DriftFinding, ...]) -> str:
+def _copy_entry(directory: Path, slugs: tuple[str, ...]) -> str:
+    return f"{_shown(str(directory))}: copy of {', '.join(_shown(slug) for slug in slugs)} (no .git)"
+
+
+def _entries(drift: RoleDrift) -> list[str]:
+    """The refusal's entries: each checkout with modified files, then each copy."""
+    return ([_drift_entry(checkout, files) for checkout, files in drift.modified]
+            + [_copy_entry(directory, slugs) for directory, slugs in drift.copies])
+
+
+def copy_matches(file_names: frozenset[str], roots: RepositoryRoots) -> tuple[str, ...]:
+    """The sorted slugs of each Repository in ``roots`` whose root file names are all in ``file_names``."""
+    return tuple(sorted(slug for slugs, names in roots if names <= file_names for slug in slugs))
+
+
+def role_drift_reason(drift: RoleDrift) -> str:
     """The ``kanban_block`` reason the refusal hands the worker."""
-    return "role_drift: " + "; ".join(_drift_entry(checkout, files) for checkout, files in findings)
+    return "role_drift: " + "; ".join(_entries(drift))
 
 
-def role_drift_message(findings: tuple[DriftFinding, ...]) -> str:
-    total = sum(len(files) for _, files in findings)
-    lines = "\n".join(f"- {_drift_entry(checkout, files)}" for checkout, files in findings)
-    return (f"{ROLE_DRIFT_PREFIX} this Define Card's checkouts hold {total} modified tracked file(s). Editing tracked "
-            f"files is Build work.\n{lines}\n"
+def _role_drift_frame(drift: RoleDrift) -> tuple[str, str]:
+    """The refusal's first and last line (after the prefix); with no copy, today's words."""
+    total = sum(len(files) for _, files in drift.modified)
+    if not drift.copies:
+        return (f"this Define Card's checkouts hold {total} modified tracked file(s). Editing tracked files is Build "
+                "work.", "Every tool except kanban_block stays refused while these files are modified.")
+    also = f", and its checkouts hold {total} modified tracked file(s)" if total else ""
+    first = (f"this Define Card can see {len(drift.copies)} copy(ies) of a registered Repository without .git{also}. "
+             "git status cannot see edits in a copy, and editing the Repository is Build work.")
+    last = ("Every tool except kanban_block stays refused while these copies exist"
+            + (" or these files are modified" if total else "")
+            + ". A later run takes the Repository's files with git clone or git worktree, never as a copy.")
+    return first, last
+
+
+def role_drift_message(drift: RoleDrift) -> str:
+    first, last = _role_drift_frame(drift)
+    lines = "\n".join(f"- {entry}" for entry in _entries(drift))
+    return (f"{ROLE_DRIFT_PREFIX} {first}\n{lines}\n"
             'Stop now. Call kanban_block with kind "needs_input" and this reason:\n'
-            f"{role_drift_reason(findings)}\n"
-            "Every tool except kanban_block stays refused while these files are modified.")
+            f"{role_drift_reason(drift)}\n{last}")
 
 
-def role_drift_evidence(findings: tuple[DriftFinding, ...]) -> dict[str, Any]:
-    """Decision Trail ``evidence`` of a ``role_drift`` row (files capped like the refusal, ``count`` uncapped)."""
-    return {"checkouts": [{"path": str(checkout), "files": list(files[:ROLE_DRIFT_MAX_FILES]), "count": len(files)}
-                          for checkout, files in findings],
-            "total": sum(len(files) for _, files in findings)}
+def role_drift_why(drift: RoleDrift) -> str:
+    """The ``why`` of the Card's ``role_drift`` Decision Trail row; with no copy, today's words."""
+    if not drift.copies:
+        return "A Define Card's checkout holds modified tracked files; editing them is Build work."
+    also = " and its checkouts hold modified tracked files" if drift.modified else ""
+    return (f"A Define Card can see a copy of a registered Repository without .git{also}; git status cannot see edits "
+            "in a copy, and editing the Repository is Build work.")
 
 
-# --- shell: read the Card's checkouts --------------------------------------------------------------------------
+def role_drift_evidence(drift: RoleDrift) -> dict[str, Any]:
+    """Decision Trail ``evidence`` of a ``role_drift`` row (files capped like the refusal, ``count`` uncapped). It
+    gains ``copies`` only when a copy was found; ``total`` counts modified files only."""
+    evidence: dict[str, Any] = {
+        "checkouts": [{"path": str(checkout), "files": list(files[:ROLE_DRIFT_MAX_FILES]), "count": len(files)}
+                      for checkout, files in drift.modified],
+        "total": sum(len(files) for _, files in drift.modified)}
+    if drift.copies:
+        evidence["copies"] = [{"path": str(directory), "repositories": list(slugs)} for directory, slugs in drift.copies]
+    return evidence
 
 
-def _walk_checkouts(root: Path) -> list[Path]:
-    """Every directory at depth 0 to `ROLE_DRIFT_SCRATCH_DEPTH` under ``root`` holding a ``.git`` entry (of any type,
-    so a broken one fails `git status` closed). The walk never descends into a checkout or ``node_modules`` and never
-    follows a symlink below ``root``. A directory removed mid-walk yields nothing; an absent ``root`` raises
-    `FileNotFoundError` and any other `OSError` propagates."""
-    found: list[Path] = []
+# --- shell: read the registered Repositories' root files ------------------------------------------------------
+
+
+def registered_root_files() -> RepositoryRoots:
+    """The root files of each registered Repository with at least `ROLE_DRIFT_COPY_MIN_ROOT_FILES` of them, read once
+    per process (and root Hermes home). A registration with no path or a path that does not exist is skipped, and an
+    unborn ``HEAD`` has no root files. An unreadable registry raises, and so does a path that exists and cannot be read
+    as a git checkout, naming the path. A raise is not cached, so a fixed registration passes at the next call."""
+    with _ROOTS_LOAD_LOCK:
+        return _cached_root_files(str(get_root_hermes_home_path()))
+
+
+@functools.lru_cache(maxsize=8)
+def _cached_root_files(root_home: str) -> RepositoryRoots:  # ``root_home`` is the cache key `list_repos` reads
+    by_path: dict[str, list[str]] = {}
+    for slug, entry in list_repos().items():
+        path = entry.get("path") if isinstance(entry, Mapping) else None
+        if path is None or isinstance(path, str) and not path.strip():
+            continue
+        if not isinstance(path, str):
+            raise RuntimeError(f"registration {slug} has a path that is not a string")
+        by_path.setdefault(path, []).append(str(slug))
+    roots = []
+    for path, slugs in sorted(by_path.items()):
+        names = _root_file_names(Path(path))
+        if names is not None and len(names) >= ROLE_DRIFT_COPY_MIN_ROOT_FILES:
+            roots.append((tuple(sorted(slugs)), names))
+    return tuple(roots)
+
+
+clear_registered_roots_cache = _cached_root_files.cache_clear
+
+
+def _root_file_names(path: Path) -> Optional[frozenset[str]]:
+    """The names of the regular files (mode ``100644`` or ``100755``) at the root of ``HEAD`` in the registered
+    checkout at ``path``: ``None`` when ``path`` does not exist, empty for an unborn ``HEAD``. Anything else raises."""
+    if not path.is_absolute():
+        raise RuntimeError(f"registered path {path} is not absolute")
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if _registered_git(path, "rev-parse", "--verify", "-q", "HEAD", unborn_ok=True) is None:
+        return frozenset()
+    names = set()
+    for record in (_registered_git(path, "ls-tree", "-z", "--full-tree", "HEAD") or b"").split(b"\0"):
+        meta, tab, name = record.partition(b"\t")
+        if tab and meta.split(b" ", 1)[0] in _ROOT_FILE_MODES:
+            names.add(os.fsdecode(name))
+    return frozenset(names)
+
+
+def _registered_git(path: Path, *args: str, unborn_ok: bool = False) -> Optional[bytes]:
+    """Read-only ``git`` pointed explicitly at the registered checkout ``path``: its stdout, ``None`` for exit 1 with
+    no output when ``unborn_ok`` (an unborn ``HEAD``), and a `RuntimeError` naming ``path`` on any other failure."""
+    try:  # through `git_cli`, not this module's `run_git_ro`: that name is the `git status` seam tests stub alone
+        proc = git_cli.run_git_ro([f"--git-dir={path / '.git'}", f"--work-tree={path}", *args], cwd=path,
+                                  env=clean_git_env(), text=False)
+    except OSError as exc:
+        raise RuntimeError(f"registered Repository {path} cannot be read as a git checkout: {exc}") from None
+    if unborn_ok and proc.returncode == 1 and not proc.stdout.strip():
+        return None
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip() or f"exit {proc.returncode}"
+        raise RuntimeError(f"registered Repository {path} cannot be read as a git checkout: {detail}")
+    return bytes(proc.stdout)
+
+
+# --- shell: walk the Card's directories and read its checkouts -------------------------------------------------
+
+
+def _walk(root: Path, roots: RepositoryRoots) -> tuple[list[Path], list[CopyFinding]]:
+    """The checkouts and the copies at depth 0 to `ROLE_DRIFT_SCRATCH_DEPTH` under ``root``. A directory holding a
+    ``.git`` entry (of any type, so a broken one fails `git status` closed) is a checkout. Otherwise, one whose regular
+    files (no symlink followed) include every root file of a Repository in ``roots`` is a copy. The walk descends into
+    neither, nor into ``node_modules``, and never follows a symlink below ``root``. A directory removed mid-walk yields
+    nothing; an absent ``root`` raises `FileNotFoundError` and any other `OSError` propagates."""
+    checkouts: list[Path] = []
+    copies: list[CopyFinding] = []
     pending = [(root, 0)]
     while pending:
         directory, depth = pending.pop()
@@ -354,35 +494,44 @@ def _walk_checkouts(root: Path) -> list[Path]:
                 raise
             continue
         if any(entry.name == ".git" for entry in entries):
-            found.append(directory)
+            checkouts.append(directory)
+            continue
+        slugs = copy_matches(frozenset(e.name for e in entries if e.is_file(follow_symlinks=False)), roots)
+        if slugs:
+            copies.append((directory, slugs))
         elif depth < ROLE_DRIFT_SCRATCH_DEPTH:
             pending.extend((Path(entry.path), depth + 1) for entry in entries
                            if entry.name not in _WALK_SKIP_DIRS and entry.is_dir(follow_symlinks=False))
-    return sorted(found)
+    return sorted(checkouts), sorted(copies)
+
+
+def scratch_walk(scratch: Path, roots: RepositoryRoots) -> tuple[list[Path], list[CopyFinding]]:
+    """`_walk` of ``scratch``; a symlinked ``scratch`` is not followed and an absent one yields nothing."""
+    if scratch.is_symlink():
+        return [], []
+    try:
+        return _walk(scratch, roots)
+    except FileNotFoundError:
+        return [], []
 
 
 def scratch_checkouts(scratch: Path) -> list[Path]:
-    """`_walk_checkouts` of ``scratch``; a symlinked ``scratch`` is not followed and an absent one yields nothing."""
-    if scratch.is_symlink():
-        return []
-    try:
-        return _walk_checkouts(scratch)
-    except FileNotFoundError:
-        return []
+    """The checkouts of `scratch_walk` with no Repository to match."""
+    return scratch_walk(scratch, ())[0]
 
 
-def workspace_checkouts(workspace: Path) -> list[Path]:
-    """The workspace itself when it holds a ``.git`` entry, else `_walk_checkouts` of it (opened as the Card row gives
-    it). A workspace that is not absolute or does not exist raises, and so does any other `OSError`."""
+def workspace_walk(workspace: Path, roots: RepositoryRoots) -> tuple[list[Path], list[CopyFinding]]:
+    """The workspace itself when it holds a ``.git`` entry, else `_walk` of it (opened as the Card row gives it). A
+    workspace that is not absolute or does not exist raises, and so does any other `OSError`."""
     if not workspace.is_absolute():
         raise RuntimeError(f"workspace path {workspace} is not absolute")
     try:
         os.lstat(workspace / ".git")
-        return [workspace]
+        return [workspace], []
     except FileNotFoundError:
         pass
     try:
-        return _walk_checkouts(workspace)
+        return _walk(workspace, roots)
     except FileNotFoundError:
         raise RuntimeError(f"workspace {workspace} does not exist") from None
 
@@ -409,10 +558,14 @@ def _modified_tracked_files(checkout: Path) -> tuple[str, ...]:
     return tuple(sorted({path for _, path in parse_status_z(proc.stdout.decode("utf-8"))}))
 
 
-def role_drift_findings(card: DefineCard) -> tuple[DriftFinding, ...]:
-    """Each of the Card's checkouts (`workspace_checkouts`, then `scratch_checkouts`) whose ``git status`` reports a
-    modified or staged tracked file. A non-zero git exit raises."""
-    checkouts = workspace_checkouts(card.workspace) if card.workspace is not None else []
-    checkouts += [c for c in scratch_checkouts(card.scratch) if c not in checkouts]
+def role_drift_findings(card: DefineCard) -> RoleDrift:
+    """The Card's checkouts (`workspace_walk`, then `scratch_walk`) whose ``git status`` reports a modified or staged
+    tracked file, and the copies both walks find. The registry is read first, so an unreadable registration raises
+    even with nothing to walk; a non-zero git exit raises."""
+    roots = registered_root_files()
+    checkouts, copies = workspace_walk(card.workspace, roots) if card.workspace is not None else ([], [])
+    scratch_found, scratch_copies = scratch_walk(card.scratch, roots)
+    checkouts += [c for c in scratch_found if c not in checkouts]
     findings = ((checkout, _modified_tracked_files(checkout)) for checkout in checkouts)
-    return tuple((checkout, files) for checkout, files in findings if files)
+    return RoleDrift(modified=tuple((checkout, files) for checkout, files in findings if files),
+                     copies=tuple(sorted(set(copies + scratch_copies))))

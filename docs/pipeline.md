@@ -63,6 +63,8 @@ A rejected **Verdict** starts a bounded Retry, and a Change lands only at its ex
   - The worker blocks the Card `needs_input`, reason `role_drift:` plus each checkout and file. The first hit writes one reserved `role_drift` Trail row.
   - The guard reverts nothing. The restore resets listed submodules too, and the next call re-checks.
   - A workspace with no `.git` entry is walked like scratch: each checkout within three levels counts.
+  - A copy also blocks: a directory in that walk with no `.git` entry that holds every root file of a registered Repository with four or more. Keep what you want from it, delete it or move it out, and unblock.
+  - A registered path that exists but is no git checkout fails closed for every Define Card. Repair it or run `hermes factonio remove <slug>`.
   - Never delete the workspace (scratch checkouts are fine): a missing workspace or a failing `git status` fails closed.
   - Untracked files, new commits and a moved `HEAD` never count. `role_drift guard failed closed`: git or the Card read failed, fix it.
   - A worker ending its turn without `kanban_block` is respawned and refused. Three in a row park the Card `blocked` (sticky) with a `protocol_violation` error.

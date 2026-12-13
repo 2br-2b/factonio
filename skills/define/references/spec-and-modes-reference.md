@@ -25,7 +25,7 @@ Diagnose before writing anything:
 
 The Card lists `- Regression test artifact directory: <runs/<workstream>/repro/>` and a `## Bug Regression Contract`.
 
-- Write the test into that `repro/` directory only. Never write to, commit in, or otherwise mutate the Repository checkout (`repo_path`); probe in a scratch copy.
+- Write the test into that `repro/` directory only. Never write to, commit in, or otherwise mutate the Repository checkout (`repo_path`); probe in your own `git clone` or `git worktree` of it, never a copy without `.git` (the role-drift guard refuses one).
 - Exercise the bug through a public boundary (CLI, HTTP API, documented entrypoint) in the Repository's own test style, so Build can copy it verbatim into the test suite (only trivial import/path boilerplate may change).
 - Run it read-only against the current base checkout and confirm a real failure (nonzero exit, not `126`/`127` or a timeout).
 - This regression test is shared with Build and Code Check. Keep hidden Holdout bug checks separate and keep both `spec.md` and `repro/` free of hidden-scenario paths or content.
