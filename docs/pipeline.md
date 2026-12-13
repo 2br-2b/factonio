@@ -52,14 +52,14 @@ A rejected **Verdict** starts a bounded Retry, and a Change lands only at its ex
 - `POST /v2/refresh {}` re-checks, in the background, each countersign Change whose snapshot is missing or due.
 - An unapproved Harness needs you only while an active Workstream (a running, ready, todo, blocked or triage Card) uses it.
 - Every item of a closed Workstream is `maintenance`.
-- **Refused Define handoff:** a Define Card carrying the `factonio:define` skill gets its `kanban_complete` refused, naming each failed check, until its declared outputs pass. The Card stays `running` meanwhile.
+- **Refused Define handoff:** a Define Card carrying the `factonio:define` skill gets its `kanban_complete` refused, naming each failed check, until its declared outputs pass. The Card stays `running` meanwhile. The [Manual](https://factonio.omnim.ai/docs/learn/safety-gates-and-threat-model/#the-handoff-gate) explains the gate.
   - `spec_missing`, `spec_task_dag_missing`, `spec_references_hidden_scenarios`: `spec.md` with a `## Task DAG` Unit line naming no hidden scenario path or file.
   - `acceptance_missing`: a non-empty `acceptance.md`.
   - `scenarios_missing`, `scenarios_not_prose`: one or more non-empty prose `.md` scenarios and nothing else.
   - `report_missing`: `investigate` needs only the report.
   - `outputs_undeclared`: the Card header is malformed. Restart the Workstream.
   - Arena Cards (competing Define or Design candidates) and Cards titled `[define]` without the skill are exempt.
-- **`role_drift` block:** a Define Card's tool calls except `kanban_block` are refused while its workspace, or a checkout within three levels of `<HERMES_HOME>/cache/scratch/<card id>`, has a modified or staged tracked file (`git status --porcelain --untracked-files=no`). Keep what you want on a Build branch, restore the listed checkout (`git restore --staged --worktree --recurse-submodules .`) and unblock.
+- **`role_drift` block:** a Define Card's tool calls except `kanban_block` are refused while its workspace, or a checkout within three levels of `<HERMES_HOME>/cache/scratch/<card id>`, has a modified or staged tracked file (`git status --porcelain --untracked-files=no`). Keep what you want on a Build branch, restore the listed checkout (`git restore --staged --worktree --recurse-submodules .`) and unblock. The [Manual](https://factonio.omnim.ai/docs/learn/safety-gates-and-threat-model/#the-role-drift-guard) explains the guard.
   - The worker blocks the Card `needs_input`, reason `role_drift:` plus each checkout and file. The first hit writes one reserved `role_drift` Trail row.
   - The guard reverts nothing. The restore resets listed submodules too, and the next call re-checks.
   - A workspace with no `.git` entry is walked like scratch: each checkout within three levels counts.
