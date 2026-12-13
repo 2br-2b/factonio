@@ -31,3 +31,9 @@ explicit_package_bases = true
 follow_imports = "silent"
 mypy_path = "src"
 files = ["__init__.py", "src/factonio", "dashboard", "tools"]
+
+# mypy 1.x (the newest `uvx mypy` resolves on Python 3.9) skips the global `ignore_missing_imports` for packages
+# with known stubs; PyYAML is optional at runtime (`hermes_yaml` / ruamel fallbacks).
+[[tool.mypy.overrides]]
+module = ["yaml"]
+ignore_missing_imports = true

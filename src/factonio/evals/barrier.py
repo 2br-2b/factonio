@@ -363,7 +363,7 @@ def _arg_strings(args: Mapping[str, Any], keys: tuple[str, ...]) -> Optional[lis
         v = args[k]
         if k == "file_glob" and v in (None, "None", "null"):
             continue
-        vals = [v] if isinstance(v, str) else list(v) if isinstance(v, (list, tuple)) and v else [None]
+        vals: list[Any] = [v] if isinstance(v, str) else list(v) if isinstance(v, (list, tuple)) and v else [None]
         strs = [x for x in vals if isinstance(x, str) and x.strip()]
         if len(strs) != len(vals):
             return None

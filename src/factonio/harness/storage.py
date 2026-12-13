@@ -127,7 +127,7 @@ def _readonly_temp_dir() -> Optional[str]:
     ``bytes`` / path-like cached value is ``os.fsdecode``d (None when it is no path at all)."""
     cached = tempfile.tempdir
     try:
-        names = [os.fsdecode(cached)] if cached else [*(os.environ.get(k) for k in ("TMPDIR", "TEMP", "TMP")), *TEMP_DIRS]
+        names: list[Optional[str]] = [os.fsdecode(cached)] if cached else [*(os.environ.get(k) for k in ("TMPDIR", "TEMP", "TMP")), *TEMP_DIRS]
     except TypeError:
         return None
     for name in names:

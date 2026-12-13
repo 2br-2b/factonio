@@ -242,7 +242,7 @@ def dry_check(root: Path, files: list[str], max_clone_percent: float) -> dict[st
 
 def _env_number(name: str, default: float) -> float:
     raw = os.environ.get(name)
-    return default if raw in (None, "") else float(raw)
+    return float(raw) if raw else default
 
 
 def parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
