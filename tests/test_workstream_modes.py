@@ -729,6 +729,30 @@ class TestDefineHandoffGate(unittest.TestCase):
                 self.dg.clear_define_card_cache()
                 self.assertEqual(self._failed(self._complete(res["task_id"])), ["outputs_undeclared"])
 
+    def test_only_cards_carrying_the_define_skill_are_gated(self):
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        res = self._start("feature")
+        header = _task(res["task_id"]).body
+        with connect_closing() as conn:
+            title_only = [kb.create_task(conn, title="[define] Reconcile expectations", body=body, tenant="ws-t")
+                          for body in ("", header)]
+            skilled = kb.create_task(conn, title="[define] Skill no header", skills=["factonio:define"], tenant="ws-t")
+        for card_id in title_only:
+            with self.subTest(card=card_id):
+                card = self.dg.load_define_card(card_id)
+                assert card is not None
+                self.assertEqual((card.factory, card.arena), (False, False))
+                self.assertIsNone(self._complete(card_id))
+                leak = self._complete(card_id, {"summary": "all holdouts passed"})
+                assert leak is not None
+                self.assertIn("kanban_complete summary mentions", leak["message"])
+        self.assertTrue(self.dg.load_define_card(skilled).factory)
+        self.assertEqual(self._failed(self._complete(skilled)), ["outputs_undeclared"])
+        self.assertEqual(self._failed(self._complete(res["task_id"])),
+                         ["spec_missing", "acceptance_missing", "scenarios_missing"])
+
     def test_gate_fails_closed_with_a_barrier_clean_message(self):
         import sqlite3
         from unittest import mock
@@ -791,8 +815,9 @@ class TestDefineHandoffGate(unittest.TestCase):
 
 
 class TestRoleDriftGuard(unittest.TestCase):
-    """While a Define Card's workspace or a checkout within three levels of its scratch directory reports a modified
-    tracked file, every tool call except `kanban_block` is refused; the first detection lands one Trail row."""
+    """While a Define Card's workspace, or a checkout within three levels of its scratch directory or of a workspace
+    with no `.git` entry, reports a modified tracked file, every tool call except `kanban_block` is refused; the first
+    detection lands one Trail row."""
 
     def setUp(self) -> None:
         from unittest import mock
@@ -1007,8 +1032,8 @@ class TestRoleDriftGuard(unittest.TestCase):
                 self.assertIsNone(self._call(card, "kanban_block"))
         (broken / ".git").unlink()
         self.assertIsNone(self._call(card))
-        # A workspace that is not itself a checkout fails closed, even inside another (clean) repository.
-        # A removed workspace fails closed too (docs/pipeline.md: restore the workspace, remove only scratch clones).
+        # An existing workspace that is not itself a checkout is walked and passes, even inside another repository.
+        # A removed workspace fails closed (docs/pipeline.md: restore the workspace, remove only scratch clones).
         for not_a_checkout in (self.home / "not-a-checkout", self.workspace / "sub", self.home / "removed"):
             if not_a_checkout.name != "removed":
                 not_a_checkout.mkdir()
@@ -1016,7 +1041,10 @@ class TestRoleDriftGuard(unittest.TestCase):
                 conn.execute("UPDATE tasks SET workspace_path = ? WHERE id = ?", (str(not_a_checkout), card))
                 conn.commit()
             self.dg.clear_define_card_cache()
-            self.assertIn("role_drift guard failed closed", self._call(card)["message"])
+            if not_a_checkout.name == "removed":
+                self.assertIn("role_drift guard failed closed", self._call(card)["message"])
+            else:
+                self.assertIsNone(self._call(card))
             self.assertIsNone(self._call(card, "kanban_block"))
 
     def _set_workspace(self, card_id: str, workspace: Path | str) -> None:
@@ -1027,7 +1055,7 @@ class TestRoleDriftGuard(unittest.TestCase):
             conn.commit()
         self.dg.clear_define_card_cache()
 
-    def test_a_non_checkout_workspace_fails_closed_whatever_its_path_holds(self):
+    def test_a_non_checkout_workspace_is_walked_and_never_reads_its_enclosing_checkout(self):
         from unittest import mock
 
         from tests._harness_fixtures import _git
@@ -1041,12 +1069,18 @@ class TestRoleDriftGuard(unittest.TestCase):
             for state in ("clean", "dirty"):
                 (enclosing / "README.md").write_text("drift\n" if state == "dirty" else "# sample\n")
                 with self.subTest(rel=rel, state=state):
-                    out = self._call(card)
-                    self.assertIsNotNone(out, "a non-checkout workspace passed the guard")
-                    self.assertTrue(out["message"].startswith("BLOCKED: role_drift guard failed closed: "), out)
                     with mock.patch.object(self.dg, "run_git_ro", side_effect=AssertionError("git ran")):
-                        self.assertIn("is not a git checkout (no .git entry)", self._call(card)["message"])
+                        self.assertIsNone(self._call(card))
                     self.assertIsNone(self._call(card, "kanban_block"))
+            clone = _checkout(not_a_checkout / "clone")
+            (clone / "README.md").write_text("edited\n")
+            with self.subTest(rel=rel, clone=True):
+                entry = str(clone).replace("\n", "\\x0a") + ": README.md"
+                lines = self._call(card)["message"].splitlines()
+                self.assertEqual((lines[1], lines[2]), (f"- {entry}", 'Stop now. Call kanban_block with kind '
+                                                                       '"needs_input" and this reason:'))
+                self.assertEqual(lines[3], f"role_drift: {entry}")
+            shutil.rmtree(clone)
         self._set_workspace(card, "dev/sample")
         self.assertIn("is not absolute", self._call(card)["message"])
         # A linked worktree and a submodule checkout (`.git` is a file) report their own files, under a colon path too.
@@ -1062,6 +1096,63 @@ class TestRoleDriftGuard(unittest.TestCase):
             self.assertIsNone(self._call(card))
             (checkout / "README.md").write_text("edited\n")
             self._assert_drift(card, {checkout: ["README.md"]})
+
+    def test_a_title_only_cards_plain_workspace_is_walked_like_scratch(self):
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        plain = self.home / "plainws"
+        plain.mkdir()
+        with connect_closing() as conn:
+            card = kb.create_task(conn, title="[define] Follow-up", body="Fix the expectation.",
+                                  workspace_kind="dir", workspace_path=str(plain))
+        self.assertIsNone(self._call(card))
+        outside = _checkout(self.home / "outside")
+        (outside / "README.md").write_text("drift outside the walk\n")
+        (plain / "link").symlink_to(outside, target_is_directory=True)
+        for rel in ("a/b/c/d", "node_modules/pkg", "x/node_modules/pkg"):
+            (_checkout(plain / rel) / "README.md").write_text("drift outside the walk\n")
+        self.assertIsNone(self._call(card))
+        for rel in ("clone", "p/q/r"):
+            with self.subTest(rel=rel):
+                clone = _checkout(plain / rel)
+                (clone / "README.md").write_text("edited\n")
+                self._assert_drift(card, {clone: ["README.md"]})
+                shutil.rmtree(clone)
+        self.assertIsNone(self._call(card))
+        clone, deep = _checkout(plain / "clone"), _checkout(plain / "p" / "q" / "r")
+        scratch = self._scratch(card)
+        for dirty in (clone, deep, scratch):
+            (dirty / "README.md").write_text("edited\n")
+        self._assert_drift(card, {clone: ["README.md"], deep: ["README.md"], scratch: ["README.md"]})
+        self._set_workspace(card, clone)  # the workspace itself is a checkout: read with git status as today
+        self._assert_drift(card, {clone: ["README.md"], scratch: ["README.md"]})
+        self.assertEqual(len(self._rows(card)), 1)
+        self._set_workspace(card, plain)
+        broken = plain / "garbage"
+        broken.mkdir()
+        (broken / ".git").write_text("garbage\n")
+        out = self._call(card)
+        self.assertTrue(out["message"].startswith("BLOCKED: role_drift guard failed closed: "), out["message"])
+        self.assertIsNone(self._call(card, "kanban_block"))
+        for path, detail in ((plain / "gone", "does not exist"), (plain / "file.txt", "Not a directory")):
+            if path.name == "file.txt":
+                path.write_text("x\n")
+            self._set_workspace(card, path)
+            out = self._call(card)
+            self.assertTrue(out["message"].startswith("BLOCKED: role_drift guard failed closed: "), out["message"])
+            self.assertIn(detail, out["message"])
+        if os.geteuid() != 0:
+            self._set_workspace(card, plain)
+            shutil.rmtree(broken)
+            for dirty in (clone, deep, scratch):
+                (dirty / "README.md").write_text("# sample\n")
+            self.assertIsNone(self._call(card))
+            plain.chmod(0)
+            self.addCleanup(plain.chmod, 0o700)
+            self.assertIn("role_drift guard failed closed", self._call(card)["message"])
+            plain.chmod(0o700)
+            self.assertIsNone(self._call(card))
 
     def test_checkout_config_neither_redirects_nor_hides_status(self):
         from tests._harness_fixtures import _git

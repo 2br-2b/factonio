@@ -355,13 +355,14 @@ def completion_barrier_directive(ctx: Any, tool_name: str, args: Any) -> Optiona
 
 
 def define_handoff_directive() -> Optional[dict[str, Any]]:
-    """``pre_tool_call`` directive for ``kanban_complete`` of the worker's own non-Arena Define Card: block until
-    every declared output passes `define_guardrails.define_handoff_failures` (``None`` for any other Card or none)."""
+    """``pre_tool_call`` directive for ``kanban_complete`` of the worker's own factory Define Card (non-Arena, carrying
+    the Define skill): block until every declared output passes `define_guardrails.define_handoff_failures` (``None``
+    for any other Card, a title-only Define Card included, or none)."""
     card_id = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
     if not card_id:
         return None
     card = define_guardrails.load_define_card(card_id)
-    if card is None or card.arena:
+    if card is None or card.arena or not card.factory:
         return None
     failures = define_guardrails.define_handoff_failures(card, define_guardrails.read_handoff_state(card))
     if not failures:

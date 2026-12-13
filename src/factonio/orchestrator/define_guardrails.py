@@ -22,10 +22,11 @@ from ..foundation.git_cli import clean_git_env, parse_status_z, run_git_ro
 from ..foundation.store_kanban import get_hermes_home_path, open_kanban_ro, resolve_kanban_db_path, task_workstream
 from ..foundation.vocabulary import contains_holdout_reference
 from ..verification.panel import classify_phase, parse_arena_tag, parse_workstream_mode
-from ..verification.panel_parts.stamps import card_header_block
+from ..verification.panel_parts.stamps import card_header_block, parse_json_list
 
 SPEC_MODES: tuple[str, ...] = ("feature", "bug", "refactor", "perf")
 INVESTIGATE_MODE = "investigate"
+DEFINE_SKILL = "factonio:define"
 # Header labels written by `orchestrator.start.build_define_card` / `build_investigate_card`.
 SPEC_LABEL = "Specification output path"
 ACCEPTANCE_LABEL = "Acceptance Contract output path"
@@ -54,6 +55,7 @@ class DefineCard:
     workstream: str
     mode: str
     arena: bool
+    factory: bool  # carries `DEFINE_SKILL`; a Card read as Define from its `[define]` title alone does not
     workspace: Optional[Path]
     scratch: Path
     spec_path: Optional[Path]
@@ -98,6 +100,7 @@ def define_card_from_row(row: Mapping[str, Any], *, scratch_root: Path) -> Optio
         workstream=task_workstream(row),
         mode=str(mode_info["mode"]) if mode_info else "",
         arena=parse_arena_tag(row.get("body")) is not None,
+        factory=DEFINE_SKILL in {s.lower() for s in parse_json_list(row.get("skills"))},
         workspace=Path(workspace) if isinstance(workspace, str) and workspace.strip() else None,
         scratch=scratch_root / card_id,
         spec_path=outputs.get(SPEC_LABEL),
@@ -334,19 +337,21 @@ def role_drift_evidence(findings: tuple[DriftFinding, ...]) -> dict[str, Any]:
 # --- shell: read the Card's checkouts --------------------------------------------------------------------------
 
 
-def scratch_checkouts(scratch: Path) -> list[Path]:
-    """Every directory at depth 0 to `ROLE_DRIFT_SCRATCH_DEPTH` under ``scratch`` holding a ``.git`` entry (of any
-    type, so a broken one fails `git status` closed). The walk never descends into a checkout or ``node_modules`` and
-    never follows a symlink, ``scratch`` itself included; an absent ``scratch`` (or a directory removed mid-walk)
-    yields nothing, any other `OSError` propagates."""
+def _walk_checkouts(root: Path) -> list[Path]:
+    """Every directory at depth 0 to `ROLE_DRIFT_SCRATCH_DEPTH` under ``root`` holding a ``.git`` entry (of any type,
+    so a broken one fails `git status` closed). The walk never descends into a checkout or ``node_modules`` and never
+    follows a symlink below ``root``. A directory removed mid-walk yields nothing; an absent ``root`` raises
+    `FileNotFoundError` and any other `OSError` propagates."""
     found: list[Path] = []
-    pending = [] if scratch.is_symlink() else [(scratch, 0)]
+    pending = [(root, 0)]
     while pending:
         directory, depth = pending.pop()
         try:
             with os.scandir(directory) as listing:
                 entries = list(listing)
         except FileNotFoundError:
+            if depth == 0:
+                raise
             continue
         if any(entry.name == ".git" for entry in entries):
             found.append(directory)
@@ -354,6 +359,32 @@ def scratch_checkouts(scratch: Path) -> list[Path]:
             pending.extend((Path(entry.path), depth + 1) for entry in entries
                            if entry.name not in _WALK_SKIP_DIRS and entry.is_dir(follow_symlinks=False))
     return sorted(found)
+
+
+def scratch_checkouts(scratch: Path) -> list[Path]:
+    """`_walk_checkouts` of ``scratch``; a symlinked ``scratch`` is not followed and an absent one yields nothing."""
+    if scratch.is_symlink():
+        return []
+    try:
+        return _walk_checkouts(scratch)
+    except FileNotFoundError:
+        return []
+
+
+def workspace_checkouts(workspace: Path) -> list[Path]:
+    """The workspace itself when it holds a ``.git`` entry, else `_walk_checkouts` of it (opened as the Card row gives
+    it). A workspace that is not absolute or does not exist raises, and so does any other `OSError`."""
+    if not workspace.is_absolute():
+        raise RuntimeError(f"workspace path {workspace} is not absolute")
+    try:
+        os.lstat(workspace / ".git")
+        return [workspace]
+    except FileNotFoundError:
+        pass
+    try:
+        return _walk_checkouts(workspace)
+    except FileNotFoundError:
+        raise RuntimeError(f"workspace {workspace} does not exist") from None
 
 
 def _modified_tracked_files(checkout: Path) -> tuple[str, ...]:
@@ -379,9 +410,9 @@ def _modified_tracked_files(checkout: Path) -> tuple[str, ...]:
 
 
 def role_drift_findings(card: DefineCard) -> tuple[DriftFinding, ...]:
-    """Each of the Card's checkouts (its workspace, then `scratch_checkouts`) whose ``git status`` reports a
+    """Each of the Card's checkouts (`workspace_checkouts`, then `scratch_checkouts`) whose ``git status`` reports a
     modified or staged tracked file. A non-zero git exit raises."""
-    checkouts = [card.workspace] if card.workspace is not None else []
+    checkouts = workspace_checkouts(card.workspace) if card.workspace is not None else []
     checkouts += [c for c in scratch_checkouts(card.scratch) if c not in checkouts]
     findings = ((checkout, _modified_tracked_files(checkout)) for checkout in checkouts)
     return tuple((checkout, files) for checkout, files in findings if files)
