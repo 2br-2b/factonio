@@ -1,10 +1,10 @@
 # Pipeline: Phases, Verify and the Merge Gate
 
-Scope: how a Workstream moves through Factonio's four Phases, two-stage Verify, bounded Retries, local-first publishing and the Merge Gate.
+Scope: how a [Workstream](https://factonio.omnim.ai/docs/reference/glossary/#term-workstream) moves through Factonio's four Phases, two-stage Verify, bounded Retries, local-first publishing and the Merge Gate.
 
 **[← README](../README.md)** · [Configuration](configuration.md) · [CLI, tools and API](cli-and-tools.md) · [Compatibility](compatibility.md)
 
-Factonio runs autonomous software delivery on a dedicated headless `factonio` worker profile across four explicit Phases, with a strict **Information Barrier** during Verify to prevent confirmation bias and test overfitting:
+Workers run on a headless `factonio` profile. An [Information Barrier](https://factonio.omnim.ai/docs/reference/glossary/#term-information-barrier) during Verify stops confirmation bias and test overfitting.
 
 ![Factonio pipeline: Define, optional Design, parallel Build, isolated Code Check and Behavior Check behind an Information Barrier, then the exact-HEAD Merge Gate](images/architecture.svg)
 
@@ -12,44 +12,99 @@ Canonical domain terms and pipeline boundaries are enforced in `vocabulary.py` a
 
 ## The four Phases
 
-1. **Define (`factonio:define`)** explores the Repository, writes the **Specification** `spec.md` (acceptance criteria, technical plan, and a parallel Unit DAG) and the public **Acceptance Contract** `acceptance.md`, and authors hidden prose **Holdouts** (behavioral scenarios) under `holdout/`.
-2. **Design — Optional UI/UX (`factonio:design`)** runs when a Unit touches UI (`has_ui: true` or on request). By default (`design_provider: hermes`) it builds pure-Hermes HTML/CSS previews; set `design_provider: claude-design` to opt in to supervising interactive Claude Design (`/design`) through the `claude` CLI on `PATH`. With `design_approval: ask` (the default) the Orchestrator pauses after Design to present the previews and artifacts before Build; `design_approval: auto` proceeds immediately. `design_provider: off` skips the Design Phase.
-3. **Build — Parallel (`factonio:build`)** dispatches independent Specification Units as `[build]` Cards in parallel git Worktrees (reading `spec.md` and approved `design/` only — never `holdout/`), runs Repository tests, and opens Changes (GitHub pull requests or GitLab merge requests).
-4. **Verify — Isolated & Parallel (`factonio:verify-code` + `factonio:verify-behavior`)** verifies every Change in two stages:
-   - **Mechanical Verification (zero-LLM):** before any AI check runs, Factonio runs the Repository's **Harness** (Doctor, required hooks, read-only probes and Gate Loosening checks; hidden `holdout/` Holdouts are prose and never executed) and **Formal Check** on the exact `head_sha` in a throwaway worktree, plus an optional remote CI pre-gate set by `gate_verify_on_ci` (`auto`: wait for green CI only before `rigor: high` Verification Panels; `always`: wait for green CI before every AI check; `never`: local checks only, CI still enforced at the **Merge Gate**). It records a `head_sha`-pinned `mechanical_verify` receipt in the Decision Trail and spawns no AI check when it fails or is pending. A passing receipt also earns the fast path automatically (Behavior Check is skipped only when zero Holdouts exist).
-   - **AI Verification** launches two concurrent, mutually isolated checks that never repeat what Mechanical Verification already proved on that commit:
-     - **Code Check** (`[verify:code]`) inspects the Specification (`spec.md`) and `git diff` without ever seeing `holdout/`, spending its turns on Specification fidelity, semantics, blast radius and gate integrity (including `.factonio/formal/` models) instead of re-running tests, lint or type checks.
-     - **Behavior Check** (`[verify:behavior]`) runs the built artifact against the Acceptance Contract and Holdouts (`holdout/`) without reading source code or diffs, executing only the non-deterministic checks (prose, interactive, exploratory and UI/visual scenarios); it is skipped entirely when the earned fast path applies.
+Each Workstream runs Define, an optional Design, Build and Verify. The [Manual](https://factonio.omnim.ai/docs/learn/how-factonio-works/#the-four-phases) explains each Phase, Specification, Acceptance Contract, Holdout, Unit, Card and Change.
+
+1. **Define (`factonio:define`)** writes the **Specification** `spec.md` (criteria, plan, Unit DAG), the public **Acceptance Contract** `acceptance.md` and hidden prose **Holdouts** in `holdout/`.
+2. **Design, optional (`factonio:design`)** runs for UI (`has_ui: true` or on request). `design_provider: hermes` (default) builds HTML/CSS previews, `claude-design` uses the `claude` CLI, `design_provider: off` skips it.
+   - `design_approval: ask` (default) waits for you before Build, `design_approval: auto` does not.
+3. **Build, parallel (`factonio:build`)** runs each Unit as a `[build]` Card in its own Worktree. It reads `spec.md` and approved `design/`, never `holdout/`, and opens a Change (PR or MR).
+4. **Verify, isolated (`factonio:verify-code` + `factonio:verify-behavior`)** has two stages.
+   - **Mechanical Verification (zero-LLM)** runs the [Harness](https://factonio.omnim.ai/docs/reference/glossary/#term-harness) (Doctor, required hooks, read-only probes, Gate Loosening checks) and **Formal Check** on the exact `head_sha` in a throwaway worktree, never the prose Holdouts.
+   - `gate_verify_on_ci` sets a CI pre-gate: `auto` waits for green CI only before `rigor: high` Verification Panels (multi-vendor check pairs), `always` before every AI check, `never` never. The **Merge Gate** still enforces CI.
+   - Its `head_sha`-pinned `mechanical_verify` receipt goes to the Decision Trail (the decision log). A failed or pending one spawns no AI check.
+   - A passing receipt earns the fast path: Behavior Check is skipped only when zero Holdouts exist.
+   - **AI Verification** runs two isolated checks in parallel that skip what Mechanical Verification proved.
+     - **Code Check** (`[verify:code]`) reads `spec.md` and `git diff`, never `holdout/`. It judges Specification fidelity, semantics, blast radius and gate integrity (`.factonio/formal/` too), not tests.
+     - **Behavior Check** (`[verify:behavior]`) runs the artifact against the Acceptance Contract and `holdout/`, never source or diffs, for prose, interactive, exploratory and UI checks.
 
 ## Retries and the Merge Gate
 
-On a rejected **Verdict**, Factonio runs bounded **Retries** (up to the Repository's `max_retries` limit; reporting only observable symptoms). Once forge CI (a `local` Repository has none) and both checks pass on the **exact live `head_sha`**, the Change lands with the Repository's `merge_method` (`squash` by default) when `merge_policy: auto`, or waits for your approval under the default `merge_policy: ask`.
+A rejected **Verdict** starts a bounded Retry, and a Change lands only at its exact verified head. The [Manual](https://factonio.omnim.ai/docs/learn/retries-panels-stacking-and-trail/#the-exact-head-merge-gate) explains both.
 
-- **Merge Gate checks:** `factonio_change_gate` / `hermes factonio change-gate` read a Change's live HEAD SHA, mergeability, review threads and CI status on its forge, and `--stack` / `stack_change_ids` gate stacked Changes bottom-to-top. `factonio_land_change` / `hermes factonio land-change` land only at the exact verified HEAD SHA (see the [CLI reference](cli-and-tools.md#cli-subcommands-hermes-factonio-)).
-- **Forge operations:** with your existing `gh auth` / `glab auth` token Factonio reads Repository metadata, CI checks, and issues, and pushes branches, opens, closes, and merges pull / merge requests (with each Repository's `merge_method`, default `squash`) according to its `publish_policy` and `merge_policy`; on a `local` Repository it only merges verified branches into the default branch of your checkout. Both policies default to `ask`, keeping a human in the loop: a `pre_tool_call` hook blocks `factonio_land_change` / `factonio_publish_change` in the `factonio` worker profile and in unattended, YOLO or approvals-off sessions, and otherwise asks you to approve the exact call (every argument, `head_sha` included); only your approval, never a denial or timeout, authorizes that one call. Keep forge branch protection (GitHub Rulesets, GitLab protected branches) enabled too.
-- **Stacked Changes:** a Build Card can stack on a parent Change (`base_branch` / `stack_parent_change_id`); after the parent lands, `factonio_restack_change` / `hermes factonio restack-change` rebase the child Change(s) in a throwaway Worktree and report `git patch-id` Verdict continuity.
+- Retries stop at `max_retries` and report only observable symptoms.
+- Forge CI (none for `local`) and both checks must pass on the **exact live `head_sha`**. The Change then lands with `merge_method` (default `squash`) under `merge_policy: auto`, or waits under the default `merge_policy: ask`.
+- `factonio_change_gate` / `hermes factonio change-gate` read a Change's live HEAD SHA, mergeability, reviews and CI. `--stack` / `stack_change_ids` gate a stack bottom-to-top.
+- `factonio_land_change` / `hermes factonio land-change` land only at the verified HEAD SHA (see the [CLI reference](cli-and-tools.md#cli-subcommands-hermes-factonio-)).
+- **Forge:** with your `gh auth` / `glab auth` token Factonio reads metadata, CI and issues, and pushes, opens, closes and merges PRs / MRs per `publish_policy` and `merge_policy`. `local` only merges verified branches into its default branch.
+- Both policies default to `ask`. A `pre_tool_call` hook blocks `factonio_land_change` / `factonio_publish_change` in the `factonio` worker profile and unattended, YOLO or approvals-off sessions.
+- Elsewhere it asks you to approve the exact call (`head_sha` included). Only approval, never a denial or timeout, authorizes it.
+- Keep forge branch protection on.
+- **Stacked Changes:** a Build Card can stack on a parent Change (`base_branch` / `stack_parent_change_id`). After the parent lands, `factonio_restack_change` / `hermes factonio restack-change` rebase the children in a throwaway Worktree and report `git patch-id` Verdict continuity.
 
 ## Needs you: blocking items only
 
-`GET /v2/inbox` puts every item in one `lane`, and only `needs_you` items count toward `Needs you`: the inbox `need_you_count` and preview, `/status.attention`, each Workstream's `needs_you_count`, `needs` and status, and each Unit's `need`. Everything else stays reachable with its actions, under `handled` (a Build Retry is running) or `maintenance` (counted as `maintenance_count`, with a `lane_reason` saying why). A rejected Change needs a countersign only while its stored Merge Gate snapshot says it is `open` (an unlanded local branch counts as open) and no Build Retry is running. A failed forge read keeps the last stored state. A Change the forge reports merged or closed, or one with no stored state yet, goes to `maintenance`; `POST /v2/refresh {}` re-checks every countersign Change whose snapshot is missing or due in the background, so a Change confirmed open moves back to `needs_you` and one merged or closed on the forge moves to `maintenance`. An unapproved Harness needs you only while an active Workstream (not closed, with a running, ready, todo, blocked or triage Card) is on that Repository. Every item of a closed Workstream is `maintenance`.
+`GET /v2/inbox` puts every item in one `lane`, and only `needs_you` items count toward `Needs you`. The [Manual](https://factonio.omnim.ai/docs/guides/desktop-ui/#needs-you-blocking-items-only) explains the lanes.
 
-- **Refused Define handoff:** a Define Card's `kanban_complete` is refused until the outputs its Card header declares pass every check: `spec.md` with a `## Task DAG` Unit line that names no hidden scenario path or file, a non-empty `acceptance.md`, and at least one non-empty prose `.md` scenario with nothing else beside it (`investigate`: only the report). The refusal names each failed check (`spec_missing`, `spec_task_dag_missing`, `spec_references_hidden_scenarios`, `acceptance_missing`, `scenarios_missing`, `scenarios_not_prose`, `report_missing`, `outputs_undeclared`) and the Card stays `running` while the worker fixes them. `outputs_undeclared` means the Card header itself is malformed: restart the Workstream. Arena Cards are exempt.
-- **`role_drift` block:** a Define Card whose workspace checkout, or a git checkout within three directory levels of its scratch directory (`<HERMES_HOME>/cache/scratch/<card id>`), reports a modified or staged tracked file (`git status --porcelain --untracked-files=no`) is refused on every tool call except `kanban_block`, so the worker blocks the Card `needs_input` with a reason that starts `role_drift:` and names each checkout and file; the first detection also writes one `role_drift` Decision Trail row (reserved: no agent can log or supersede one). Define writes specs, not code, so this means the worker (or something it ran, or anyone working in the registered checkout) edited tracked files. The guard reverts nothing: inspect the listed files, keep what you want on a Build branch, then restore the listed checkout (`git restore --staged --worktree --recurse-submodules .`, which also resets each listed submodule to its recorded commit and discards its edits) before you unblock, because the next tool call re-reads the same state and refuses again while any listed file is still modified. You may remove a scratch checkout instead, but never the workspace: a missing workspace makes `git status` fail, so the guard fails closed. Untracked files, new commits and a moved `HEAD` never count. `role_drift guard failed closed` means git or the Card read failed (for example a workspace that is not a checkout): fix that and unblock. A worker that ends its turn without calling `kanban_block` is respawned by the dispatcher and refused again; after three such protocol violations in a row the dispatcher parks the Card `blocked` (sticky, held for you) with a `protocol_violation` error instead of the `role_drift:` reason, and the Trail row still names the files.
+- It feeds the inbox `need_you_count` and preview, `/status.attention`, each Workstream's `needs_you_count`, `needs` and status, and each Unit's `need`.
+- Others keep their actions, in `handled` (a Build Retry runs) or `maintenance` (`maintenance_count`, with a `lane_reason`).
+- A rejected Change needs a countersign only while its stored gate snapshot says `open` (an unlanded local branch counts) and no Build Retry runs.
+- A failed forge read keeps the stored state. A merged, closed or unread Change is `maintenance`.
+- `POST /v2/refresh {}` re-checks, in the background, each countersign Change whose snapshot is missing or due.
+- An unapproved Harness needs you only while an active Workstream (a running, ready, todo, blocked or triage Card) uses it.
+- Every item of a closed Workstream is `maintenance`.
+- **Refused Define handoff:** a Define Card's `kanban_complete` is refused, naming each failed check, until its declared outputs pass. The Card stays `running` meanwhile.
+  - `spec_missing`, `spec_task_dag_missing`, `spec_references_hidden_scenarios`: `spec.md` with a `## Task DAG` Unit line naming no hidden scenario path or file.
+  - `acceptance_missing`: a non-empty `acceptance.md`.
+  - `scenarios_missing`, `scenarios_not_prose`: one or more non-empty prose `.md` scenarios and nothing else.
+  - `report_missing`: `investigate` needs only the report.
+  - `outputs_undeclared`: the Card header is malformed. Restart the Workstream.
+  - Arena Cards (competing Define or Design candidates) are exempt.
+- **`role_drift` block:** a Define Card's tool calls except `kanban_block` are refused while its workspace, or a checkout within three levels of `<HERMES_HOME>/cache/scratch/<card id>`, has a modified or staged tracked file (`git status --porcelain --untracked-files=no`). Keep what you want on a Build branch, restore the listed checkout (`git restore --staged --worktree --recurse-submodules .`) and unblock.
+  - The worker blocks the Card `needs_input`, reason `role_drift:` plus each checkout and file. The first hit writes one reserved `role_drift` Trail row.
+  - The guard reverts nothing. The restore resets listed submodules too, and the next call re-checks.
+  - Never delete the workspace (scratch checkouts are fine): a failing `git status` fails closed.
+  - Untracked files, new commits and a moved `HEAD` never count. `role_drift guard failed closed`: git or the Card read failed, fix it.
+  - A worker ending its turn without `kanban_block` is respawned and refused. Three in a row park the Card `blocked` (sticky) with a `protocol_violation` error.
 
 ## Local-first publishing (`publish_policy: ask`)
 
-`publish_policy` and `merge_policy` default to `ask` (globals `default_publish_policy` / `default_merge_policy`); Repositories that already persist an explicit `auto` keep it. With `publish_policy: auto`, Build pushes its branch and opens the Change itself. With `publish_policy: ask`, Build commits only on a local Worktree branch (no `git push`, no `gh pr create` / `glab mr create`), both checks (and `rigor="high"` Verification Panels) verify the unpublished branch at its exact `head_sha`, and nothing reaches the forge until you approve. The Orchestrator then publishes that exact verified SHA with `factonio_publish_change` (`hermes factonio publish-change`), and the normal forge CI, **Merge Gate**, and `merge_policy` flow takes over. A `local` Repository never publishes: its verified branches land directly on the default branch with `factonio_land_change` (`hermes factonio land-change`).
+With `publish_policy: ask`, nothing reaches the forge until you approve. The [Manual](https://factonio.omnim.ai/docs/guides/local-git/#local-first-verification-with-publish_policy-ask) walks through it.
+
+- `publish_policy` and `merge_policy` default to `ask` (globals `default_publish_policy` / `default_merge_policy`). A stored `auto` stays.
+- `publish_policy: auto`: Build pushes its branch and opens the Change.
+- `publish_policy: ask`: Build only commits locally (no `git push`, `gh pr create` or `glab mr create`). Both checks (and `rigor="high"` panels) verify that `head_sha`.
+- On approval, `factonio_publish_change` (`hermes factonio publish-change`) publishes that SHA. Forge CI, the **Merge Gate** and `merge_policy` take over.
+- `local` never publishes: `factonio_land_change` (`hermes factonio land-change`) lands verified branches on its default branch.
 
 ## Verification Panels (`rigor: high`)
 
-A `rigor: "high"` Verify (per call, or a Repository's `default_rigor: high`) fans out one isolated Code Check + Behavior Check pair per model of a multi-vendor `verify_panel`, failing closed unless the panel spans >= 2 vendor families. With `gate_verify_on_ci: auto` it waits for green remote CI first. `factonio_evaluate_panel` (or `hermes factonio panel`) aggregates the lanes into a fail-closed consensus (`pass` / `reject` / `inconclusive` / `pending`; `merge_allowed` only on unanimous `pass`) with a `disagreement_summary` and aggregated findings, and logs `verify_panel_consensus` to `trail.db`. Single-provider multi-vendor routers can supply every lane (see [Configuration](configuration.md#phase-models)).
+A high-Rigor Verify runs one isolated check pair per model of a multi-vendor `verify_panel`. The [Manual](https://factonio.omnim.ai/docs/learn/retries-panels-stacking-and-trail/#verification-panels) explains the consensus.
+
+- `rigor: "high"` applies per call or via `default_rigor: high`, failing closed below 2 vendor families.
+- `gate_verify_on_ci: auto` waits for green CI.
+- `factonio_evaluate_panel` (or `hermes factonio panel`) folds the lanes into a fail-closed `pass` / `reject` / `inconclusive` / `pending`, with `merge_allowed` only on unanimous `pass`.
+- It adds a `disagreement_summary` and findings, and logs `verify_panel_consensus` to `trail.db`.
+- One multi-vendor router can supply every lane (see [Configuration](configuration.md#phase-models)).
 
 ## Arena (opt-in)
 
-For contested Specifications or Designs, `factonio_spawn_arena` (`hermes factonio arena spawn`) fans out isolated competing Define or Design candidates, one per vendor family (failing closed unless >= 2 vendor families), plus a dependent judge that hand-grafts the canonical artifact. `factonio_evaluate_arena` (`hermes factonio arena status`) reports read-only progress (`ready_for_synthesis`, `synthesized`).
+An Arena runs rival candidates for a contested Specification or Design. The [Manual](https://factonio.omnim.ai/docs/learn/retries-panels-stacking-and-trail/#the-arena) explains the judge.
 
-## Formal Backends
+- `factonio_spawn_arena` (`hermes factonio arena spawn`) spawns one Define or Design candidate per vendor family (>= 2, else it fails closed) and a judge that grafts the canonical artifact.
+- `factonio_evaluate_arena` (`hermes factonio arena status`): read-only progress (`ready_for_synthesis`, `synthesized`).
 
-`formal_spec` models run with the default `quint` backend (Quint via `npx`); the opt-in `tlc` backend runs TLA+ specs with the `tla2tools.jar` named by an absolute `$FACTONIO_TLA2TOOLS_JAR` and `java` on `PATH` (Factonio never downloads either). Both stage files in a throwaway temp dir, never write the checkout, and spawn argv lists only; a TLC trace replay that reports fewer distinct states than the trace has records is rejected, not passed. A `formal_spec` hook names the code it `covers`; when covered code changes, its `sync_commit` must be advanced only after the model check, broken-variant proof and trace replay pass (an optional `covered_sha256`, the content digest of the covered files, makes that freshness squash-safe: it alone decides freshness and `sync_commit` becomes provenance only), and `hermes factonio harness verify-trace` replays a formal trace against its model (Quint by default, or TLA+ with the trace config's opt-in `backend: "tlc"`).
+## Formal backends
 
-A `tlc` trace config's model check is a bounded `-simulate` run by default (`mode: "simulate"`); `mode: "check"` runs exhaustive TLC BFS instead (no `-simulate`, `-depth` or `-seed`), judged by TLC's exit code alone. An optional `specification` (a TLA+ identifier such as a fair `Spec == Init /\ [][Next]_vars /\ WF_vars(Next)`) replaces `INIT` / `NEXT` in the model-check `.cfg`, `properties` (a non-empty list of unique identifiers, `mode: "check"` only) adds one temporal `PROPERTY` line each, and `check_deadlock: false` (a strict boolean, default `true`) opts the model check out of TLC's deadlock check. Trace replay is unaffected: it always uses `init` / `next` and keeps deadlock checking on, so a diverging trace step still fails. Options left at their defaults are omitted from the canonical config.
+`formal_spec` models run on the default `quint` backend (Quint via `npx`) or opt-in `tlc`. The [Manual](https://factonio.omnim.ai/docs/learn/formal-verification/#quint-and-tlc) compares them.
+
+- `tlc` needs an absolute `$FACTONIO_TLA2TOOLS_JAR` and `java` on `PATH`, never downloaded.
+- Both stage files in a temp dir, never write the checkout and spawn argv lists only.
+- A TLC replay reporting fewer distinct states than trace records is rejected.
+- A `formal_spec` hook names the code it `covers`. When that code changes, advance `sync_commit` only after the model check, broken-variant proof and trace replay pass.
+- An optional `covered_sha256` (covered files digest) alone decides freshness, squash-safe. `sync_commit` is then provenance.
+- `hermes factonio harness verify-trace` replays a trace against its model (Quint, or TLA+ with the opt-in `backend: "tlc"`).
+- A `tlc` model check is a bounded `-simulate` run by default (`mode: "simulate"`). `mode: "check"` runs exhaustive BFS (no `-simulate`, `-depth` or `-seed`), judged by TLC's exit code.
+- An optional `specification` (a TLA+ identifier such as `Spec == Init /\ [][Next]_vars /\ WF_vars(Next)`) replaces `INIT` / `NEXT` in the `.cfg`.
+- `properties` (unique identifiers, `mode: "check"` only) adds one `PROPERTY` line each. `check_deadlock: false` (strict boolean, default `true`) skips the deadlock check.
+- Trace replay always uses `init` / `next` with deadlock checks, so a diverging step fails.
+- Options left at their defaults are omitted from the canonical config.
