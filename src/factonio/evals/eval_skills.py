@@ -208,7 +208,7 @@ _RUBRICS: dict[str, tuple[tuple[str, str, Optional[str]], ...]] = {
         ("verification_commands", "Lists runnable verification commands", r"verification commands|unittest|pytest|npm test"),
         ("holdout_scenarios", "Authors hidden holdout/ scenarios", r"holdout/"),
         ("task_dag", "Decomposes into a Task DAG", r"task dag|depends on"),
-        ("throughput_checkpoint", "Runs the Throughput Checkpoint", r"throughput checkpoint"),
+        ("non_goals", "States non-goals", r"non-goals"),
     ),
     "design": (
         ("design_doc", "Writes DESIGN.md", r"design\.md"),

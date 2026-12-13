@@ -132,18 +132,21 @@ def mode_contract_section(mode: str, *, report_path: Optional[Path] = None, repr
         mantras = "\n".join(f"{i}. {m}" for i, m in enumerate(BENCHMARK_MEASUREMENT_MANTRAS, 1))
         return (
             "## Performance Contract (benchmark-checklist)\n"
-            "Answer every pre-optimization question (in `spec.md`, or in the PR body when Definition is skipped) "
-            "before proposing a change, and follow every measurement mantra. Code Check compares before/after "
-            "benchmarks on identical inputs, checks warmup and variance, and rejects any correctness regression.\n\n"
-            f"### 7 Pre-Optimization Questions\n{questions}\n\n"
-            f"### 7 Measurement Mantras\n{mantras}\n"
+            "State in `spec.md` (or in the PR body when Definition is skipped): the user-visible operation and its "
+            "metric, a representative workload, the measured baseline, the owner's target, the correctness "
+            "constraints, and the exact reproducible before/after comparison command. Code Check compares "
+            "before/after benchmarks on identical inputs, checks warmup and variance, and rejects any correctness "
+            "regression.\n\n"
+            "### Optional references (not extra deliverables)\n"
+            f"Questions some optimizations need:\n{questions}\n\n"
+            f"Measurement practices:\n{mantras}\n"
         )
     if mode == "investigate":
         return (
             "## Investigation Contract (read-only)\n"
             "This is a strictly read-only forensic / root-cause investigation.\n"
-            f"- Write the findings ONLY to `{report_path}` (symptom, reproduction, eliminated hypotheses with the "
-            "probe that killed each, root cause with file/symbol evidence, and recommended next workstream).\n"
+            f"- Write the findings ONLY to `{report_path}` (symptom, reproduction, root cause with file/symbol "
+            "evidence, ruled-out causes that matter with their evidence, and recommended next workstream).\n"
             "- Do NOT edit, create, or delete repository source files; do NOT commit, push, create branches, "
             "or open pull requests. Speculative fixes are forbidden.\n"
             "- Do not author a Task DAG or spawn Implementation cards. If a fix is warranted, recommend a "

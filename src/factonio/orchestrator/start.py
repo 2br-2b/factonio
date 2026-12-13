@@ -172,7 +172,7 @@ def build_define_card(
         f"## Request\n{ctx['request'].strip()}\n\n"
         f"## Instructions\n"
         f"Follow the preloaded `factonio:define` skill. Inspect the repository at `{ctx['repo_path']}`, "
-        f"write `{spec_path}` (goals, acceptance criteria, technical approach, and parallel task DAG), "
+        f"write `{spec_path}` (goals, acceptance criteria, technical approach, and task DAG), "
         f"and write hidden black-box verification scenarios under `{holdout_dir}` (never referenced inside `spec.md`).\n"
         f"A multi-unit Task DAG (>1 unit) puts each unit's scenarios in `{holdout_dir}/<unit-slug>/` (matching "
         f"`units[].slug`) so Behavior Check scopes to that unit; a single-unit DAG keeps them flat.\n"

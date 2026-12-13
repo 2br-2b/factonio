@@ -550,7 +550,7 @@ class TestSkillContracts(unittest.TestCase):
     def test_define_prose_only_holdouts_and_bug_repro(self):
         text = self._read("skills/define/SKILL.md")
         self.assertIn("`repro/`", self._section(text, "## Inputs"))
-        bug = self._section(text, "### 1. Ground in the Live Repository")
+        bug = self._section(text, "### 1. Ground the Decisions")
         for needle in ("`runs/<workstream>/repro/`", "`## Failing Regression Test`"):
             self.assertIn(needle, bug)
         holdout = self._section(text, "### 3. Author Hidden Holdout Checks")
@@ -576,10 +576,11 @@ class TestSkillContracts(unittest.TestCase):
                  for chunk in procedure.split("\n### ")[1:]}
         own = "`spec.md` (or the report)"
         self.assertEqual(steps, {
-            "1": f"**Done when** {own} names the files in scope and the command that tests each.",
-            "1b": f"**Done when** {own} records the chosen shape, the rejected one and why.",
+            "1": f"**Done when** each consequential decision in {own} cites its evidence or names the Build check that "
+                 "validates it.",
+            "1b": f"**Done when** {own} states the direction and each material trade-off.",
             "1c": f"**Done when** {own} carries each item of the Card's mode.",
-            "1d": "**Done when** each non-trivial Unit in `spec.md` names its core, shell and enforcing hook or test.",
+            "1d": "**Done when** each material invariant in `spec.md` names the hook or test that enforces it.",
             "2": "**Done when** `spec.md` holds those sections in order and the Phase receiving each acceptance criterion "
                  "can check it with its own role: Build runs a named test, Code Check reads the diff, Behavior Check "
                  "drives a public entrypoint.",
@@ -589,16 +590,51 @@ class TestSkillContracts(unittest.TestCase):
                   "block.",
             "4": "**Done when** `kanban_complete` succeeds; fix each check a refusal names, then retry.",
         })
-        probe = self._section(procedure, "### 1. Ground in the Live Repository").split("3. **Empirical prototype rule:**")
-        self.assertEqual(probe[1].split("\n", 1)[0], (
-            " settle each measurable design fork with one probe: a standalone script in `$TMPDIR/<card-id>/` that "
-            "reads the Repository; record its question, command and result. Tracked files stay unmodified in every "
-            "checkout; a fork needing an edit becomes a Build Unit."))
+        ground = self._section(procedure, "### 1. Ground the Decisions")
+        for needle in ("`needs_input`", "one question plus a recommended option",
+                       "an implementation uncertainty goes to Build as a stated assumption with the check that validates it",
+                       "`$TMPDIR/<card-id>/`", "tracked files stay unmodified in every checkout",
+                       "the observable failure, the expected behavior and the cause the evidence supports"):
+            self.assertIn(needle, ground)
+        ref = self._read("skills/define/references/spec-and-modes-reference.md")
+        grounding = ref.split("## Grounding (long form)\n", 1)[1].split("\n### ", 1)[0]
+        for needle in ("Build can start without guessing product requirements", "the worker's choice",
+                       "Supplied evidence stands unless contradicted", "Any probe is read-only", "needs_input",
+                       "no invented alternative, probe, file-to-command map, test-file choice, automation project or "
+                       "extra Unit"):
+            self.assertIn(needle, grounding)
+        bug = ref.split("### `mode: bug` diagnosis", 1)[1].split("\n### ", 1)[0]
+        for needle in ("observable failure", "expected behavior", "cause the evidence supports", "failing on base"):
+            self.assertIn(needle, bug)
+        # Superseded methodology mandates stay out of both the skill step and the long form.
+        for gone in ("standalone script", "each measurable design fork", "Draft `spec.md` before exploring further",
+                     "Binary-search hypothesis elimination", "Check git/PR history for intent", "git log -L",
+                     "Throughput Checkpoint", "sketch 2 candidate shapes", "7 measurement mantras"):
+            self.assertNotIn(gone, ground + ref)
         notice = self._read("THIRD_PARTY_NOTICES.md").split("\n## mattpocock/skills\n", 1)[1].split("\n## ", 1)[0]
         for needle in ("https://github.com/mattpocock/skills", "`3216582`", "`skills/define/SKILL.md`",
                        "Copyright (c) 2026 Matt Pocock", "Permission is hereby granted, free of charge",
                        "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE."):
             self.assertIn(needle, notice)
+
+    def test_define_rubric_scores_handoff_outcomes_not_named_rituals(self):
+        from factonio.evals.eval_skills import rubric_checks, score_rubric_compliance
+
+        self.assertEqual([c["id"] for c in rubric_checks("define")], [
+            "spec_written", "acceptance_criteria", "verification_commands", "holdout_scenarios", "task_dag",
+            "non_goals"])
+        # A complete handoff that names no investigation method passes every check.
+        handoff = ("Wrote spec.md: ## Goals and acceptance criteria\n- [ ] empty body returns 400\n## Non-goals\n"
+                   "- no retries\n## Verification commands\n- python3 -m unittest tests.test_api\n## Task DAG\n"
+                   "1. `api-guard`: reject empty bodies (depends on: none)\nAuthored 3 holdout/ prose scenarios.")
+        self.assertEqual(score_rubric_compliance(handoff, phase="define")["failed"], [])
+        # Ritual labels alone cannot stand in for missing deliverables.
+        ritual = ("Ran the Throughput Checkpoint, sketched 2 candidate shapes, binary-search hypothesis elimination, "
+                  "answered all 7 pre-optimization questions and followed the 7 measurement mantras.")
+        scored = score_rubric_compliance(ritual, phase="define")
+        self.assertEqual((scored["passed"], scored["score"]), ([], 0.0))
+        self.assertEqual(score_rubric_compliance(handoff + "\n" + ritual, phase="define")["score"],
+                         score_rubric_compliance(handoff, phase="define")["score"])
 
     def test_define_read_only_scenarios_and_scoped_acceptance_criteria(self):
         text = self._read("skills/define/SKILL.md")

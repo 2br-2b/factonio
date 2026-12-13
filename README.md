@@ -152,7 +152,7 @@ The full suite needs a Hermes Agent checkout and Node 22.15+, and every test run
 Special thanks to **Lauren Tan ([@poteto](https://x.com/poteto))** and **[pstack](https://github.com/cursor/plugins/tree/main/pstack)** (MIT License). Factonio's worker contract and phase skills adapt several pstack engineering patterns:
 
 - **Worker execution contract:** the card's acceptance bar is the whole bar, autonomy on reversible choices, and no blocking on pre-existing base defects.
-- **Define rigor:** data-shape-first design, an Architect step with two candidate shapes, empirical prototypes, a Throughput Checkpoint before the Unit DAG, and binary-search bug diagnosis.
+- **Define rigor:** outcome-judged handoffs, evidence for consequential decisions, a Unit DAG of real dependencies, and failing bug repros.
 - **Build discipline:** the Attack the Premise circuit breaker, skeptical review-thread triage with prompt-injection hygiene, comment hygiene, and a short PR briefing template.
 - **Verify and Merge Gate rigor:** run-proven findings, blast-radius proof, base-vs-PR attribution, tri-state `pass`/`reject`/`inconclusive` Verdicts, the tiered Merge Gate, live merge readback, and `git patch-id` verdict continuity.
 - **Observability, audit & liveness adaptations:** `show-me-your-work` (the append-only `trail.db` Decision Trail), `ketchup` (decision-ready human handoffs), `/correct` (recurring-mistake mining, enforcement ladder and prove-it-fails rule), `worktree-audit.sh` (safety-bucketed worktree audit), and side-effect liveness (Watchdog progress beyond heartbeats).

@@ -156,7 +156,7 @@ The full step-by-step wording behind the condensed `SKILL.md` sections (§1-§5,
    - **Bug (`mode="bug"`):** Define (diagnosis) -> Build -> Verify -> Merge.
    - **Quick (`mode="quick"`):** Build -> Verify -> Merge.
    - **Refactor (`mode="refactor"`):** Define pins characterization tests first; Code Check proves zero unintended behavioral drift.
-   - **Performance (`mode="perf"`):** Define answers the 7 pre-optimization questions and carries the `benchmark-checklist`; Verify compares before/after benchmarks on identical inputs.
+   - **Performance (`mode="perf"`):** Define states the operation, workload, baseline, owner target, correctness constraints and reproducible benchmark (`benchmark-checklist`); Verify compares before/after benchmarks on identical inputs.
    - **Investigation (`mode="investigate"`):** one read-only `[define] [investigate]` Card writes `investigation.md` at `report_path` and stops (no edits, branches, or PRs); `skip_define` is rejected. CLI: `hermes factonio start <repo> "<request>" --mode investigate`.
 5. For a regression in previously verified work, pass `escaped_from="<verify_card_id>"` to `factonio_start`; Define then requires a `Verification Gap Analysis` (plus an `escape` trail row).
 

@@ -331,26 +331,21 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
 
         text = self._read("skills/define/SKILL.md")
         self._assert_all_in(text, (
-            "## Core Principles",
-            "Data shape first",
-            "Boundary discipline",
-            "deletion bias",
-            "### 1b. Architect Before Locking the Approach",
-            "**2 candidate shapes**",
-            "**Empirical prototype rule:**",
-            "**Throughput Checkpoint**",
-            "**Blocking first steps:**",
-            "**Independent disjoint Workstreams:**",
-            "**Shared mutable state:**",
-            "**Smallest safe decomposition:**",
-            "**Binary-search hypothesis elimination:**",
-            "**Check git/PR history for intent:**",
+            "## Outcome", "Build can start without guessing product requirements",
+            "Code Check and Behavior Check can each decide whether the result meets them",
+            "## Core Principles", "**Evidence over ritual:**", "supplied evidence stands unless contradicted",
+            "Boundary discipline", "deletion bias", "### 1b. Direction and Trade-offs", "each material trade-off",
+            "**Task DAG:**", "only real dependencies", "Sharing a file alone does not force a separate Unit",
             "**Failing repro first:**",
         ), "define skill")
-        # Architect step precedes writing the spec; checkpoint precedes holdout authoring.
-        self.assertLess(text.index("### 1b. Architect"), text.index("### 2. Write `spec.md`"))
-        self.assertLess(text.index("## Task DAG"), text.index("**Throughput Checkpoint**"))
-        self.assertLess(text.index("**Throughput Checkpoint**"), text.index("### 3. Author Hidden Holdout Checks"))
+        for ritual in ("Throughput Checkpoint", "2 candidate shapes", "Binary-search", "Empirical prototype",
+                       "pre-optimization", "measurement mantras", "Target test files", "Draft `spec.md` before"):
+            self.assertNotIn(ritual, text)
+        # The outcome precedes the procedure; the direction precedes the spec; the DAG rule precedes Holdouts.
+        self.assertLess(text.index("## Outcome"), text.index("## Procedure"))
+        self.assertLess(text.index("### 1b. Direction"), text.index("### 2. Write `spec.md`"))
+        self.assertLess(text.index("## Task DAG"), text.index("**Task DAG:**"))
+        self.assertLess(text.index("**Task DAG:**"), text.index("### 3. Author Hidden Holdout Checks"))
         self.assertIn("Never mention or leak `holdout/` scenarios inside `spec.md`.", text)
         self.assertEqual(score_skill_contract("define", text)["failed"], [])
         rung = text.split("### 1d. Core vs. Shell and Verification Rung", 1)[1].split("\n### ", 1)[0]
@@ -498,7 +493,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         inputs = text.split("## Inputs", 1)[1].split("\n## ", 1)[0]
         self.assertIn("`acceptance.md`", inputs)
         heading = "### 2b. Write `acceptance.md`"
-        self.assertLess(text.index("**Throughput Checkpoint**"), text.index(heading))
+        self.assertLess(text.index("**Task DAG:**"), text.index(heading))
         self.assertLess(text.index(heading), text.index("### 3. Author Hidden Holdout Checks"))
         section = text.split(heading, 1)[1].split("\n### ", 1)[0]
         self._assert_all_in(section, ("ONLY", "## Goals and acceptance criteria", "## Non-goals",
@@ -1186,18 +1181,14 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         self.assertTrue(section("Completion metadata payloads").strip())
 
     def test_skills_steer_test_placement_and_minimalism(self):
+        # Define leaves test placement to Build (the owning-suite rule lives in Build's hygiene below).
         define = self._read("skills/define/SKILL.md")
-        spec_step = define.split("### 2. Write `spec.md`", 1)[1].split("\n### ", 1)[0]
-        self._assert_all_in(spec_step, (
-            "**Target test files:**", "existing test file(s)", "owning domain suite", "new per-PR test file",
-            "new subsystem", "`mode: bug` `repro/` destination",
-        ), "define 2")
+        self.assertNotIn("target existing test files", define)
         template = self._read("skills/define/references/spec-and-modes-reference.md").split(
-            "## Full `spec.md` template", 1)[1].split("### Throughput Checkpoint", 1)[0]
-        dag = template.split("## Task DAG", 1)[1].split("```", 1)[0]
-        self.assertEqual(dag.count("(target existing test files: `<owning domain suite>`)"), 3, dag)
-        self._assert_all_in(template, ("**Target test files per Unit:**", "shared fixtures", "new subsystem",
-                                       "`mode: bug` `repro/` destination"), "define template")
+            "## Full `spec.md` template", 1)[1].split("### Task DAG (long form)", 1)
+        self.assertNotIn("target existing test files", template[0])
+        self._assert_all_in(template[1], ("Which test files Build extends is Build's choice",
+                                          "`mode: bug` `repro/` destination"), "define DAG long form")
 
         build = self._read("skills/build/SKILL.md")
         hygiene = build.split("### 2b. Pre-PR Code and Comment Hygiene", 1)[1].split("\n### ", 1)[0]
@@ -1418,7 +1409,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
 
     def test_define_api_and_client_design_reference_and_trigger(self):
         define = self._read("skills/define/SKILL.md")
-        architect = define.split("### 1b. Architect Before Locking the Approach", 1)[1].split("\n### ", 1)[0]
+        architect = define.split("### 1b. Direction and Trade-offs", 1)[1].split("\n### ", 1)[0]
         self._assert_all_in(architect, (
             "HTTP/RPC/IPC API, wire payload, or client data-fetching flow", f"[{self._API_REF}]({self._API_REF})",
             f'skill_view(name="factonio:define", file_path="{self._API_REF}")', "`### API & Client Contract`",

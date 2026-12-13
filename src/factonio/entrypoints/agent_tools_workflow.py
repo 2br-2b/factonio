@@ -195,7 +195,7 @@ START_TOOL = ToolSpec(
         "Start a Factonio software factory Workstream on a registered GitHub Repository. Creates the initial "
         "Define Card (or a direct Build Card for quick Workstreams) on the dedicated `factonio` "
         "worker profile with the configured Phase model. Workstream Modes: feature, bug, quick, refactor "
-        "(behavior-preservation pins), perf (7 pre-optimization questions + 7 measurement mantras), "
+        "(behavior-preservation pins), perf (baseline, target, workload and reproducible before/after benchmark), "
         "investigate (read-only root-cause report at `report_path`; cannot skip_define, no source edits or PRs)."
     ),
     parameters={

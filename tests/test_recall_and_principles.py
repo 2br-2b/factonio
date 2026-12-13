@@ -931,7 +931,7 @@ class TestSkillPrinciplesAndCrashPickup(unittest.TestCase):
         for needle in ("**Build the Lever:**", "**Idempotency:**", "**Minimize Reader Load:**",
                        '**"No is an acceptable answer":**'):
             self.assertIn(needle, principles)
-        ground = text.split("### 1. Ground in the Live Repository", 1)[1].split("### 1b.", 1)[0]
+        ground = text.split("### 1. Ground the Decisions", 1)[1].split("### 1b.", 1)[0]
         self.assertIn("hermes factonio trail --recall --repo <repo>", ground)
         self.assertIn("## Prior Institutional Memory (Recall)", ground)
 

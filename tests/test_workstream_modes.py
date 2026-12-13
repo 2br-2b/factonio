@@ -171,7 +171,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
             self.assertIn("zero unintended behavioral drift", body)
             self.assertIn(res["spec_path"], body)
 
-    def test_perf_embeds_seven_questions_and_seven_mantras(self):
+    def test_perf_requires_outcomes_and_keeps_checklist_optional(self):
         from factonio.orchestrator import (
             BENCHMARK_MEASUREMENT_MANTRAS,
             BENCHMARK_PRE_OPT_QUESTIONS,
@@ -185,13 +185,21 @@ class TestStartWorkstreamModes(unittest.TestCase):
             self.assertEqual(res["phase"], "define")
             body = _task(res["task_id"]).body
             self.assertIn("## Performance Contract (benchmark-checklist)", body)
-            self.assertIn("### 7 Pre-Optimization Questions", body)
-            self.assertIn("### 7 Measurement Mantras", body)
+            contract = body.split("## Performance Contract (benchmark-checklist)\n", 1)[1]
+            required, optional = contract.split("### Optional references (not extra deliverables)\n", 1)
+            for deliverable in ("user-visible operation", "representative workload", "measured baseline",
+                                "owner's target", "correctness constraints",
+                                "exact reproducible before/after comparison command"):
+                self.assertIn(deliverable, required)
+            # The checklist survives only as optional reference text, never as a mandatory recipe.
             for i, q in enumerate(BENCHMARK_PRE_OPT_QUESTIONS, 1):
-                self.assertIn(f"{i}. {q}", body)
+                self.assertIn(f"{i}. {q}", optional)
+                self.assertNotIn(q, required)
             for i, m in enumerate(BENCHMARK_MEASUREMENT_MANTRAS, 1):
-                self.assertIn(f"{i}. {m}", body)
-            self.assertLess(body.index("### 7 Pre-Optimization Questions"), body.index("### 7 Measurement Mantras"))
+                self.assertIn(f"{i}. {m}", optional)
+                self.assertNotIn(m, required)
+            for recipe in ("every pre-optimization question", "every measurement mantra", "profiler", "Answer every"):
+                self.assertNotIn(recipe, required)
 
     def test_refactor_and_perf_skip_define_carry_contract_on_implement_card(self):
         from factonio.orchestrator import start_workstream
@@ -428,12 +436,15 @@ class TestModeSkillProse(unittest.TestCase):
         text = self._read("skills/define/SKILL.md")
         heading = "### 1c. Mode-Specific Contracts (refactor, perf, investigate)"
         self.assertIn(heading, text)
-        self.assertLess(text.index("### 1b. Architect"), text.index(heading))
+        self.assertLess(text.index("### 1b. Direction"), text.index(heading))
         self.assertLess(text.index(heading), text.index("### 2. Write `spec.md`"))
         section = text.split(heading, 1)[1].split("### 2.", 1)[0]
-        for needle in ("`refactor`", "`perf`", "`investigate`", "7 pre-optimization questions",
-                       "7 measurement mantras", "investigation.md", "open pull requests"):
+        for needle in ("`refactor`", "`perf`", "`investigate`", "user-visible operation", "representative workload",
+                       "measured baseline", "owner's target", "correctness constraints",
+                       "reproducible before/after comparison command", "investigation.md", "open pull requests"):
             self.assertIn(needle, section)
+        for ritual in ("7 pre-optimization questions", "measurement mantras", "every Unit follows"):
+            self.assertNotIn(ritual, section)
 
     def test_verify_diff_mode_checks_inside_checklist(self):
         text = self._read("skills/verify-code/SKILL.md")

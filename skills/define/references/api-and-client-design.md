@@ -2,6 +2,8 @@
 
 Load with `skill_view(name="factonio:define", file_path="references/api-and-client-design.md")` when a Workstream adds or modifies an HTTP/RPC/IPC API, a wire payload, or a client data-fetching flow. Decide the wire contract in `spec.md` before any handler or fetcher exists, so Build, Code Check, and Behavior Check all judge the same shape.
 
+The required output is the observable contract: behavior, failure cases and, where relevant, compatibility. Repository-enforced rules (One Domain Core, no silent truncation) still apply. The mechanisms below (caching, singleflight, pagination strategies, polling, rollout fallbacks) are options to weigh, not requirements, unless the actual contract or a measured need calls for one; fill only the template lines that apply.
+
 ## When to load and the Information Barrier
 
 - Add an `### API & Client Contract` subsection under `## Technical approach` in `spec.md` (template below).

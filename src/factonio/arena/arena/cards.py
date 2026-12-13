@@ -61,7 +61,7 @@ def candidate_body(
             f"{isolation}"
             f"## Instructions\n"
             f"Follow the preloaded `factonio:define` skill. Inspect the repository at `{repo_path}`, write "
-            f"`{cand['spec_path']}` (goals, acceptance criteria, technical approach, and parallel task DAG), and write "
+            f"`{cand['spec_path']}` (goals, acceptance criteria, technical approach, and task DAG), and write "
             f"hidden black-box verification scenarios under `{cand['holdout_dir']}` (never referenced inside the spec). "
             f"Do not write `{canonical_spec}`.\n"
         )
