@@ -457,6 +457,86 @@ class TestMain(unittest.TestCase):
         self.assertIn("ERROR: Missing docs/ARCHITECTURE.md\n", err)
 
 
+WORDS_35 = " ".join(["word"] * 35)
+
+
+class TestCheckRepoProse(_TmpRepo):
+    """`prose_findings` (pure) and `check_repo_prose` (reads `PROSE_DOCS` under REPO_ROOT); the planted cases are the
+    nine define-run fixtures. Each rule has its own firing case, so dropping a rule turns that case red."""
+
+    RULE_CASES = (  # (name, markdown, rel, expected (line, rule) findings)
+        ("em-dash", "# Title here\n\nA dash \u2014 here.\n", "", [(3, "em-dash")]),
+        ("semicolon", "# T\n\nOne; two.\n", "", [(3, "semicolon")]),
+        ("long-sentence 36 words", f"# T\n\n{WORDS_35} word.\n", "", [(3, "long-sentence")]),
+        ("title-case", "# A Title Cased Heading\n", "", [(1, "title-case")]),
+        ("entry separator exempt once", "- `x` \u2014 does \u2014 a thing; twice\n", "",
+         [(1, "em-dash"), (1, "semicolon")]),
+        ("README literal elsewhere", "## Stack Support Matrix\n\n- Linux or macOS; Windows only via WSL2, on the Linux "
+         "filesystem. Native Windows is unsupported\n", "docs/pipeline.md", [(3, "semicolon")]),
+        ("paragraph lines join, first line counts", f"# T\n\nIntro.\n{WORDS_35}\nword.\n", "", [(3, "long-sentence")]),
+        ("unclosed fence then prose before it", "One; two.\n```\nA; b \u2014 c\n", "", [(1, "semicolon")]),
+    )
+    SILENT_CASES = (
+        ("35 words pass", f"# T\n\n{WORDS_35}.\n", ""),
+        ("code span, fence, table and entry", "# T\n\nUse `a; b \u2014 c` here.\n\n```\na; b \u2014 c\n```\n\n"
+         "| a; b | c \u2014 d |\n|---|---|\n| e; f | g |\n\n- `x` \u2014 does a thing\n", ""),
+        ("README literal in README.md", "## Stack Support Matrix\n\n- Linux or macOS; Windows only via WSL2, on the Linux "
+         "filesystem. Native Windows is unsupported\n", "README.md"),
+        ("HTML line", "<p>a; b \u2014 c</p>\n", ""),
+        ("image, link target, URL, entity", "See ![a; b \u2014 c](x.png) and [docs](a;b.md) at https://x.test/a;b, "
+         "Tom &amp; Jerry.\n", ""),
+        ("tilde and longer fences", "~~~\na; b\n~~~\n\n````\n```\na; b\n```\n````\n", ""),
+        ("abbreviation, code span and link word counts", " ".join(["w"] * 32) + " e.g. `a b c` [x](y.md)\n", ""),
+        ("title-case exemptions", "# Setup: Quick start. Then the CLI and C4 for Factonio's Harness\n", ""),
+    )
+
+    def test_each_rule_fires_once_with_its_line(self) -> None:
+        for name, text, rel, want in self.RULE_CASES:
+            with self.subTest(name):
+                self.assertEqual([f[:2] for f in integrity.prose_findings(text, rel)], want)
+
+    def test_exempt_text_never_produces_a_finding(self) -> None:
+        for name, text, rel in self.SILENT_CASES:
+            with self.subTest(name):
+                self.assertEqual(integrity.prose_findings(text, rel), [])
+
+    def test_long_sentence_counts_words_after_abbreviations_and_excerpts_stay_short(self) -> None:
+        text = " ".join(["w"] * 34) + " e.g. " + "x" * 200 + ".\n"
+        (finding,) = integrity.prose_findings(text)
+        self.assertEqual(finding[:2], (1, "long-sentence"))
+        self.assertTrue(finding[2].endswith("... (36 words)"), finding)
+        long_marks = integrity.prose_findings(f"x \u2014 {'y' * 200}; z\n# A B{'b' * 99}")
+        self.assertEqual([f[1] for f in long_marks], ["em-dash", "semicolon", "title-case"])
+        self.assertLessEqual(max(len(f[2]) for f in long_marks), 80)
+
+    def test_constants_match_the_settled_rules(self) -> None:
+        self.assertEqual(integrity.MAX_SENTENCE_WORDS, 35)
+        self.assertEqual(integrity.PROSE_DOCS, ("README.md", "docs/pipeline.md", "docs/configuration.md",
+                                                "docs/cli-and-tools.md", "docs/compatibility.md", "SECURITY.md",
+                                                "docs/ARCHITECTURE.md", "docs/THREAT_MODEL.md"))
+
+    def test_check_reports_each_finding_and_each_missing_doc(self) -> None:
+        for rel in integrity.PROSE_DOCS[1:]:
+            self.write(rel, "# Fine heading\n\nShort text.\n")
+        self.write("docs/pipeline.md", "# Fine\n\nOne; two \u2014 three.\n")
+        errors: list[str] = []
+        integrity.check_repo_prose(errors)
+        self.assertEqual(errors, ["Missing prose-checked doc: README.md",
+                                  "Prose rule em-dash in docs/pipeline.md:3: One; two \u2014 three.",
+                                  "Prose rule semicolon in docs/pipeline.md:3: One; two \u2014 three."])
+
+    def test_main_exits_one_with_an_error_line_per_finding(self) -> None:
+        for rel in integrity.PROSE_DOCS:
+            self.write(rel, "# Fine\n")
+        self.write("SECURITY.md", "# A Title Cased Heading\n")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = integrity.main()
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR: Prose rule title-case in SECURITY.md:1: A Title Cased Heading\n", err.getvalue())
+        self.assertNotIn("Missing prose-checked doc", err.getvalue())
+
+
 API_TYPES_FILES = (apitypes.SCHEMAS_REL, apitypes.GENERATOR_REL, apitypes.OUTPUT_REL)
 
 

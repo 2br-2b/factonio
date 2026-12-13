@@ -10,6 +10,8 @@ Validates:
   docs/**/*.md (including docs/ARCHITECTURE.md and docs/THREAT_MODEL.md) and .agents/skills/*/SKILL.md: each target
   stays inside the repository root (symlinks resolved), exists, and every `#fragment` on a `.md` target or the same
   file names a GitHub heading anchor
+- PROSE_DOCS (README.md, SECURITY.md and six docs/ guides) obey the prose rules em-dash, semicolon, long-sentence
+  (more than MAX_SENTENCE_WORDS words) and title-case (headings) outside code, tables and HTML lines
 - docs/ARCHITECTURE.md names every Python layer in LAYER_ORDER and points to tools/generate_arch_map.py
 - Standalone reference templates (src/factonio/harness/templates/*.py), every formal starter template
   (templates/formal/: Quint model, trace config, Python / JS / Go / Rust emitters) and every o11y starter capture
@@ -194,11 +196,14 @@ def _rendered_inline_text(text: str) -> str:
     return PLACEHOLDER_RE.sub(lambda m: protected[int(m.group(1))], rendered)
 
 
-def _unfenced_lines(markdown: str) -> list[str]:
-    """Lines outside ``` / ~~~ fenced code blocks; an unclosed fence runs to the end of the document."""
-    lines: list[str] = []
+def _unfenced_numbered_lines(markdown: str) -> list[tuple[int, str | None]]:
+    """``(1-based number, line)`` outside ``` / ~~~ fenced code; an unclosed fence runs to the end of the document.
+
+    Each opening fence line comes back as ``None``, so a caller can end the prose block before a fence.
+    """
+    lines: list[tuple[int, str | None]] = []
     close: re.Pattern[str] | None = None
-    for line in markdown.splitlines():
+    for number, line in enumerate(markdown.splitlines(), 1):
         if close is not None:
             if close.fullmatch(line):
                 close = None
@@ -207,9 +212,13 @@ def _unfenced_lines(markdown: str) -> list[str]:
         if opener:
             fence = opener.group(1)
             close = re.compile(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*")
-            continue
-        lines.append(line)
+        lines.append((number, None if opener else line))
     return lines
+
+
+def _unfenced_lines(markdown: str) -> list[str]:
+    """Lines outside ``` / ~~~ fenced code blocks; an unclosed fence runs to the end of the document."""
+    return [line for _number, line in _unfenced_numbered_lines(markdown) if line is not None]
 
 
 def heading_anchors(markdown: str) -> set[str]:
@@ -271,6 +280,134 @@ def check_markdown_links(errors: list[str]) -> None:
             _check_target(md_file, match.group(1), errors, anchor_cache)
         for match in HTML_SRC_RE.finditer(stripped):
             _check_target(md_file, match.group(1), errors, anchor_cache)
+
+
+PROSE_DOCS = ("README.md", "docs/pipeline.md", "docs/configuration.md", "docs/cli-and-tools.md",
+              "docs/compatibility.md", "SECURITY.md", "docs/ARCHITECTURE.md", "docs/THREAT_MODEL.md")
+MAX_SENTENCE_WORDS = 35
+# Texts factonio-site matches byte for byte (`extractReadme`, `readmeSupport`), so the prose rules skip them.
+PINNED_HEADINGS = frozenset({"Stack Support Matrix"})
+PINNED_LITERALS = {"README.md": ("; Windows only via WSL2",)}
+PROPER_NOUNS = frozenset("""
+Factonio Hermes Agent Desktop Omnim Nous Research Portal OpenRouter Vertex Bedrock Claude Gemini Manual Cookbook
+Cookbooks Workstream Workstreams Unit Units Card Cards Change Changes Repository Repositories Harness Phase Phases
+Define Design Build Verify Verification Mechanical Isolated Code Behavior Check Checks Merge Gate Loosening
+Information Barrier Retry Retries Panel Panels Arena Decision Trail Verdict Verdicts Attack Premise Pure Core
+Functional Imperative Shell Stack Pack Packs Doctor Escaped Regression Regressions Kanban Dashboard Inbox Sidebar
+Pipeline Explorer Inspector Stacked Quint Linux Windows Bun Python Go Rust Git Enterprise
+Holdout Holdouts Specification Acceptance Contract Formal Orchestrator Worktree Worktrees Kani Lean
+""".split())
+ProseFinding = tuple[int, str, str]  # (line, rule, excerpt of at most 80 characters)
+LIST_ITEM_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
+PROSE_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+ENTRY_SEPARATOR_RE = re.compile(r"^(`[^`]+`) \u2014 ")  # `- `name` — summary`: the site and a test match it
+IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+BARE_URL_RE = re.compile(r"<?https?://[^\s<>\"'`)]+>?")
+HTML_ENTITY_RE = re.compile(r"&(?:[a-z][a-z\d]+|#\d+|#x[\da-f]+);", re.I)
+SENTENCE_END_RE = re.compile(r"[.!?][)\"'\u201d\u2019]?$")
+ABBREVIATIONS = frozenset({"e.g.", "i.e.", "vs.", "etc."})
+
+
+def _prose_line_kind(line: str | None) -> str:
+    """``break`` (fence, blank, table line starting with ``|``, HTML line starting with ``<``), ``heading``,
+    ``item`` or ``text``."""
+    stripped = (line or "").strip()
+    if line is None or not stripped or stripped[0] in "|<":
+        return "break"
+    if ATX_HEADING_RE.match(line):
+        return "heading"
+    return "item" if LIST_ITEM_RE.match(line) else "text"
+
+
+def _prose_blocks(text: str) -> list[tuple[int, str, str]]:
+    """``(first line, kind, raw text)`` per prose block outside fenced code; kind is heading, item or paragraph."""
+    out: list[tuple[int, str, str]] = []
+    cur: tuple[int, str, str] | None = None
+    for number, line in _unfenced_numbered_lines(text):
+        kind = _prose_line_kind(line)
+        if kind == "text":
+            body = (line or "").strip().lstrip(">").strip()
+            cur = (cur[0], cur[1], f"{cur[2]} {body}") if cur else (number, "paragraph", body)
+            continue
+        if cur:
+            out.append(cur)
+        heading = ATX_HEADING_RE.match(line or "") if kind == "heading" else None
+        if heading:
+            out.append((number, "heading", heading.group(1)))
+        cur = (number, "item", LIST_ITEM_RE.sub("", line or "", count=1)) if kind == "item" else None
+    return [*out, cur] if cur else out
+
+
+def _visible_prose(raw: str) -> str:
+    """Rendered text: each code span becomes the word ``CODE``, images vanish, links keep their text, URLs and
+    HTML entities go, and ``*`` / ``_`` emphasis marks are dropped."""
+    text = IMAGE_RE.sub("", PROSE_CODE_SPAN_RE.sub("CODE", raw))
+    text = HTML_ENTITY_RE.sub("", BARE_URL_RE.sub("", INLINE_LINK_TEXT_RE.sub(r"\1", text)))
+    return re.sub(r"[*_]{1,3}", "", text).strip()
+
+
+def _ends_sentence(token: str) -> bool:
+    return bool(SENTENCE_END_RE.search(token)) and re.sub(r"^[^A-Za-z]+", "", token).lower() not in ABBREVIATIONS
+
+
+def _title_cased(word: str) -> bool:
+    core = re.sub(r"^[^\w]+|[^\w]+$", "", word)
+    if not core or not core[0].isupper() or any(c.isupper() or c.isdigit() for c in core[1:]):
+        return False
+    return re.sub(r"['\u2019]s$", "", core) not in PROPER_NOUNS
+
+
+def _heading_findings(line: int, text: str) -> list[ProseFinding]:
+    words = text.split()
+    bad = text not in PINNED_HEADINGS and any(
+        i > 0 and not words[i - 1].endswith(":") and not _ends_sentence(words[i - 1]) and _title_cased(word)
+        for i, word in enumerate(words))
+    return [(line, "title-case", text[:80])] if bad else []
+
+
+def _sentence_findings(line: int, visible: str) -> list[ProseFinding]:
+    found: list[ProseFinding] = []
+    words: list[str] = []
+    tokens = visible.split()
+    for index, token in enumerate(tokens):
+        if any(c.isalnum() for c in token):
+            words.append(token)
+        if _ends_sentence(token) or index == len(tokens) - 1:
+            if len(words) > MAX_SENTENCE_WORDS:
+                found.append((line, "long-sentence", f"{' '.join(words[:8])} ... ({len(words)} words)"[:80]))
+            words = []
+    return found
+
+
+def _body_findings(line: int, raw: str, rel: str) -> list[ProseFinding]:
+    visible = _visible_prose(ENTRY_SEPARATOR_RE.sub(r"\1 ", raw, count=1))
+    for literal in PINNED_LITERALS.get(rel, ()):
+        visible = visible.replace(literal, " ")
+    marks = (("em-dash", "\u2014"), ("semicolon", ";"))
+    found = [(line, rule, visible[:80]) for rule, mark in marks if mark in visible]
+    return found + _sentence_findings(line, visible)
+
+
+def prose_findings(text: str, rel: str = "") -> list[ProseFinding]:
+    """Every prose-rule finding (em-dash, semicolon, long-sentence, title-case) in one Markdown document, in line
+    order; ``rel`` selects the literals pinned in that file. Pure: no I/O."""
+    found: list[ProseFinding] = []
+    for line, kind, raw in _prose_blocks(text):
+        if kind == "heading":
+            found += _heading_findings(line, _visible_prose(raw))
+        else:
+            found += _body_findings(line, raw, rel)
+    return found
+
+
+def check_repo_prose(errors: list[str]) -> None:
+    for rel in PROSE_DOCS:
+        path = REPO_ROOT / rel
+        if not path.is_file():
+            errors.append(f"Missing prose-checked doc: {rel}")
+            continue
+        for line, rule, excerpt in prose_findings(path.read_text(encoding="utf-8"), rel):
+            errors.append(f"Prose rule {rule} in {rel}:{line}: {excerpt}")
 
 
 ARCH_MAP_TOOL = "tools/generate_arch_map.py"
@@ -419,6 +556,7 @@ def main() -> int:
     check_dashboard_manifest(errors)
     check_skills(errors)
     check_markdown_links(errors)
+    check_repo_prose(errors)
     check_architecture_doc(errors)
     check_templates(errors)
     check_retired_change_names(errors)
@@ -429,7 +567,7 @@ def main() -> int:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)
         return 1
-    print(f"OK: plugin manifest, hook parity, dashboard manifest, {len(EXPECTED_SKILLS)} skills, templates, architecture doc parity, all local documentation links, canonical change names, generated API types and watermark verified.")
+    print(f"OK: plugin manifest, hook parity, dashboard manifest, {len(EXPECTED_SKILLS)} skills, templates, architecture doc parity, all local documentation links, prose rules in {len(PROSE_DOCS)} docs, canonical change names, generated API types and watermark verified.")
     return 0
 
 
