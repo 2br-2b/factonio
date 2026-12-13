@@ -492,6 +492,27 @@ class TestNonGitReadOnlyProbeCap(unittest.TestCase):
                         "unverifiable"])
 
 
+class TestProbeHermesHome(unittest.TestCase):
+    def test_a_hermes_query_in_a_fresh_home_starts_no_detached_installer(self) -> None:
+        # Hermes's boot spawns its detached default-plugin installer only when this policy allows it; that child
+        # outlived the probe and raced its `trap "rm -rf $d" EXIT` cleanup (CI run 48987510604).
+        policy = ("import os, pathlib; from hermes_cli.default_plugins import fetch_policy; "
+                  "print(fetch_policy(pathlib.Path(os.environ['HERMES_HOME'])))")
+        import hermes_cli
+
+        hermes_root = str(Path(hermes_cli.__file__).resolve().parent.parent)
+        with isolated_hermes_home() as home:
+            repo, fresh = home / "repo", home / "fresh-home"
+            repo.mkdir()
+            fresh.mkdir()
+            command = (f"HERMES_HOME={shlex.quote(str(fresh))} PYTHONPATH={shlex.quote(hermes_root)} "
+                       f"{shlex.quote(sys.executable)} -c {shlex.quote(policy)}")
+            res = rop.run_read_only_probe(repo, command, [], False, 60)
+            self.assertTrue(res["ok"], res["reasons"])
+            self.assertEqual([run["stdout"] for run in res["runs"]], ["denied\n", "denied\n"], res["runs"])
+            self.assertEqual(list(fresh.iterdir()), [])
+
+
 
 if __name__ == "__main__":
     unittest.main()

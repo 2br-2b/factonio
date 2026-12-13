@@ -311,12 +311,17 @@ def probe_digest(res: dict[str, Any]) -> tuple[Any, ...]:
     return res["exit_code"], res["stdout_sha256"], res["stderr_sha256"]
 
 
+# A `hermes` query in a home that never installed its default plugins makes Hermes's boot spawn a detached installer
+# (its own session) that keeps writing under that home after the query exits, racing the probe's own cleanup.
+PROBE_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "HERMES_DISABLE_LAZY_INSTALLS": "1"}
+
+
 def run_read_only_probe(root: Path, command: str, watch: list[str], is_git: bool, timeout: int,
                         session: Optional[EnvSession] = None, cache_vars: Optional[Mapping[str, str]] = None,
                         opt_outs: Collection[str] = ()) -> dict[str, Any]:
-    """Run ``command`` twice (in ``session``, with the resolved ``cache_env`` ``cache_vars`` and every ``opt_outs``
-    name unset) between host-side snapshots; a query must succeed, change nothing and answer identically."""
-    env = without_opt_outs(minimal_subprocess_env({**(cache_vars or {}), "PYTHONDONTWRITEBYTECODE": "1"}), opt_outs)
+    """Run ``command`` twice (in ``session``, with `PROBE_ENV`, the resolved ``cache_env`` ``cache_vars`` and every
+    ``opt_outs`` name unset) between host-side snapshots; a query must succeed, change nothing and answer identically."""
+    env = without_opt_outs(minimal_subprocess_env({**(cache_vars or {}), **PROBE_ENV}), opt_outs)
     # One `racy_paths` second for all three snapshots, a second before the first: the filesystem clock may lag
     # `time.time()` by under a second (shortcut: a larger skew is unguarded; compare git's cached ctimes if it matters).
     since = int(time.time()) - 1
