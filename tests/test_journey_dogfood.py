@@ -2,7 +2,8 @@
 (`docs/examples/journey-contracts/factonio-cold-sidebar.json`) validates beside the live Harness without activating
 anything, and `tools/journeys/cold_sidebar_probe.py` seeds an isolated synthetic home, measures every journey in fresh
 processes and writes evidence Factonio evaluates: a smoke run is the positive control; a wrong workload, a wrong head,
-an unmeetable target and an unseeded home (the boundary never observed) are the negative controls."""
+an unmeetable target, an unseeded home (the boundary never observed), reads slowed past 2 s by an injected
+`sitecustomize` and synthetic contract-scale evidence at and around the strict bound are the negative controls."""
 
 from __future__ import annotations
 
@@ -33,6 +34,18 @@ IDS = ["factonio.sidebar.cold.complete", "factonio.sidebar.cold.concurrent-batch
 SIGNALS = {"factonio.sidebar.cold.complete": "sidebar.inbox", "factonio.sidebar.cold.concurrent-batch": "sidebar.batch",
            "factonio.sidebar.cold.first-useful": "sidebar.workstreams"}
 SMOKE_SCALE = {"workstreams": 3, "cards-per-workstream": 3, "trail-rows": 6}
+CONTRACT_SCALE = {"workstreams": 177, "cards-per-workstream": 6, "trail-rows": 2000}
+# Imported by every probe child via PYTHONPATH: in a timed trial (`--_trial`), the first sqlite3.connect (all are
+# inside the measured read set) sleeps once, so every journey's measured duration is at least the delay.
+SLOW_SITECUSTOMIZE = """import sqlite3, sys, threading, time
+if "--_trial" in sys.argv:
+    _connect, _once = sqlite3.connect, threading.Lock()
+    def _slow(*args, **kwargs):
+        if _once.acquire(blocking=False):
+            time.sleep(2.2)
+        return _connect(*args, **kwargs)
+    sqlite3.connect = _slow
+"""
 INTEGRITY_CODES = {"invalid_evidence", "stale_evidence", "missing_evidence", "evidence_mismatch", "too_many_failures",
                    "insufficient_samples"}
 
@@ -59,6 +72,18 @@ def _probe(*argv: str, **env: str) -> subprocess.CompletedProcess[str]:
 def _contracts(**overrides: Any) -> list[tuple[str, Any]]:
     hook = _proposal()
     return [(hook["name"], validate_journey({**raw, **overrides})) for raw in hook["report"]["journeys"]]
+
+
+def _contract_evidence(head: str, **changes: Any) -> dict[str, Any]:
+    """Evidence exactly as the proposal contracts require (10 successful samples at 1999.999 ms after warmup 1 on the
+    contract workload), with ``changes`` (key -> value or ``callable(journey) -> value``) applied to every journey."""
+    journeys = []
+    for c in _proposal()["report"]["journeys"]:
+        j = {"id": c["id"], "scope": c["scope"], "phase": c["phase"], "cache": c["cache"],
+             "concurrency": c["concurrency"], "warmup": 1, "workload_scale": CONTRACT_SCALE,
+             "samples": [{"outcome": "success", "duration_ms": 1999.999, "signal": SIGNALS[c["id"]]}] * 10}
+        journeys.append({**j, **{k: v(j) if callable(v) else v for k, v in changes.items()}})
+    return {"schema_version": 1, "head_sha": head, "journeys": journeys}
 
 
 def _codes(result: dict[str, Any]) -> dict[str, list[str]]:
@@ -93,6 +118,78 @@ class TestColdSidebarProposal(unittest.TestCase):
                          [])
         self.assertEqual(hs.validate_manifest({**live, "hooks": [*live["hooks"], _proposal()]}), [],
                          "the proposal must be adoptable into the live Harness as-is")
+
+
+class TestColdSidebarStrictBound(unittest.TestCase):
+    def _evaluate(self, doc: dict[str, Any], head: str) -> dict[str, Any]:
+        evidence = parse_journey_evidence(json.dumps(doc).encode("utf-8"))
+        return evaluate_journeys(_contracts(), evidence, datetime.now(timezone.utc).date(), head)
+
+    def test_samples_just_under_the_bound_meet_and_one_sample_at_exactly_2000_ms_misses(self) -> None:
+        head = "a" * 40
+        met = self._evaluate(_contract_evidence(head), head)
+        self.assertTrue(met["ok"])
+        self.assertEqual((_codes(met), met["target_misses"]), (dict.fromkeys(IDS, []), []))
+        self.assertEqual([(j["verdict"], j["value_ms"], j["successes"], j["failures"]) for j in met["journeys"]],
+                         [("met", 1999.999, 10, 0)] * 3)
+        at_bound = self._evaluate(_contract_evidence(head, samples=lambda j: [
+            *j["samples"][:9], {**j["samples"][0], "duration_ms": 2000.0}]), head)
+        self.assertFalse(at_bound["ok"])
+        self.assertEqual((_codes(at_bound), at_bound["target_misses"]), (dict.fromkeys(IDS, ["target_missed"]), IDS))
+        self.assertEqual([j["value_ms"] for j in at_bound["journeys"]], [2000.0] * 3)
+
+    def test_every_integrity_violation_fails_each_contract_with_its_code(self) -> None:
+        head = "a" * 40
+        cases: dict[str, tuple[dict[str, Any], str, list[str]]] = {
+            "one failed sample": (_contract_evidence(head, samples=lambda j: [
+                *j["samples"][:9], {"outcome": "failure", "duration_ms": 10.0}]), head,
+                ["too_many_failures", "insufficient_samples"]),
+            "one sample reports another signal": (_contract_evidence(head, samples=lambda j: [
+                *j["samples"][:9], {**j["samples"][0], "signal": "sidebar.incomplete"}]), head,
+                ["too_many_failures", "insufficient_samples"]),
+            "nine samples": (_contract_evidence(head, samples=lambda j: j["samples"][:9]), head,
+                             ["insufficient_samples"]),
+            "evidence of another commit": (_contract_evidence("b" * 40), head, ["stale_evidence"]),
+            "warmup 0": (_contract_evidence(head, warmup=0), head, ["evidence_mismatch"]),
+            "concurrency 4": (_contract_evidence(head, concurrency=4), head, ["evidence_mismatch"]),
+            "one workstream short": (_contract_evidence(head, workload_scale={**CONTRACT_SCALE, "workstreams": 176}),
+                                     head, ["evidence_mismatch"]),
+        }
+        for name, (doc, checkout, codes) in cases.items():
+            with self.subTest(name):
+                result = self._evaluate(doc, checkout)
+                self.assertFalse(result["ok"])
+                self.assertEqual(_codes(result), dict.fromkeys(IDS, codes))
+                self.assertTrue(all(j["verdict"] == "failed" for j in result["journeys"]))
+        for missing in IDS:
+            with self.subTest(missing=missing):
+                doc = _contract_evidence(head)
+                doc["journeys"] = [j for j in doc["journeys"] if j["id"] != missing]
+                result = self._evaluate(doc, head)
+                self.assertFalse(result["ok"])
+                self.assertEqual(_codes(result), {i: ["missing_evidence"] if i == missing else [] for i in IDS})
+
+
+class TestColdSidebarSlowReads(unittest.TestCase):
+    def test_negative_control_reads_slowed_past_2_s_make_every_journey_miss_the_strict_target(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="factonio-dogfood-slow-") as tmp:
+            (Path(tmp) / "sitecustomize.py").write_text(SLOW_SITECUSTOMIZE, encoding="utf-8")
+            out = Path(tmp) / "slow.json"
+            path = os.pathsep.join(filter(None, [tmp, os.environ.get("PYTHONPATH")]))
+            run = _probe("--scale", "smoke", "--out", str(out), PYTHONPATH=path)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            raw = json.loads(out.read_text(encoding="utf-8"))
+            evidence = parse_journey_evidence(out.read_bytes())
+        for j in raw["journeys"]:
+            with self.subTest(j["id"]):
+                self.assertEqual([(s["outcome"], s["signal"]) for s in j["samples"]], [("success", SIGNALS[j["id"]])])
+                self.assertGreaterEqual(j["samples"][0]["duration_ms"], 2000)
+        smoke = _contracts(workload={"description": "smoke", "scale": SMOKE_SCALE},
+                           samples={"min": 1, "warmup": 0, "max_failures": 0, "timeout_ms": 30000})
+        result = evaluate_journeys(smoke, evidence, datetime.now(timezone.utc).date(), _head())
+        self.assertFalse(result["ok"])
+        self.assertEqual((_codes(result), result["target_misses"]), (dict.fromkeys(IDS, ["target_missed"]), IDS))
+        self.assertEqual({(j["target_ms"], j["successes"], j["failures"]) for j in result["journeys"]}, {(2000, 1, 0)})
 
 
 class TestColdSidebarProbe(unittest.TestCase):
