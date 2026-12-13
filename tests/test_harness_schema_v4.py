@@ -608,7 +608,7 @@ class TestGapWaiverGateLoosening(unittest.TestCase):
             recs = [r for r in audit["recommendations"] if "gap waiver" in r]
             self.assertEqual(len(recs), 1, audit["recommendations"])
             for needle in ("`formal_spec`, `mutation@python`", "factonio_log_decision", "spec authorization",
-                           "removing the waiver restores the gate"):
+                           "removing the waiver clears the Gate Loosening finding"):
                 self.assertIn(needle, recs[0])
 
             code, out, _ = run("harness", "check", str(repo))
@@ -672,7 +672,7 @@ class TestGapWaiverGateLoosening(unittest.TestCase):
                     recs = [r for r in audit_harness(str(repo))["recommendations"] if "gap waiver" in r]
                     self.assertEqual(len(recs), 1, recs)
                     for needle in ("`gap_waivers` in harness.json was edited", "invalid or non-canonical",
-                                   "factonio_log_decision"):
+                                   "factonio_log_decision", "clears the Gate Loosening finding"):
                         self.assertIn(needle, recs[0])
                     self.assertNotIn("were added or widened", recs[0])
                     if stack == "untrusted-secret":

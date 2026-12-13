@@ -435,11 +435,11 @@ def gap_waiver_recommendation(gate: dict[str, Any]) -> list[str]:
     if labels == ["gap_waivers"]:
         return ["`gap_waivers` in harness.json was edited vs an invalid or non-canonical committed (or live) gap waiver "
                 "list: loosening a gate through a gap waiver needs explicit spec authorization and a "
-                "`factonio_log_decision` countersign; restoring the committed list or removing `gap_waivers` restores "
-                "the gate."]
+                "`factonio_log_decision` countersign; restoring the committed list or removing `gap_waivers` clears "
+                "the Gate Loosening finding."]
     return [f"Gap waiver(s) {', '.join(f'`{label}`' for label in labels)} were added or widened in harness.json: "
             "loosening a gate through a gap waiver needs explicit spec authorization and a `factonio_log_decision` "
-            "countersign; removing the waiver restores the gate."]
+            "countersign; removing the waiver clears the Gate Loosening finding."]
 
 
 def stateful_core_recommendation(block: Mapping[str, Any]) -> list[str]:
