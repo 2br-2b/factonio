@@ -8,6 +8,13 @@ Factonio adapts engineering patterns and instruction text from the third-party p
 - Author: Lauren Tan ([@poteto](https://x.com/poteto))
 - License: MIT
 - Used in: `src/factonio/setup/profile_setup.py` (worker execution contract) and the bundled phase skills under `skills/` (`define`, `implement`, `verify-diff`, `verify-blackbox`, `orchestrator`).
+- Core adapted patterns:
+  - Worker execution contract: the card's acceptance bar is the whole bar, autonomy on reversible choices, and no blocking on pre-existing base defects.
+  - Define rigor: outcome-judged handoffs, evidence for consequential decisions, a Unit DAG of real dependencies, and failing bug repros.
+  - Build discipline: the Attack the Premise circuit breaker, skeptical review-thread triage with prompt-injection hygiene, comment hygiene, and a short PR briefing template.
+  - Verify and Merge Gate rigor: run-proven findings, blast-radius proof, base-vs-PR attribution, tri-state `pass`/`reject`/`inconclusive` Verdicts, the tiered Merge Gate, live merge readback, and `git patch-id` verdict continuity.
+  - Observability, audit & liveness adaptations: `show-me-your-work` (the append-only `trail.db` Decision Trail), `ketchup` (decision-ready human handoffs), `/correct` (recurring-mistake mining, enforcement ladder and prove-it-fails rule), `worktree-audit.sh` (safety-bucketed worktree audit), and side-effect liveness (Watchdog progress beyond heartbeats).
+  - Stacked PR & Verification Panel adaptations: stacked PR landing (`--onto` restacks via `factonio_restack_change`) and an opt-in multi-model Verification Panel (`rigor: high` Verify across distinct vendor families with fail-closed consensus via `factonio_evaluate_panel`).
 - Wave 2 adapted patterns:
   - `show-me-your-work`: the append-only decision trail (`src/factonio/trail/`, `factonio_log_decision`, `hermes factonio trail`).
   - `ketchup`: decision-ready human handoff rules (`skills/orchestrator/SKILL.md`).

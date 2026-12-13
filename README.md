@@ -20,7 +20,7 @@ Coding agents open pull requests fast, then leave your team to clean up broken e
 [![Hermes Upstream](https://github.com/omnim-ai/factonio/actions/workflows/hermes-upstream.yml/badge.svg)](https://github.com/omnim-ai/factonio/actions/workflows/hermes-upstream.yml)
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**[Quick Start](#quick-start)** · **[How It Works](#how-it-works)** · **[Desktop UI](#desktop-ui)** · **[Stack Support](#stack-support-matrix)** · **[Guides](#guides)** · **[Develop & Contribute](#developing-and-contributing)**
+**[Quick Start](#quick-start)** · **[How It Works](#how-it-works)** · **[Desktop UI](#desktop-ui)** · **[Stack Support](#stack-support)** · **[Guides](#guides)** · **[Develop & Contribute](#developing-and-contributing)**
 
 ## Choose your starting point
 
@@ -32,10 +32,10 @@ A headless `factonio` worker profile runs each request through four Phases. The 
 
 ![Factonio pipeline: Define, optional Design, parallel Build, isolated Code and Behavior Checks, then the exact-HEAD Merge Gate](docs/images/architecture.svg)
 
-1. **Define** writes the Specification `spec.md`, the Acceptance Contract `acceptance.md` and hidden test scenarios, the [Holdouts](https://factonio.omnim.ai/docs/reference/glossary/#term-holdout).
-2. **Design** (optional, UI only) builds pure-Hermes previews, or opts in to Claude Design.
-3. **Build** runs each [Unit](https://factonio.omnim.ai/docs/reference/glossary/#term-unit) as a `[build]` Card in a parallel git Worktree and opens a Change (pull request, merge request or local branch).
-4. **Verify** first runs Mechanical Verification (Harness + Formal Check) on the exact `head_sha`, records a `mechanical_verify` receipt and fails fast before any AI check. Then `gate_verify_on_ci` (`auto`, `always`, `never`) sets a CI pre-gate, a Code Check and a Behavior Check run in parallel behind the [Information Barrier](https://factonio.omnim.ai/docs/reference/glossary/#term-information-barrier) with bounded Retries, and the Merge Gate lands only that `head_sha`.
+1. **Define** writes the Specification, the acceptance criteria and hidden test scenarios, the [Holdouts](https://factonio.omnim.ai/docs/reference/glossary/#term-holdout).
+2. **Design** (optional, UI only) builds UI previews for you to approve.
+3. **Build** codes each [Unit](https://factonio.omnim.ai/docs/reference/glossary/#term-unit) in parallel, each in its own git Worktree, and opens a Change (pull request, merge request or local branch).
+4. **Verify** runs your Repository's own checks, then an AI Code Check and Behavior Check behind the [Information Barrier](https://factonio.omnim.ai/docs/reference/glossary/#term-information-barrier), with bounded Retries, and the Merge Gate lands only the commit that passed.
 
 ## Desktop UI
 
@@ -70,16 +70,7 @@ hermes factonio doctor
 
 ### 3. Configure phase models
 
-| Slot | Phase |
-|---|---|
-| `factonio_define` | Define |
-| `factonio_design` | Design (optional) |
-| `factonio_build` | Build |
-| `factonio_verify` | Verify: use a **different vendor family from Build** |
-| `factonio_watchdog` | Stall triage (optional) |
-| `factonio_summary` | Plain-English summaries (opt-in) |
-
-Set them in `hermes model` → **Auxiliary Models**, then check with `hermes factonio models`.
+Set the `factonio_*` slots in `hermes model` → **Auxiliary Models**, giving Verify a model from a different vendor family than Build, then check with `hermes factonio models`. [docs/configuration.md](docs/configuration.md#phase-models) lists each slot, and the [Manual](https://factonio.omnim.ai/docs/start-here/prerequisites-and-models/#the-model-slots) explains them.
 
 ### 4. Register a Repository
 
@@ -91,24 +82,9 @@ hermes factonio add --local --path ~/src/app                # local Git checkout
 
 Then ask your Hermes chat session to onboard `owner/repo` and build a feature on it. Edit settings anytime with `hermes factonio update`, as [docs/configuration.md](docs/configuration.md) describes.
 
-## Stack Support Matrix
+## Stack support
 
-The [Manual](https://factonio.omnim.ai/docs/reference/stack-support-matrix/#the-first-class-stacks) renders this table.
-
-| Capability | Python (`python`) | JS/TS (`js_ts`) | Go (`go`) | Rust (`rust`) |
-|-|-|-|-|-|
-| Lint & Types (SARIF) — `static_check` | `ruff`, `mypy` | `oxlint`, `tsrs` | `golangci-lint`, `go-vet` | `cargo-clippy`, `clippy-sarif` |
-| Tests & Coverage (`junit` / `lcov` / `coverage_py`) — `custom` | `pytest`, `coverage-py` | `vitest`, `bun-test` | `gotestsum`, `gcov2lcov` | `cargo-llvm-cov` |
-| Dependency Rules — `architecture` | `python-ast-invariants`, `import-linter` | `dependency-cruiser` | `depguard` | `cargo-deny`, `rust-workspace` |
-| Code Health / CRAP (no forced DRY) — `code_health` | `ruff` | `oxlint` | `gocyclo` | `cargo-clippy` |
-| Property Tests — `property_test` | `hypothesis` | `fast-check` | `go-fuzz` | `proptest` |
-| Mutation — `mutation` | `mutmut` | `stryker` | `gremlins` | `cargo-mutants` |
-| Fast Setup & CoW Caches ([recipes](docs/configuration.md#fast-setup-recipes)) | uv clone | bun CoW | Go caches | sccache |
-| Formal Trace Starters | `--stack python` | `--stack js_ts` | `--stack go` | `--stack rust` |
-| O11y Tracing — `o11y_check` | `opentelemetry-python`, `otel_traces`, `--stack python` | `opentelemetry-js`, `otel_traces`, `--stack js_ts` | `opentelemetry-go`, `otel_traces`, `--stack go` | `opentelemetry-rust`, `otel_traces`, `--stack rust` |
-| Feature Flag Signals (`flag_audit`) | `openfeature`, `launchdarkly`, `unleash`, `flagsmith`, `growthbook` | `openfeature`, `launchdarkly`, `unleash`, `flagsmith`, `growthbook` | `openfeature`, `launchdarkly`, `unleash`, `flagsmith`, `growthbook` | `openfeature`, `launchdarkly`, `unleash`, `flagsmith` |
-
-**Adopt-First fallback:** `cpp`, `dotnet`, `elixir`, `generic`, `jvm`, `php`, `ruby` adopt your checks ([Stack Packs](docs/configuration.md#stack-packs)).
+Python, JavaScript/TypeScript, Go and Rust are first-class stacks with starter checks for each. Other stacks adopt the checks a Repository already has. [docs/stack-support.md](docs/stack-support.md#stack-support-matrix) has the full matrix, and the [Manual](https://factonio.omnim.ai/docs/reference/stack-support-matrix/) explains it.
 
 ## Guides
 
@@ -123,16 +99,7 @@ These files hold the reference. The [Manual](https://factonio.omnim.ai/docs/#how
 
 ## Security, permissions, and local storage
 
-Factonio runs with your OS user's permissions. [SECURITY.md](SECURITY.md) holds the trust model and how to report a vulnerability, and the [Manual](https://factonio.omnim.ai/docs/learn/safety-gates-and-threat-model/) explains each gate.
-
-- **Subprocesses:** `git`, `gh`, `glab` (pinned via `GITLAB_HOST`), your Repositories' own commands, and the `claude` CLI only with `design_provider: claude-design`. It never reads `~/.claude/`.
-- **Env Runners:** opt-in `mise` / `devcontainer` runtimes run only Harness commands. Gates and LLM sessions stay on the host, and `initializeCommand` is refused.
-- **Hook reports:** opt-in `sarif`, `mutation_v2`, `code_health`, `junit`, `lcov`, `coverage_py`, `flag_audit`, `otel_traces`, `cobertura`, `jacoco`, `journey_perf`: host-only, fail closed.
-- **Formal backends:** `quint` by default, or opt-in `tlc`. Neither writes the checkout.
-- **Forge operations:** `gh` / `glab` push, open, close and merge Changes per `publish_policy` / `merge_policy`, both `ask` by default.
-- **Worker profile:** `hermes factonio init` creates a separate `factonio` profile with `approvals.mode: off`.
-- **Root config:** Kanban settings are written only with `--apply-config`.
-- **Local storage:** `<HERMES_HOME>/plugin-data/factonio/` holds `repos.json`, `runs/` and `trail.db`.
+Factonio runs with your OS user's permissions and calls `git`, `gh` or `glab`, your Repositories' own commands, and `claude` only for opt-in Claude Design. `hermes factonio init` creates a separate `factonio` worker profile with `approvals.mode: off`, only `--apply-config` writes the root Kanban settings, and state lives in `<HERMES_HOME>/plugin-data/factonio/` (`repos.json`, `runs/`, `trail.db`). [SECURITY.md](SECURITY.md) holds the trust model, the hook reports and how to report a vulnerability, and the [Manual](https://factonio.omnim.ai/docs/learn/safety-gates-and-threat-model/) explains each gate.
 
 ## Developing and contributing
 
@@ -150,16 +117,7 @@ The full suite needs a Hermes Agent checkout and Node 22.15+, and every test run
 
 ## Acknowledgments
 
-Special thanks to **Lauren Tan ([@poteto](https://x.com/poteto))** and **[pstack](https://github.com/cursor/plugins/tree/main/pstack)** (MIT License). Factonio's worker contract and phase skills adapt several pstack engineering patterns:
-
-- **Worker execution contract:** the card's acceptance bar is the whole bar, autonomy on reversible choices, and no blocking on pre-existing base defects.
-- **Define rigor:** outcome-judged handoffs, evidence for consequential decisions, a Unit DAG of real dependencies, and failing bug repros.
-- **Build discipline:** the Attack the Premise circuit breaker, skeptical review-thread triage with prompt-injection hygiene, comment hygiene, and a short PR briefing template.
-- **Verify and Merge Gate rigor:** run-proven findings, blast-radius proof, base-vs-PR attribution, tri-state `pass`/`reject`/`inconclusive` Verdicts, the tiered Merge Gate, live merge readback, and `git patch-id` verdict continuity.
-- **Observability, audit & liveness adaptations:** `show-me-your-work` (the append-only `trail.db` Decision Trail), `ketchup` (decision-ready human handoffs), `/correct` (recurring-mistake mining, enforcement ladder and prove-it-fails rule), `worktree-audit.sh` (safety-bucketed worktree audit), and side-effect liveness (Watchdog progress beyond heartbeats).
-- **Stacked PR & Verification Panel adaptations:** stacked PR landing (`--onto` restacks via `factonio_restack_change`) and an opt-in multi-model Verification Panel (`rigor: high` Verify across distinct vendor families with fail-closed consensus via `factonio_evaluate_panel`).
-
-pstack's copyright and permission notice is reproduced in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Special thanks to **Lauren Tan ([@poteto](https://x.com/poteto))** and **[pstack](https://github.com/cursor/plugins/tree/main/pstack)** (MIT License), whose patterns shape Factonio's phase skills, from Attack the Premise and `inconclusive` Verdicts to `show-me-your-work`, `ketchup`, `/correct`, `worktree-audit.sh` and side-effect liveness. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists each adapted pattern and reproduces pstack's license.
 
 ## Setting this up for your team
 

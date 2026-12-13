@@ -10,7 +10,7 @@ Validates:
   docs/**/*.md (including docs/ARCHITECTURE.md and docs/THREAT_MODEL.md) and .agents/skills/*/SKILL.md: each target
   stays inside the repository root (symlinks resolved), exists, and every `#fragment` on a `.md` target or the same
   file names a GitHub heading anchor
-- PROSE_DOCS (README.md, SECURITY.md and six docs/ guides) obey the prose rules em-dash, semicolon, long-sentence
+- PROSE_DOCS (README.md, SECURITY.md and seven docs/ guides) obey the prose rules em-dash, semicolon, long-sentence
   (more than MAX_SENTENCE_WORDS words) and title-case (headings) outside code, tables and HTML lines
 - docs/ARCHITECTURE.md names every Python layer in LAYER_ORDER and points to tools/generate_arch_map.py
 - Standalone reference templates (src/factonio/harness/templates/*.py), every formal starter template
@@ -283,9 +283,11 @@ def check_markdown_links(errors: list[str]) -> None:
 
 
 PROSE_DOCS = ("README.md", "docs/pipeline.md", "docs/configuration.md", "docs/cli-and-tools.md",
-              "docs/compatibility.md", "SECURITY.md", "docs/ARCHITECTURE.md", "docs/THREAT_MODEL.md")
+              "docs/compatibility.md", "SECURITY.md", "docs/ARCHITECTURE.md", "docs/THREAT_MODEL.md",
+              "docs/stack-support.md")
 MAX_SENTENCE_WORDS = 35
-# Texts factonio-site matches byte for byte (`extractReadme`, `readmeSupport`), so the prose rules skip them.
+# Texts factonio-site matches byte for byte (`extractReadme` reads the matrix in docs/stack-support.md, `readmeSupport`
+# the README Prerequisites line), so the prose rules skip them.
 PINNED_HEADINGS = frozenset({"Stack Support Matrix"})
 PINNED_LITERALS = {"README.md": ("; Windows only via WSL2",)}
 PROPER_NOUNS = frozenset("""

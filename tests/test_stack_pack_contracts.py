@@ -641,7 +641,7 @@ class TestStackPackToolkit(unittest.TestCase):
                 "jvm").default_hooks), "mutation"])
 
 
-# README `## Stack Support Matrix` parity: the table and fallback line vs the live registries, both ways.
+# docs/stack-support.md `## Stack Support Matrix` parity: the table and fallback line vs the live registries, both ways.
 MATRIX_HEADING = "## Stack Support Matrix"
 MATRIX_LABELS = ("Fast Setup & CoW Caches", "Formal Trace Starters", "O11y Tracing", "Feature Flag Signals",
                  "Phase 2 seams")
@@ -656,7 +656,7 @@ def _ticks(text: str) -> list[str]:
 
 
 def parse_stack_matrix(readme: str) -> Optional[tuple[list[str], list[list[str]], str]]:
-    """``(header cells, body rows, first non-blank line after the table)`` of the README matrix, or ``None``."""
+    """``(header cells, body rows, first non-blank line after the table)`` of the matrix, or ``None``."""
     parts = readme.split(f"\n{MATRIX_HEADING}\n", 1)
     if len(parts) != 2:
         return None
@@ -750,7 +750,7 @@ def stack_matrix_errors(readme: str, packs: dict[str, StackPack], parser_ids: tu
                         formal_stacks: tuple[str, ...], reserved_kinds: frozenset[str],
                         flag_sdks: dict[str, set[str]], tracing: Optional[dict[str, set[str]]] = None,
                         o11y_stacks: tuple[str, ...] = O11Y_STARTER_STACKS) -> list[str]:
-    """Every parity violation between the README matrix and the given registries (``[]`` = in parity)."""
+    """Every parity violation between the matrix and the given registries (``[]`` = in parity)."""
     parsed = parse_stack_matrix(readme)
     if parsed is None:
         return [f"missing {MATRIX_HEADING} table"]
@@ -792,6 +792,7 @@ def stack_matrix_errors(readme: str, packs: dict[str, StackPack], parser_ids: tu
 
 class TestReadmeStackSupportMatrix(unittest.TestCase):
     readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
+    doc = (PLUGIN_ROOT / "docs" / "stack-support.md").read_text(encoding="utf-8")
 
     @staticmethod
     def errors(readme: str, packs: Optional[dict[str, StackPack]] = None,
@@ -806,16 +807,18 @@ class TestReadmeStackSupportMatrix(unittest.TestCase):
                                    REPORT_PARSER_REGISTRY.ids(), formal, reserved, flag_sdks, tracing, o11y)
 
     def mutated(self, old: str, new: str) -> list[str]:
-        self.assertEqual(self.readme.count(old), 1, old)
-        return self.errors(self.readme.replace(old, new))
+        self.assertEqual(self.doc.count(old), 1, old)
+        return self.errors(self.doc.replace(old, new))
 
     def test_delivered_readme_matches_the_live_registries(self) -> None:
         self.assertEqual(set(REPORT_PARSER_REGISTRY.ids()),
                          {"sarif", "mutation_v2", "code_health", "junit", "lcov", "coverage_py", "flag_audit",
                           "otel_traces", "cobertura", "jacoco", "journey_perf"})
-        self.assertIn("| Capability | Python (`python`) | JS/TS (`js_ts`) | Go (`go`) | Rust (`rust`) |", self.readme)
-        self.assertIn("(#stack-support-matrix)", self.readme)
-        self.assertEqual(self.errors(self.readme), [])
+        self.assertIn("| Capability | Python (`python`) | JS/TS (`js_ts`) | Go (`go`) | Rust (`rust`) |", self.doc)
+        self.assertIn("](docs/stack-support.md#stack-support-matrix)", self.readme)
+        self.assertIn("](../README.md)", self.doc)
+        self.assertNotIn(MATRIX_HEADING, self.readme)
+        self.assertEqual(self.errors(self.doc), [])
 
     def test_readme_keeps_the_forges_and_os_lines_the_site_reads(self) -> None:
         forges = re.findall(r"(?m)^\*\*.*\bfor any GitHub, GitLab or local Git repository\b", self.readme)
@@ -826,7 +829,7 @@ class TestReadmeStackSupportMatrix(unittest.TestCase):
         self.assertIn("Native Windows is unsupported", os_line)
 
     def test_every_matrix_tool_is_in_a_fresh_init_toolkit(self) -> None:
-        header, rows, _ = parse_stack_matrix(self.readme) or self.fail("no matrix")
+        header, rows, _ = parse_stack_matrix(self.doc) or self.fail("no matrix")
         for col, stack in enumerate(_ticks(" ".join(header[1:])), start=1):
             meta = hp.toolkit_metadata({"stack_profiles": [stack], "capabilities": {}})[stack]
             tools = {t for row in rows if not row[0].startswith(MATRIX_LABELS)
@@ -869,25 +872,25 @@ class TestReadmeStackSupportMatrix(unittest.TestCase):
         self.assertEqual(self.mutated("| `hypothesis` |", "| `hypothesis` (`junit`) |"), [])  # Report Parser ids are ignored
 
     def test_structural_readme_mutations_fail_parity(self) -> None:
-        mutation_row = next(line for line in self.readme.splitlines() if line.startswith("| Mutation"))
-        flag_row = next(line for line in self.readme.splitlines() if line.startswith("| Feature Flag Signals"))
+        mutation_row = next(line for line in self.doc.splitlines() if line.startswith("| Mutation"))
+        flag_row = next(line for line in self.doc.splitlines() if line.startswith("| Feature Flag Signals"))
         first, python_cell, rest = flag_row.split(" | ", 2)
-        table = [line for line in self.readme.split(MATRIX_HEADING, 1)[1].split("\n## ", 1)[0].splitlines()
+        table = [line for line in self.doc.split(MATRIX_HEADING, 1)[1].split("\n## ", 1)[0].splitlines()
                  if line.startswith("|")]
-        dropped_column = self.readme
+        dropped_column = self.doc
         for line in table:  # drop the last (Rust) column from every table line
             dropped_column = dropped_column.replace(line, line.rsplit("|", 2)[0] + "|")
         for readme, expected in (
-            (self.readme.replace(mutation_row, f"{mutation_row}\n{mutation_row}"), "toolkit rows ['architecture'"),
-            (self.readme.replace(f"{mutation_row}\n", ""), "toolkit rows ['architecture'"),
+            (self.doc.replace(mutation_row, f"{mutation_row}\n{mutation_row}"), "toolkit rows ['architecture'"),
+            (self.doc.replace(f"{mutation_row}\n", ""), "toolkit rows ['architecture'"),
             (dropped_column, "columns ['python', 'js_ts', 'go'] != "),
-            (self.readme.replace(mutation_row, f"{mutation_row} `mutmut` |"), "row 'Mutation"),
-            (self.readme.replace(f"{flag_row}\n", ""), "labelled rows ["),
-            (self.readme.replace(flag_row, " | ".join((first, f"{python_cell}, `posthog`", rest))),
+            (self.doc.replace(mutation_row, f"{mutation_row} `mutmut` |"), "row 'Mutation"),
+            (self.doc.replace(f"{flag_row}\n", ""), "labelled rows ["),
+            (self.doc.replace(flag_row, " | ".join((first, f"{python_cell}, `posthog`", rest))),
              "feature flag SDKs python: README"),
         ):
             with self.subTest(expected=expected):
-                self.assertNotEqual(readme, self.readme)
+                self.assertNotEqual(readme, self.doc)
                 self.assert_fails(self.errors(readme), expected)
 
     def test_registry_mutations_fail_parity(self) -> None:
@@ -911,7 +914,7 @@ class TestReadmeStackSupportMatrix(unittest.TestCase):
         }
         for name, (mutated, formal, expected) in cases.items():
             with self.subTest(name):
-                self.assert_fails(self.errors(self.readme, mutated, formal), expected)
+                self.assert_fails(self.errors(self.doc, mutated, formal), expected)
         sdk_cases = {
             "dropped SDK": (tuple(s for s in FEATURE_FLAG_SDKS if (s.name, s.stack) != ("growthbook", "go")),
                             "feature flag SDKs go: README"),
@@ -922,7 +925,7 @@ class TestReadmeStackSupportMatrix(unittest.TestCase):
         }
         for name, (sdks, expected) in sdk_cases.items():
             with self.subTest(name):
-                self.assert_fails(self.errors(self.readme, sdks=sdks), expected)
+                self.assert_fails(self.errors(self.doc, sdks=sdks), expected)
 
     def test_o11y_starter_stack_mutations_fail_parity(self) -> None:
         self.assertEqual(O11Y_STARTER_STACKS, ("python", "js_ts", "go", "rust"))
@@ -930,7 +933,7 @@ class TestReadmeStackSupportMatrix(unittest.TestCase):
                                (("python", "js_ts", "rust"), "o11y starter go: --stack ['go'] != []"),
                                (("python", "js_ts", "rust"), "o11y starter go: `otel_traces`")):
             with self.subTest(expected):
-                self.assert_fails(self.errors(self.readme, o11y=o11y), expected)
+                self.assert_fails(self.errors(self.doc, o11y=o11y), expected)
 
     def test_vocabulary_and_capability_mutations_fail_parity(self) -> None:
         live = tracing_sdk_names()
@@ -948,10 +951,10 @@ class TestReadmeStackSupportMatrix(unittest.TestCase):
         }
         for name, (reserved, tracing, expected) in cases.items():
             with self.subTest(name):
-                self.assert_fails(self.errors(self.readme, reserved=reserved, tracing=tracing), expected)
-        flag_row = next(line for line in self.readme.splitlines() if line.startswith("| Feature Flag Signals"))
-        seams = self.readme.replace(flag_row, f"{flag_row}\n| Phase 2 seams (`o11y_check`) | Reserved | Reserved | Reserved | "
-                                              "Reserved |")
+                self.assert_fails(self.errors(self.doc, reserved=reserved, tracing=tracing), expected)
+        flag_row = next(line for line in self.doc.splitlines() if line.startswith("| Feature Flag Signals"))
+        seams = self.doc.replace(flag_row, f"{flag_row}\n| Phase 2 seams (`o11y_check`) | Reserved | Reserved | Reserved | "
+                                           "Reserved |")
         self.assertEqual(self.errors(seams, reserved=frozenset({"o11y_check"})), [])
         self.assert_fails(self.errors(seams), "Phase 2 seams ['o11y_check'] != []")
 

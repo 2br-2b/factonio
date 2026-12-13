@@ -513,7 +513,8 @@ class TestCheckRepoProse(_TmpRepo):
         self.assertEqual(integrity.MAX_SENTENCE_WORDS, 35)
         self.assertEqual(integrity.PROSE_DOCS, ("README.md", "docs/pipeline.md", "docs/configuration.md",
                                                 "docs/cli-and-tools.md", "docs/compatibility.md", "SECURITY.md",
-                                                "docs/ARCHITECTURE.md", "docs/THREAT_MODEL.md"))
+                                                "docs/ARCHITECTURE.md", "docs/THREAT_MODEL.md",
+                                                "docs/stack-support.md"))
 
     def test_check_reports_each_finding_and_each_missing_doc(self) -> None:
         for rel in integrity.PROSE_DOCS[1:]:

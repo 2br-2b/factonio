@@ -1873,7 +1873,7 @@ class TestMarketplaceCatalogReadiness(unittest.TestCase):
 
     def test_readme_is_marketplace_markdown_with_disclosures(self):
         readme = self._read("README.md")
-        self.assertLessEqual(len(readme.encode("utf-8")), 13000)
+        self.assertLessEqual(len(readme.encode("utf-8")), 10000)
         for doc in ("docs/ARCHITECTURE.md", "SECURITY.md", "docs/THREAT_MODEL.md", "AGENTS.md"):
             self.assertIn(f"]({doc})", readme)
         banner, rest = readme.split("</picture>\n</p>\n", 1)

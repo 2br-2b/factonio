@@ -296,7 +296,7 @@ An owner's accepted missing gate ([Manual](https://factonio.omnim.ai/docs/learn/
 - With both `off`, `harness audit` text prints no `o11y_check` or `flag_audit` line for a category with no committed hook and no honored waiver. A committed optional hook still prints `optional_only`, an honored waiver `waived`.
 - `harness init --dry-run --json` reports feature-flag signals as `profile.feature_flags` (`detected`, `sdks` sorted by (`stack`, `name`), sorted `registries` and `registry_formats` mapping each to its format id), never written to harness.json.
 - An SDK signal is a root manifest of a detected Top-4 stack declaring an OpenFeature, LaunchDarkly, Unleash, Flagsmith or GrowthBook SDK (`openfeature` / `launchdarkly` / `unleash` / `flagsmith` / `growthbook`).
-- Analytics SDKs such as PostHog are no signal (see the [Stack Support Matrix](../README.md#stack-support-matrix)).
+- Analytics SDKs such as PostHog are no signal (see the [Stack Support Matrix](stack-support.md#stack-support-matrix)).
 - A registry signal is a regular, non-symlink root `flags.json` / `.factonio/flags.json` of at most 1 MiB, a strict-JSON (no NaN/Infinity) registry in one of three formats.
   - `factonio`: a JSON object with integer `schema_version: 1` and a `flags` list.
   - `openfeature_cli`: a CNCF OpenFeature CLI `flag-manifest.json`, a non-empty `flags` object whose every entry has a `flagType` of `boolean`, `string`, `integer`, `float`, `number` or `object` and a `defaultValue` key, `null` included.
