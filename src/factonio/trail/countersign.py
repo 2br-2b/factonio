@@ -13,7 +13,7 @@ import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from ..foundation.validators import (
     is_full_sha,
@@ -24,6 +24,7 @@ from ..foundation.validators import (
     validate_repo_path,
 )
 from ..foundation.vocabulary import MECHANICAL_VERIFY_DECISIONS, contains_holdout_reference
+from .audit import evidence_object, evidence_rowids
 from .store import enrich, query_trail_ro, read_trail_snapshot, resolve_db_path, resolve_repo_slug, trail_db_exists
 
 COUNTERSIGN_DECISION = "countersign_rejection"
@@ -264,8 +265,11 @@ def find_countersigns(repo: Any, change_id: Any, *, db_path: Optional[Path] = No
         return None
 
 
-_RECEIPTS_SQL = (f"SELECT * FROM decisions WHERE decision IN ({','.join('?' for _ in MECHANICAL_VERIFY_DECISIONS)}) "
-                 "ORDER BY ts DESC, rowid DESC")
+_RECEIPT_DECISIONS_SQL = f"decision IN ({','.join('?' for _ in MECHANICAL_VERIFY_DECISIONS)})"
+_RECEIPTS_SQL = f"SELECT * FROM decisions WHERE {_RECEIPT_DECISIONS_SQL} ORDER BY ts DESC, rowid DESC"
+_RECEIPT_EVIDENCE_SQL = f"SELECT rowid, evidence_json FROM decisions WHERE {_RECEIPT_DECISIONS_SQL}"
+_ROWS_BY_ROWID_SQL = ("SELECT * FROM decisions WHERE rowid IN (SELECT value FROM json_each(?)) "
+                      "ORDER BY ts DESC, rowid DESC")
 
 
 def _names_target(ev: Any, repo: str, change_id: Any, head_sha: str) -> bool:
@@ -278,11 +282,15 @@ def _names_target(ev: Any, repo: str, change_id: Any, head_sha: str) -> bool:
 
 def latest_mechanical_verify_receipts(
     repo: Any, change_id: Any, head_sha: Any, *, db_path: Optional[Path] = None,
+    only: Optional[Callable[[Mapping[str, Any]], bool]] = None,
 ) -> Optional[list[dict[str, Any]]]:
     """The newest Mechanical Verification receipt row (active or superseded, enriched) per (workstream, unit) whose
     evidence names exactly ``repo`` (case-insensitive), ``change_id`` and ``head_sha``; whether each passes is for
-    `formal.validate_mechanical_verify_receipt`. Strictly read-only: an absent `trail.db` yields ``[]``, an unreadable
-    one ``None`` (callers fail closed). ``ValueError`` on a malformed repo, Change id or head SHA."""
+    `formal.validate_mechanical_verify_receipt`. A row whose ``evidence_json`` is not a strict UTF-8 JSON object
+    names no Change: it is skipped, so it neither counts nor hides an older readable receipt nor blocks another
+    Change. ``only`` restricts the candidates first (a newer row it rejects never hides an older one it keeps).
+    Strictly read-only: an absent `trail.db` or one without its ``decisions`` table yet yields ``[]``, an
+    unreadable one ``None`` (callers fail closed). ``ValueError`` on a malformed repo, Change id or head SHA."""
     wanted_repo = validate_repo_path(repo)
     wanted_change = validate_change_id(change_id, forge="local" if isinstance(change_id, str) else "github")
     sha = validate_full_sha(head_sha, "head_sha").lower()
@@ -291,7 +299,13 @@ def latest_mechanical_verify_receipts(
         if not trail_db_exists(path):
             return []
         with closing(query_trail_ro(path)) as conn, read_trail_snapshot(conn):
-            rows = enrich(conn, conn.execute(_RECEIPTS_SQL, MECHANICAL_VERIFY_DECISIONS).fetchall())
+            named = evidence_rowids(conn, _RECEIPT_EVIDENCE_SQL, MECHANICAL_VERIFY_DECISIONS,
+                                    lambda ev: _names_target(ev, wanted_repo, wanted_change, sha)
+                                    and (only is None or (ev is not None and only(ev))))
+            rows = enrich(conn, conn.execute(_ROWS_BY_ROWID_SQL, (json.dumps(named),)).fetchall()) if named else []
+    except sqlite3.OperationalError as exc:
+        # A `trail.db` whose schema is not created yet holds no receipt; any other error is unreadable.
+        return [] if str(exc) == "no such table: decisions" else None
     except (sqlite3.Error, OSError):
         return None
     latest: dict[str, dict[str, Any]] = {}
@@ -299,14 +313,6 @@ def latest_mechanical_verify_receipts(
         if _names_target(row["evidence"], wanted_repo, wanted_change, sha):
             latest.setdefault(json.dumps([row.get("workstream"), row["evidence"].get("unit")], default=str), row)
     return list(latest.values())
-
-
-def _json_object(raw: Any) -> Optional[dict[str, Any]]:
-    try:
-        value = json.loads(raw)
-    except (TypeError, ValueError, RecursionError):
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def mechanical_verify_rows(
@@ -330,7 +336,7 @@ def mechanical_verify_rows(
     referenced: dict[str, dict[str, Any]] = {}
     unreadable: list[str] = []
     for stored, row in zip(raw, rows, strict=True):
-        evidence = _json_object(stored["evidence_json"])
+        evidence = evidence_object(stored["evidence_json"])
         if row["id"] in wanted:
             referenced[str(row["id"])] = {**row, "evidence": evidence}
         if evidence is None and (row.get("workstream") in scope

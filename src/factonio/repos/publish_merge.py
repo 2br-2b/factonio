@@ -80,6 +80,7 @@ from .publish_verify import (
     countersign_acceptance as countersign_acceptance,
     head_binding,
     infer_merge_trail_context as infer_merge_trail_context,
+    journey_receipt_refusal,
     local_verification_refusal as local_verification_refusal,
     local_verify_outcome as local_verify_outcome,
     verify_gate,
@@ -587,7 +588,11 @@ def _refusal(res: dict[str, Any], error: str, *, refused: bool = True) -> dict[s
 
 def _local_gate(full_repo: str, branch: str, sha: str, base: Optional[str],
                 workstream: Optional[str]) -> tuple[Optional[str], VerifyOutcome]:
-    """``(countersign id, outcome)`` of a local branch's verification at exactly ``sha`` against ``base``."""
+    """``(countersign id, outcome)`` of a local branch's verification at exactly ``sha`` against ``base``, refused
+    first (no countersign covers it) by a stale journey receipt at ``sha`` (`journey_receipt_refusal`)."""
+    journey = journey_receipt_refusal(full_repo, branch, [sha], base, registered_checkout(full_repo)[1])
+    if journey is not None:
+        return None, VerifyOutcome(journey)
     outcome = local_verify_outcome(full_repo, branch, sha, base, workstream)
     if outcome.refusal is None:
         return None, outcome

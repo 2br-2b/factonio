@@ -15,6 +15,7 @@ from ..foundation.git_cli import clean_git_env
 from ..foundation.ports import EnvRunnerError, EnvSession
 from ..foundation.validators import validate_full_sha
 from ..foundation.vocabulary import HOLDOUT_REDACTED, contains_holdout_reference
+from .journey_receipt import journey_receipt_fields
 from .approval import HarnessApprovalError, require_harness_approved, resolve_approval_key
 from .read_only_probes import read_only_commands
 from .mechanical_checks import (
@@ -564,6 +565,7 @@ def _harness_result(work: Path, base_ref: str, public: tuple[PathSpellings, Path
         "optional_hook_results": optional_hook_evidence(chk),
         "public_errors": errors,
         "_raw_failure_text": _raw_failure_text(chk),
+        "_hook_results": (chk.get("hook_results") or {}).get("results"),
     }
 
 
@@ -945,6 +947,7 @@ def run_mechanical_verify_local(
     finally:
         cleaned = remove_private_checkout(run)
     result = _with_checkout_root(result, run)
+    result.update(journey_receipt_fields(result.pop("_hook_results", None), base_sha))
     result["mechanical_checks"]["duration_s"] = round(time.monotonic() - started, 3)
     if not cleaned:
         result["public_errors"].append("Mechanical Verification worktree cleanup failed.")

@@ -653,7 +653,29 @@ Every weakening of a committed journey blocks ([Manual](https://factonio.omnim.a
 - **Free:** a lower `target`, `le` -> `lt`, more samples or a larger workload, fewer allowed failures or a shorter timeout, added `fixtures` globs, and a removed, lowered or earlier `ceiling`.
 - Also edited `ceiling.owner` / `reason`, and a new journey or `journey_perf` hook (its files are pinned once committed).
 - Mechanical Verification results (also on its setup, removed-harness and tamper paths) and `harness run-mechanical-checks` carry scrubbed `loosened_journeys` entries only when there are some, so others keep their legacy shape.
-- The persisted `mechanical_verify` receipt keeps its legacy `gate_loosening` shape until journey receipts land. There is no override yet.
+- The persisted `mechanical_verify` receipt keeps its legacy `gate_loosening` shape, and journey loosening appears there only as `findings` lines. There is no override yet.
+
+#### Receipt freshness
+
+A journey receipt holds only for today (UTC) and the exact base commit it was measured against.
+
+- A Mechanical Verification receipt of a head whose `journey_perf` hooks were evaluated (passing or failing) also records `journey_results`, `target_misses`, `journey_as_of`, `journey_valid_through` and `journey_base_sha`.
+  - `journey_results`: per journey `id`, `hook`, `verdict`, `statistic`, `value_ms`, `target_ms`, `target_met`, `ceiling_ms`, `review_by`, `successes` and `failures`, never violation text.
+  - `journey_as_of` is the earliest host UTC evaluation day, and `journey_valid_through` the earliest active ceiling `review_by` (absent when none).
+  - `journey_base_sha` is the exact base commit the run pinned. Journey ids that reference a holdout are recorded as distinct `[redacted]-<n>` labels.
+- Receipts without journey hooks carry none of these keys and are unchanged.
+- Receipt reuse (`harness/journey_receipt.py`, pure) and landing (`land-change` on every forge, local branches included) refuse a journey receipt in four cases.
+  - Its `journey_valid_through` precedes today (UTC), or its `journey_as_of` is later than today.
+  - Its `journey_base_sha` differs from the current base commit, or the base does not resolve.
+  - Its journey fields are malformed or inconsistent. That includes a non-failed journey whose ceiling was overdue on `journey_as_of`, a ceiling not above its target, and a `target_met` / `within_ceiling` that contradicts its numbers.
+  - It records a failed journey.
+- The current base commit is `refs/heads/<base>` in the registered checkout for a local branch.
+  - For reuse and landing of a numbered Change it is the forge's `<base>` read live (`git ls-remote origin`), so an unfetched `origin/<base>` never passes stale evidence.
+- A refused reuse simply runs Mechanical Verification again. A refused landing stays refused (no countersign covers it) until Mechanical Verification is rerun for the head and records a fresh passing journey receipt.
+- The check is scoped to the Change it judges.
+  - A receipt row whose `evidence_json` is not a UTF-8 JSON object names no Change. It never counts as proof, never hides an older readable receipt and never blocks another Change or a legacy landing.
+  - A row that names the Change and head but carries malformed or inconsistent journey fields refuses reuse and landing.
+  - Landing judges the newest journey receipt of each Workstream and Unit at the head. A newer row without journey fields (a CI-blocked rerun) never hides it.
 
 ### Exclusive hooks
 

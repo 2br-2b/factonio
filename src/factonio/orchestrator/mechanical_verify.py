@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import time
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -16,8 +17,10 @@ from ..verification.formal import (
     mechanical_verify_blocking_reasons,
     validate_mechanical_verify_receipt,
 )
+from ..harness.journey_receipt import is_journey_receipt, journey_receipt_errors, receipt_base_ref, with_journey_fields
 from ..foundation.git_cli import run_git
 from ..repos.forge import change_head_refspec
+from ..repos.git_ops import remote_branch_commit
 from ..harness import DEFAULT_HOOK_TIMEOUT, normalize_setup_receipt, run_mechanical_verify_local
 from ..trail import LiveCheckTracker, find_mechanical_verify_receipt, log_decision, scrub_public
 from ..foundation.validators import is_full_sha, require_clean_str, stamp_token, validate_branch_field, validate_workstream_slug
@@ -169,7 +172,26 @@ def mv_receipt(t: dict[str, Any], ci: dict[str, Any], fields: Mapping[str, Any],
     receipt["unit"] = t["unit"]
     receipt["setup"] = normalize_setup_receipt(fields.get("setup"))
     receipt["watched_file_changes"] = public_watched_files(fields.get("watched_file_changes"))
-    return receipt
+    return with_journey_fields(receipt, fields)
+
+
+def utc_today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def mv_journey_errors(t: dict[str, Any], receipt: Any) -> list[str]:
+    """Why a stored journey ``receipt`` may not be reused today against the current base commit
+    (`journey_receipt.journey_receipt_errors`): a local branch's ``refs/heads/<base>`` in the registered checkout,
+    else the forge's ``<base>`` read live (`remote_branch_commit`, so a failed base fetch never passes stale
+    evidence); ``[]`` for a legacy receipt."""
+    if not is_journey_receipt(receipt):
+        return []
+    path = t["path"]
+    base = None
+    if t["base_branch"] and path and Path(path).is_dir():
+        base = git_ok(path, ["rev-parse", "--verify", "-q", f"{mv_base_ref(t)}^{{commit}}"]) if t["local"] \
+            else remote_branch_commit(Path(path), "origin", t["base_branch"])
+    return journey_receipt_errors(receipt, as_of=utc_today(), base_sha=base)
 
 
 MAX_INLINE_WATCHED_FILES = 50
@@ -199,14 +221,15 @@ def _display_paths(paths: list[str]) -> list[str]:
 
 
 def mv_base_ref(t: dict[str, Any]) -> str:
-    return f"refs/heads/{t['base_branch']}" if t["local"] else f"origin/{t['base_branch']}"
+    return receipt_base_ref(t["target_mode"], t["base_branch"])
 
 
 def mv_reuse(t: dict[str, Any], ci: Optional[dict[str, Any]]) -> Optional[tuple[str, dict[str, Any], bool]]:
     """``(decision_id, receipt, fresh)`` from a passing receipt on this exact target and head, else ``None``.
 
     A receipt whose local checks passed but whose CI pre-gate was ``skipped`` / ``pending`` is re-evaluated with the
-    live CI result (``fresh``: a new receipt row must be logged) instead of re-running the local checks."""
+    live CI result (``fresh``: a new receipt row must be logged) instead of re-running the local checks. A journey
+    receipt is reused only while `mv_journey_errors` finds it fresh (today, the current base commit)."""
     row = find_mechanical_verify_receipt(
         workstream=t["workstream"], repo_slug=t["slug"], target_mode=t["target_mode"], head_sha=t["head_sha"],
         pr_number=t["pr"], branch=t["branch"], base_branch=t["base_branch"], unit=t["unit"],
@@ -215,6 +238,8 @@ def mv_reuse(t: dict[str, Any], ci: Optional[dict[str, Any]]) -> Optional[tuple[
     receipt = canonical_receipt(raw)
     if row is None or mapping_or_empty(receipt).get("unit") != t["unit"]:
         return None  # defense in depth: never reuse another unit's (or an unscoped) receipt
+    if mv_journey_errors(t, raw):
+        return None  # journey evidence binds the receipt to today and the current base commit: run it again
     kw = {"target_mode": t["target_mode"], "head_sha": t["head_sha"], "pr_number": t["pr"], "branch": t["branch"],
           "base_branch": t["base_branch"]}
     # Validate the raw stored row (not its canonical view) so a stray legacy block is barrier-checked too.

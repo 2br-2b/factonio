@@ -548,6 +548,21 @@ def verify_commit(cwd: Path, rev: str) -> Optional[str]:
     return sha or None
 
 
+def remote_branch_commit(cwd: Path, remote: str, branch: str) -> Optional[str]:
+    """The commit ``branch`` points to on ``remote`` right now (`git ls-remote`, read-only: no ref is updated), else
+    ``None`` (unreachable remote, missing branch, ambiguous or malformed answer)."""
+    try:
+        ref = f"refs/heads/{validate_default_branch(branch)}"
+        proc = _facade._run_git(["ls-remote", "--exit-code", remote, ref], cwd=cwd, timeout=60)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    shas = {sha.lower() for sha, _, name in (line.partition("\t") for line in proc.stdout.splitlines()) if name == ref}
+    sha = shas.pop() if len(shas) == 1 else ""
+    return sha if FULL_SHA_RE.fullmatch(sha) else None
+
+
 def fetch_refspec(cwd: Path, remote: str, refspec: str) -> bool:
     return _facade._run_git(["fetch", "--no-tags", "--", remote, refspec], cwd=cwd, timeout=120).returncode == 0
 

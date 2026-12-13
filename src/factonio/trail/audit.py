@@ -880,6 +880,7 @@ ACTIVE_DV_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM decisions s WHERE s.supersedes_id = d.id) ORDER BY d.ts DESC, d.rowid DESC"
 )
 RECEIPT_DECISIONS = ",".join("?" for _ in MECHANICAL_VERIFY_DECISIONS)
+_ACTIVE_RECEIPT_IDS_SQL = ACTIVE_DV_SQL.replace("SELECT d.*", "SELECT d.rowid, d.evidence_json", 1)
 GateKey = tuple[str, str, tuple[str, Any]]  # (workstream, canonical repo slug, (target_mode, pr_number | branch))
 
 
@@ -902,6 +903,28 @@ def _receipt_lookup_target(
         target["base_branch"] = base_branch
     target["unit"] = None if unit is None else validate_unit_slug(unit)
     return target
+
+
+def evidence_object(raw: Any) -> Optional[dict[str, Any]]:
+    """Stored ``evidence_json`` (text, or bytes decoded as strict UTF-8) as a JSON object, else ``None``."""
+    try:
+        value = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def evidence_rowids(conn: sqlite3.Connection, sql: str, params: Sequence[Any],
+                    keep: Callable[[Optional[dict[str, Any]]], bool]) -> list[int]:
+    """The rowids, in ``sql`` order, of the ``(rowid, evidence_json)`` rows ``sql`` selects whose `evidence_object`
+    ``keep`` accepts. Evidence is read as bytes, so a row that does not decode is judged on ``None`` instead of
+    failing the whole read: only rows the evidence attributes are then read in full (and fail closed there)."""
+    conn.text_factory = bytes
+    try:
+        stored = conn.execute(sql, params).fetchall()
+    finally:
+        conn.text_factory = str
+    return [rowid for rowid, raw in stored if keep(evidence_object(raw))]
 
 
 def find_mechanical_verify_receipt(
@@ -928,17 +951,19 @@ def find_mechanical_verify_receipt(
     require_clean_str(repo_slug, "repo_slug", non_empty=True)
     target = _receipt_lookup_target(target_mode, head_sha, pr_number, branch, base_branch, unit)
     raw_slug = repo_slug.strip()
-    rows = read_rows_ro(
-        resolve_db_path(db_path),
-        ACTIVE_DV_SQL.format(decisions=RECEIPT_DECISIONS, where="AND d.{ws} = ? AND d.repo_slug IN (?, ?)"),
-        [*MECHANICAL_VERIFY_DECISIONS, workstream.strip(), raw_slug, resolve_repo_slug(raw_slug)],
-    )
-    for row in rows or []:
-        found = row_to_dict(row)
-        evidence = found["evidence"]
-        if all(evidence.get(k) == v for k, v in target.items()):
-            return {**found, "superseded_by": [], "is_superseded": False}
-    return None
+    params = [*MECHANICAL_VERIFY_DECISIONS, workstream.strip(), raw_slug, resolve_repo_slug(raw_slug)]
+    sql = _ACTIVE_RECEIPT_IDS_SQL.format(decisions=RECEIPT_DECISIONS, where="AND d.{ws} = ? AND d.repo_slug IN (?, ?)")
+    path = resolve_db_path(db_path)
+    if not path.is_file():
+        return None
+    try:
+        with closing(facade()._open_trail_ro(path)) as conn, read_trail_snapshot(conn):
+            ids = evidence_rowids(conn, sql.format(ws=workstream_column(conn, "decisions")), params, lambda ev: (
+                ev is not None and all(ev.get(k) == v for k, v in target.items())))
+            row = conn.execute("SELECT * FROM decisions WHERE rowid = ?", ids[:1]).fetchone() if ids else None
+    except (sqlite3.Error, OSError):
+        return None
+    return None if row is None else {**row_to_dict(row), "superseded_by": [], "is_superseded": False}
 
 
 def find_active_spawn_verify(repo: str, pr_number: int, *, db_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
