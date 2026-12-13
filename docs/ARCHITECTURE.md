@@ -1,7 +1,8 @@
-# Factonio Architecture
+# Factonio architecture
 
 Factonio is a Hermes Agent plugin that runs a phase-based software factory (Define, optional Design, Build,
-Verify, Merge Gate) over Kanban Cards. This page is the stable C4 Level 1 and Level 2 view plus the placement
+Verify, [Merge Gate](https://factonio.omnim.ai/docs/reference/glossary/#term-merge-gate)) over Kanban
+[Cards](https://factonio.omnim.ai/docs/reference/glossary/#term-card). This page is the stable C4 Level 1 and Level 2 view plus the placement
 rules the build enforces. Component-level detail (C4 Level 3) is generated on demand, never committed.
 
 - Security boundaries and controls: [THREAT_MODEL.md](THREAT_MODEL.md)
@@ -11,7 +12,7 @@ rules the build enforces. Component-level detail (C4 Level 3) is generated on de
 - Freshness gate: [.github/workflows/architecture.yml](../.github/workflows/architecture.yml) fails a pull request that
   changes a container, store or seam file below without touching this page (or the `no-arch-change` label).
 
-## System Context (C4 Level 1)
+## System context (C4 level 1)
 
 ```mermaid
 flowchart LR
@@ -35,7 +36,7 @@ flowchart LR
 | `claude` CLI (optional) | Interactive Claude Design for the Design Phase | Probed on `PATH` only when `design_provider: claude-design`; vendor credential stores are never read |
 | OTLP collector (optional) | Receives Factonio's own pipeline traces (OTLP/HTTP `http/json`) | Contacted only when the owner sets `otlp_export: http` or `both` with a validated `otlp_endpoint`; best-effort POSTs from [runtime/otlp_sinks.py](../src/factonio/runtime/otlp_sinks.py) (2 s timeout, no redirects, auth headers only from `OTEL_EXPORTER_OTLP_*HEADERS` env) |
 
-## Containers, Processes & Ownership (C4 Level 2)
+## Containers, processes & ownership (C4 level 2)
 
 ```mermaid
 flowchart TB
@@ -68,7 +69,7 @@ flowchart TB
 | Owner CLI ([commands.py](../src/factonio/entrypoints/commands.py)) | Fresh subprocess per `hermes factonio ...` | Owner actions such as `init`, `add`, `start`, `status`, `trail`, `harness`, `publish-change`, `land-change` and `countersign` |
 | Worker Profile (`factonio`) | Fresh headless subprocess per Kanban Card | Runs one Phase skill in a Worktree; the Information Barrier hides `holdout/` from Design, Build, Code Check and Formal Check, and source and diffs from Behavior Check |
 
-### Storage Write Ownership
+### Storage write ownership
 
 | Store | Location | Writer | Readers |
 | --- | --- | --- | --- |
@@ -84,11 +85,11 @@ flowchart TB
 | `caches/<id>/` (persistent Repository caches) | `<root HERMES_HOME>/plugin-data/factonio/caches/<sha256(approval_key)[:16]>/` (`{cache_dir}`; `harness check` `storage` compares its filesystem with the checkout's and `work/`'s and may clone one probe file from it) | [harness/runtime.py](../src/factonio/harness/runtime.py): `cache_root_scope` holds a shared `flock` on `.inuse.lock` while setup, hooks and read-only probes use the `cache_env` tool caches and `slot-<n>.lock` slots; [`repos/cache_gc.py`](../src/factonio/repos/cache_gc.py): read-only `cache status` and owner-only `cache prune` (exclusive non-blocking locks, busy entries kept, rename to `caches/.trash-*` / `work/.trash-*`, symlink-safe removal; refuses a symlinked or foreign `caches/` / `work/`) | Runs of the same approval key; `cache status` |
 | `caches/<id>/deps/` (dependency snapshots) | `{cache_dir}/deps/` (`0700`) | [harness/dep_snapshot.py](../src/factonio/harness/dep_snapshot.py): lockfile-keyed copy-on-write snapshots sealed by setup (`<key>/` `0500` with `meta.json` + `tree/`, `<key>.lock`/`.store.lock` `flock`s, `<key>.used` LRU stamp); keys, entry and eviction policy are pure in [harness/dep_policy.py](../src/factonio/harness/dep_policy.py); `cache prune --deps` evicts unlocked entries | Setup of the same approved Repository only, through clones; `cache status` |
 
-## Enforced Layering & Placement Rules
+## Enforced layering & placement rules
 
 ### Python layers
 
-A module imports only from its own layer or a layer below; cycles (including lazy imports) fail the build.
+A module imports only from its own layer or a layer below. Cycles (including lazy imports) fail the build.
 `MODULE_LAYERS` in [tests/test_architecture_invariants.py](../tests/test_architecture_invariants.py) assigns every
 production component, and an unmapped component fails closed.
 
@@ -100,86 +101,105 @@ production component, and an unmapped component fails closed.
 | Domain Operations | Repositories, Orchestrator, issues, watchdog, summary hooks, `/v2` read-model projections | Compose core decisions with forge and storage effects (`projections/` composes them read-only) |
 | Adapters | CLI, agent tools, Dashboard router, forge adapters, Env Runners, Report Parsers, Formal Backends, Stack Packs, root `__init__` | Gather inputs, call the core, render; no shadow policy |
 
-Forge adapters ([adapters/](../src/factonio/adapters/__init__.py)) are registered explicitly in code and reached only through
-`registries.FORGE_REGISTRY` and the `ports.ForgeAdapter` protocol, never imported by core modules. The built-in Env
-Runners ([adapters/runners/](../src/factonio/adapters/runners/__init__.py): `host`, `mise`, `devcontainer`) are registered the same way
-into `registries.ENV_RUNNER_REGISTRY` behind the `ports.EnvRunner` / `ports.EnvSession` protocols; a Harness `runtime`
-object becomes an immutable `ports.EnvRunnerConfig` only through `registries.validate_runtime_config`, and every runner
-spawns its commands through `git_cli.run_process_captured`, never `subprocess` directly. The runner is opt-in per
-Repository (`host` by default) and only ever runs deterministic Harness commands: Git probes, gate-loosening, owner
-approval, hidden scenario isolation and LLM worker sessions stay on the host, and a `devcontainer.json` declaring
-`initializeCommand` is refused before anything spawns. `src/factonio/orchestrator/contracts.py` (`contract_runtime_lines`)
-renders the matching wrapper instructions into Build and Behavior Check Cards for non-`host` runners only. Report
-Parsers ([adapters/reports/](../src/factonio/adapters/reports/__init__.py)) and Formal Backends
+Forge adapters ([adapters/](../src/factonio/adapters/__init__.py)) are registered explicitly in code.
+They are reached only through `registries.FORGE_REGISTRY` and the `ports.ForgeAdapter` protocol, never imported by
+core modules. The built-in Env Runners ([adapters/runners/](../src/factonio/adapters/runners/__init__.py): `host`,
+`mise`, `devcontainer`) are registered the same way into `registries.ENV_RUNNER_REGISTRY`, behind the
+`ports.EnvRunner` / `ports.EnvSession` protocols. A [Harness](https://factonio.omnim.ai/docs/reference/glossary/#term-harness)
+`runtime` object becomes an immutable `ports.EnvRunnerConfig` only through `registries.validate_runtime_config`.
+Every runner spawns its commands through `git_cli.run_process_captured`, never `subprocess` directly. The runner is
+opt-in per Repository (`host` by default) and only ever runs deterministic Harness commands. Git probes,
+gate-loosening, owner approval, hidden scenario isolation and LLM worker sessions stay on the host. A
+`devcontainer.json` declaring `initializeCommand` is refused before anything spawns.
+`src/factonio/orchestrator/contracts.py` (`contract_runtime_lines`) renders the matching wrapper instructions into
+Build and [Behavior Check](https://factonio.omnim.ai/docs/reference/glossary/#term-behavior-check) Cards for
+non-`host` runners only.
+
+Report Parsers ([adapters/reports/](../src/factonio/adapters/reports/__init__.py)) and Formal Backends
 ([adapters/formal/](../src/factonio/adapters/formal/__init__.py)) are registered the same way into
-`registries.REPORT_PARSER_REGISTRY` and `registries.FORMAL_BACKEND_REGISTRY` behind the `ports.ReportParser` and
-`ports.FormalBackend` protocols; the built-in parsers are `sarif`, `mutation_v2`, `code_health`, `junit`, `lcov`, `coverage_py`, `flag_audit`, `otel_traces`, `cobertura`, `jacoco` and `journey_perf` (raw per-sample journey latency evidence, gated against the hook's owner-declared `report.journeys` contracts: immutable `journey_contract.JourneyContract` values in a dependency-free Foundation leaf that `ports.ReportConfig` holds). A parser is pure and zero-I/O (bytes in, an immutable `ports.ReportSummary` out, whose
-read-only `line_coverage` maps each file to its `ports.FileLineCoverage` covered / missed line sets for the coverage parsers
-and read-only `attribute_presence` counts the spans carrying each attribute key and `event_presence` maps each span event
-name to its `ports.EventPresence` (occurrences, own-attribute counts) for `otel_traces`,
-`ports.ReportParseError` on any malformed, oversized or non-finite input); a hook `report` object becomes an
-immutable `ports.ReportConfig` with every published threshold default filled in only through
+`registries.REPORT_PARSER_REGISTRY` and `registries.FORMAL_BACKEND_REGISTRY`, behind the `ports.ReportParser` and
+`ports.FormalBackend` protocols. The built-in parsers are `sarif`, `mutation_v2`, `code_health`, `junit`, `lcov`,
+`coverage_py`, `flag_audit`, `otel_traces`, `cobertura`, `jacoco` and `journey_perf`. `journey_perf` reads raw
+per-sample journey latency evidence and gates it against the hook's owner-declared `report.journeys` contracts. Those
+are immutable `journey_contract.JourneyContract` values in a dependency-free Foundation leaf that `ports.ReportConfig`
+holds. A parser is pure and zero-I/O: bytes in, an immutable `ports.ReportSummary` out, and `ports.ReportParseError`
+on any malformed, oversized or non-finite input. For the coverage parsers, the summary's read-only `line_coverage`
+maps each file to its `ports.FileLineCoverage` covered / missed line sets. For `otel_traces`, its read-only
+`attribute_presence` counts the spans carrying each attribute key. Its `event_presence` maps each span event name to
+its `ports.EventPresence` (occurrences, own-attribute counts). A hook `report` object becomes an immutable
+`ports.ReportConfig`, with every published threshold default filled in, only through
 `registries.validate_report_config`. A backend stages its files in a throwaway temp dir and spawns argv lists only
-through `git_cli.run_process_captured`; a formal trace config becomes a `ports.FormalBackendConfig` only through
+through `git_cli.run_process_captured`. A formal trace config becomes a `ports.FormalBackendConfig` only through
 `registries.validate_formal_config`, which defaults its `backend` key to `quint`. `adapters/formal` is the only
 adapter package allowed one non-Foundation import, `verification.formal`, on an explicit allowlist in the
-architecture test. Report parsing is opt-in per hook and host-only: the Pure Core `src/factonio/harness/reports.py` evaluates
-thresholds (`evaluate_report`), canonical gate loosening (`report_loosening`) and changed-line coverage
-(`report_rel_path`, `hunk_added_lines`, `apply_changed_line_coverage`), while its thin shell reads the report
-confined to the Repository root without following symlinks, at most the parser's 16 MiB cap, and never inside a
-runner session, and diffs the checkout against the PR base with read-only `git` (`changed_lines`) only for a bounded
-`min_changed_line_coverage`; owner approval digests every hook `report`. A `junit` report's owner-approved
-`ports.QuarantinedTest` entries (`quarantined_tests`) are judged on one host UTC day per run (`run_harness_hooks`):
-the Pure Core picks the active ids (`active_quarantined_tests`), which reach the hook as `FACTONIO_QUARANTINED_TESTS`,
-fails expired or over-90-day entries and flags new or extended quarantines as loosening; the exit code stays
-authoritative. The `quint` backend is the default; `tlc` is opt-in and
-runs `java` with `$FACTONIO_TLA2TOOLS_JAR`, rejecting a replay whose distinct-states count is below its record count.
-The declarative Stack Packs ([adapters/stacks/](../src/factonio/adapters/stacks/__init__.py)) are the checked-in `*.yaml` files named in its
-`BUILTIN_STACK_PACK_FILES` tuple (never a directory glob), decoded by a safe YAML loader or its strict stdlib
-fallback, validated by `registries.validate_stack_pack` and registered once into `registries.STACK_PACK_REGISTRY`
-as immutable `ports.StackPack` records. Each pack's `toolkit` is a tuple of `ports.StackToolkitEntry` (capability
-`tool` matching `validators.TOOLKIT_TOOL_RE`, non-reserved hook `kind`, optional starter `hook`) that
-`validate_stack_pack` checks for repeated hooks and (tool, kind) pairs. [harness/profiles.py](../src/factonio/harness/profiles.py) derives stack profiles, fallback
-hooks, mutation templates, `cache_env`, `slotted_cache_env`, `regenerable_dirs` and the schema-v4 manifest `toolkit` from that registry with zero I/O,
-reaching Foundation through `registries` alone so it stays at one efferent component under the Stable Dependencies
-check. Each pack declares which of its own `cache_env` names are `slotted_cache_env` (`validate_stack_pack` enforces
-the subset); `harness/runtime.py` gives setup and every hook the lowest free `flock`ed `slot-<n>` (of `CACHE_SLOTS`)
-for exactly the effective slotted names (the matched packs' union minus manifest `null` opt-outs), falling back to an
-unlocked throwaway scratch directory when every slot is busy or unlockable, so no pack-specific key is hard-coded there.
+architecture test.
+
+Report parsing is opt-in per hook and host-only. The
+[Pure Core](https://factonio.omnim.ai/docs/reference/glossary/#term-pure-core) `src/factonio/harness/reports.py`
+evaluates thresholds (`evaluate_report`), canonical gate loosening (`report_loosening`) and changed-line coverage
+(`report_rel_path`, `hunk_added_lines`, `apply_changed_line_coverage`). Its thin shell reads the report confined to
+the Repository root without following symlinks, at most the parser's 16 MiB cap, and never inside a runner session.
+Only for a bounded `min_changed_line_coverage` does it diff the checkout against the PR base, with read-only `git`
+(`changed_lines`). Owner approval digests every hook `report`. A `junit` report's owner-approved
+`ports.QuarantinedTest` entries (`quarantined_tests`) are judged on one host UTC day per run (`run_harness_hooks`).
+The Pure Core picks the active ids (`active_quarantined_tests`), which reach the hook as
+`FACTONIO_QUARANTINED_TESTS`. It fails expired or over-90-day entries and flags new or extended quarantines as
+loosening. The exit code stays authoritative. The `quint` backend is the default. `tlc` is opt-in and runs `java`
+with `$FACTONIO_TLA2TOOLS_JAR`, rejecting a replay whose distinct-states count is below its record count.
+
+The declarative [Stack Packs](https://factonio.omnim.ai/docs/reference/glossary/#term-stack-pack)
+([adapters/stacks/](../src/factonio/adapters/stacks/__init__.py)) are the checked-in `*.yaml` files named in its
+`BUILTIN_STACK_PACK_FILES` tuple, never a directory glob. They are decoded by a safe YAML loader or its strict stdlib
+fallback, validated by `registries.validate_stack_pack` and registered once into `registries.STACK_PACK_REGISTRY` as
+immutable `ports.StackPack` records. Each pack's `toolkit` is a tuple of `ports.StackToolkitEntry`: a capability
+`tool` matching `validators.TOOLKIT_TOOL_RE`, a non-reserved hook `kind` and an optional starter `hook`.
+`validate_stack_pack` checks the toolkit for repeated hooks and (tool, kind) pairs.
+[harness/profiles.py](../src/factonio/harness/profiles.py) derives stack profiles, fallback hooks, mutation
+templates, `cache_env`, `slotted_cache_env`, `regenerable_dirs` and the schema-v4 manifest `toolkit` from that
+registry with zero I/O. It reaches Foundation through `registries` alone, so it stays at one efferent component under
+the Stable Dependencies check. Each pack declares which of its own `cache_env` names are `slotted_cache_env`, and
+`validate_stack_pack` enforces the subset. `harness/runtime.py` gives setup and every hook the lowest free `flock`ed
+`slot-<n>` (of `CACHE_SLOTS`) for exactly the effective slotted names: the matched packs' union minus manifest
+`null` opt-outs. When every slot is busy or unlockable, it falls back to an unlocked throwaway scratch directory, so
+no pack-specific key is hard-coded there.
 
 ### `/v2` read-model seam
 
 [projections/](../src/factonio/projections/__init__.py) (Domain Operations) is the server side of the thin-client
 contract: every label, state, eligibility and change notification a `/v2` client renders is computed there once.
 
-- `taxonomy.py` and `actions.py` are pure: the canonical decision registry (legacy codes are aliases of one canonical
-  entry, plus the recordable `phases[]`) and `ActionV2` builders whose endpoint, pins and inputs post unchanged to an
-  existing mutation route (`accepts_idempotency_key` marks the endpoints that replay an `idempotency_key`).
+- `taxonomy.py` and `actions.py` are pure. They hold the canonical decision registry (legacy codes are aliases of one
+  canonical entry, plus the recordable `phases[]`) and the `ActionV2` builders. A builder's endpoint, pins and inputs
+  post unchanged to an existing mutation route, and `accepts_idempotency_key` marks the endpoints that replay an
+  `idempotency_key`.
 - `watermark.py` reads `kanban.db` / `trail.db` `mode=ro` plus `os.stat` fingerprints of `pr-gates/`, `repos.json`,
-  `harness_approvals.json` and the root `config.yaml`, and binds each database's lineage (file identity plus the row at
-  the cursor's maximum) so a same-path recreation resets; its opaque base64url cursor is the stateless, restart-safe
+  `harness_approvals.json` and the root `config.yaml`. It binds each database's lineage (file identity plus the row at
+  the cursor's maximum), so a same-path recreation resets. Its opaque base64url cursor is the stateless, restart-safe
   key of `events.py` (`GET /v2/events`, ETag / `304` / long-poll) and of the bounded in-process `memo.py`.
 - `ledger.py` serves `GET /v2/trail`: a pure opaque `(ts, id)` keyset cursor, presets, taxonomy-driven search and
   facets over one `trail.db` read snapshot (count, facets and page agree). `POST /v2/trail/decisions` records the
-  kind in `evidence.decision_kind`; `trail/audit.py` treats a matching `note` / `correction` row as non-enacting.
+  kind in `evidence.decision_kind`. `trail/audit.py` treats a matching `note` / `correction` row as non-enacting.
 - `insights.py` (`GET /v2/insights`) dates loaded cards into facts with the `metrics.kpi` rules, buckets them per UTC
-  day and folds every KPI tile from that one bucket list; its loader reads the stores once per watermark (memoized).
+  day and folds every KPI tile from that one bucket list. Its loader reads the stores once per watermark (memoized).
 - `workstreams.py` (`GET /v2/workstreams`, `GET /v2/workstreams/{workstream}`) folds the `metrics.workstream_summary`
-  unit facts into the 5-state status, titles, vendors, integer timers and unit `actions[]`; the list summary is a slice
-  of the memoized detail (keyed by each Workstream's watermark version), so list and detail always agree.
+  unit facts into the 5-state status, titles, vendors, integer timers and unit `actions[]`. The list summary is a
+  slice of the memoized detail (keyed by each
+  [Workstream](https://factonio.omnim.ai/docs/reference/glossary/#term-workstream)'s watermark version), so list and
+  detail always agree.
 - `inbox.py` (`GET /v2/inbox`, `GET /status` `attention`) turns those same memoized Workstream views, the `repos.py`
-  harness snapshot and the `trail --audit` flagged rows into attention items; a Workstream's `needs_you_count` is its
+  harness snapshot and the `trail --audit` flagged rows into attention items. A Workstream's `needs_you_count` is its
   needs-you item count and `/status.attention` is the global inbox `summary`.
 - `/v2` routes in `dashboard/plugin_api.py` parse the raw query (errors are `{"detail": {"code", "message"}}`, never
   FastAPI's list-shaped 422), validate through `dashboard/schemas.py` (the source of `api.generated.ts`) and scrub.
-- `repos.py` serves `GET /v2/repos*` and `GET /v2/policy`: pure Repository > global > default inheritance with an explicit
-  `source` per setting (approval policies fail closed to `ask`), harness trust from direct `.factonio/` and approval
-  store reads, and a Doctor summary that spawns nothing; a corrupt `config.yaml` / `repos.json` is a `503`. Its
-  `telemetry` block is `metrics.otlp.telemetry_view` plus an env auth-header count (never a path, invalid endpoint
-  or header name / value); it creates no `traces/` file and opens no socket.
-- `POST /v2/refresh` (capability `v2_refresh`) is the one `/v2` kick: the summary drainer and, for a `workstream`, the
-  TTL-throttled Merge Gate refresher over the memoized view's `gate_targets` (v1 `GET /cards?workstream=` semantics);
-  it returns `202` without waiting on the forge.
+- `repos.py` serves `GET /v2/repos*` and `GET /v2/policy`. It computes pure Repository > global > default inheritance
+  with an explicit `source` per setting, and approval policies fail closed to `ask`. It derives harness trust from
+  direct `.factonio/` and approval store reads, and builds a Doctor summary that spawns nothing. A corrupt
+  `config.yaml` / `repos.json` is a `503`. Its `telemetry` block is `metrics.otlp.telemetry_view` plus an env
+  auth-header count (never a path, invalid endpoint or header name / value). It creates no `traces/` file and opens no
+  socket.
+- `POST /v2/refresh` (capability `v2_refresh`) is the one `/v2` kick. It runs the summary drainer and, for a
+  `workstream`, the TTL-throttled Merge Gate refresher over the memoized view's `gate_targets` (v1
+  `GET /cards?workstream=` semantics). It returns `202` without waiting on the forge.
 - `/v2` GETs never write, spawn or start a background refresh / drain: `TestV2ReadModelsHaveNoSideEffects` in
   [tests/test_architecture_invariants.py](../tests/test_architecture_invariants.py) enforces it on the AST.
 
@@ -190,27 +210,28 @@ index.tsx -> views/ -> components/ -> api/ -> pure/ | styles/ | types/
 ```
 
 - `src/desktop/` is a Thin Presentation Adapter over [dashboard/plugin_api.py](../dashboard/plugin_api.py) projections.
-  It reads only `GET /status` and the `/v2/*` routes (plus, at most, the `GET /workstreams/{ws}/report` document); no
-  v1 read route (`/cards`, `/trail`, `/metrics`, `/models`, `/repos`, `/doctor`, the `/workstreams` list) is requested, enforced by
-  [src/desktop/test/v2-cutover.test.ts](../src/desktop/test/v2-cutover.test.ts).
+  It reads only `GET /status` and the `/v2/*` routes (plus, at most, the `GET /workstreams/{ws}/report` document). No
+  v1 read route (`/cards`, `/trail`, `/metrics`, `/models`, `/repos`, `/doctor`, the `/workstreams` list) is requested,
+  as [src/desktop/test/v2-cutover.test.ts](../src/desktop/test/v2-cutover.test.ts) enforces.
 - `api/v2.ts` is the typed `/v2` client (shapes from the generated `types/api.generated.ts`), with capability gating
-  from `GET /status.capabilities`; `api/live.ts` runs one long-poll change feed per plugin instance
-  (`GET /v2/events?since=…&wait=20`) that invalidates only the query families its events name and backs off on errors;
-  `api/actions.ts` executes a server-served `ActionV2` (`endpoint`, `pins`, `inputs`, confirmation, idempotency key).
+  from `GET /status.capabilities`. `api/live.ts` runs one long-poll change feed per plugin instance
+  (`GET /v2/events?since=…&wait=20`). The feed invalidates only the query families its events name and backs off on
+  errors. `api/actions.ts` executes a server-served `ActionV2` (`endpoint`, `pins`, `inputs`, confirmation, idempotency key).
   The only other writes are explicit owner controls: `POST /v2/trail/decisions`, `PATCH /repos/{slug}`,
   `POST /repos/{slug}/harness/audit`, `POST /workstreams/{ws}/archive` and `POST /v2/refresh`.
 - `views/` holds one directory per surface (`page/` shell, `inbox/`, `workstreams/`, `ledger/`, `insights/`,
-  `repos/`, `rail/`, `ambient/` Beacon, `directives/` `::your-turn`, `settings/`); each renders loading, error, empty
+  `repos/`, `rail/`, `ambient/` Beacon, `directives/` `::your-turn`, `settings/`). Each renders loading, error, empty
   and content states from server-projected status, labels, tones and actions.
 - `pure/` holds Pure Presentation Helpers only (durations, relative time, plurals, sparkline geometry, route query
-  params), never mirrored domain logic; [.factonio/frontend_mirror_baseline.json](../.factonio/frontend_mirror_baseline.json)
+  params), never mirrored domain logic. [.factonio/frontend_mirror_baseline.json](../.factonio/frontend_mirror_baseline.json)
   pins zero mirror violations and its exact production LOC, so it can only shrink.
 - Strictly downward and acyclic, enforced by [.dependency-cruiser.cjs](../.dependency-cruiser.cjs) (`bun run desktop:arch`).
-- `pure/` is I/O-, React-, DOM- and SDK-free; host externals (`react`, `@hermes/plugin-sdk`) enter as runtime
-  values only through `api/`, enforced on the AST by [tools/desktop/desktop-sdk-imports.ts](../tools/desktop/desktop-sdk-imports.ts).
+- `pure/` is I/O-, React-, DOM- and SDK-free. Host externals (`react`, `@hermes/plugin-sdk`) enter as runtime values
+  only through `api/`, which [tools/desktop/desktop-sdk-imports.ts](../tools/desktop/desktop-sdk-imports.ts) enforces
+  on the AST.
 - `desktop/plugin.js` is generated: edit `src/desktop/` and run `bun run build:desktop`.
 
-### Single-Source Seams
+### Single-source seams
 
 | Seam | Owns | Never |
 | --- | --- | --- |
@@ -222,10 +243,10 @@ index.tsx -> views/ -> components/ -> api/ -> pure/ | styles/ | types/
 | [ports.py](../src/factonio/foundation/ports.py) + [registries.py](../src/factonio/foundation/registries.py) | Forge Adapter, Env Runner, Report Parser and Formal Backend protocols, `StackPack` (with its `StackToolkitEntry` toolkit) / `EnvRunnerConfig` / `ReportConfig` (with its `RequiredEvent` and `QuarantinedTest` entries) / `ReportSummary` (with its `EventPresence` tallies) / `FileLineCoverage` / `FormalBackendConfig` records, normalized shapes and explicit registries (`FORGE_REGISTRY`, `ENV_RUNNER_REGISTRY`, `REPORT_PARSER_REGISTRY`, `FORMAL_BACKEND_REGISTRY`, `STACK_PACK_REGISTRY`) | Runtime plugin discovery or core imports of concrete adapters |
 | `registries.validate_report_config` / `validate_formal_config` | Turning a hook `report` object or a formal trace config into its immutable, registry-validated config | Validate report or formal configs anywhere else |
 
-## Component Map (On-Demand C4 Level 3)
+## Component map (on-demand C4 level 3)
 
-`tools/generate_arch_map.py` derives the component map from the code itself: it reads `LAYER_ORDER`,
-`MODULE_LAYERS` and `PURE_CORE_RATCHET` from the invariants test via AST (never importing it), scans production
+`tools/generate_arch_map.py` derives the component map from the code itself. It reads `LAYER_ORDER`,
+`MODULE_LAYERS` and `PURE_CORE_RATCHET` from the invariants test via AST without importing it, scans production
 imports, and fails closed on unmapped components, cycles or upward edges.
 
 ```bash
@@ -238,6 +259,7 @@ python3 tools/generate_arch_map.py --out docs/architecture-map.md  # write atomi
 python3 tools/generate_arch_map.py --repo <path>           # map another checkout
 ```
 
-The Level 3 map is generated rather than committed because it changes with nearly every pull request: a
-committed copy would go stale or cause merge churn between parallel Units, while the generator is always
-exact for the checkout it runs on. CI runs it on every pull request, so a layering violation fails there first.
+The Level 3 map is generated rather than committed, because it changes with nearly every pull request. A
+committed copy would go stale or cause merge churn between parallel
+[Units](https://factonio.omnim.ai/docs/reference/glossary/#term-unit). The generator is always exact for the
+checkout it runs on. CI runs it on every pull request, so a layering violation fails there first.

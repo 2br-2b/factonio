@@ -1,8 +1,8 @@
-# Factonio Threat Model
+# Factonio threat model
 
 This document names what Factonio protects, where trust changes hands, which inputs an attacker controls, and which controls enforce each security invariant. Report vulnerabilities through [SECURITY.md](../SECURITY.md).
 
-## Assets & Privileges
+## Assets & privileges
 
 | Asset | Why it matters |
 | --- | --- |
@@ -12,25 +12,28 @@ This document names what Factonio protects, where trust changes hands, which inp
 | `<HERMES_HOME>/plugin-data/factonio/repos.json` and settings | Per-Repository `publish_policy`, `merge_policy` and `merge_method` decide what reaches the forge, and the persisted `forge` / `host` decide which CLI and host receive it ([`config/config/`](../src/factonio/config/config/), [`registries.py`](../src/factonio/foundation/registries.py)). |
 | `kanban.db` and the **Decision Trail** (`trail.db`) | Board state and the append-only record of every Merge Gate, publish and **Harness** decision ([`store_kanban.py`](../src/factonio/foundation/store_kanban.py), [`trail/store.py`](../src/factonio/trail/store.py)). |
 
-## Trust Boundaries
+## Trust boundaries
 
-1. **Forge to Factonio.** Issues, pull / merge request bodies, review threads and discussions, bot comments and CI logs cross from GitHub or GitLab into Card bodies and worker prompts.
-2. **Target Repository to Mechanical Verification.** A Repository's `.factonio/` **Harness** (Doctor commands, hooks, **Formal Check** models) executes on this machine as the OS user.
-3. **Workers to the Merge Gate.** A **Build** worker's claims are untrusted until **Mechanical Verification** and **AI Verification** pass on the exact `head_sha`.
-4. **Define to every later Phase.** The **Information Barrier** separates `holdout/` from **Design**, **Build**, **Code Check** and **Formal Check**, and source code and diffs from **Behavior Check**.
+1. **Forge to Factonio.** Issues, pull / merge request bodies, review threads and discussions, bot comments and CI logs cross from GitHub or GitLab into [Card](https://factonio.omnim.ai/docs/reference/glossary/#term-card) bodies and worker prompts.
+2. **Target Repository to Mechanical Verification.** A Repository's `.factonio/` **Harness** (Doctor commands, hooks, **Formal Check** models) executes on this machine as the OS user. [Mechanical Verification](https://factonio.omnim.ai/docs/reference/glossary/#term-mechanical-verification) runs these deterministic checks before any AI check.
+3. **Workers to the Merge Gate.** A **Build** worker's claims are untrusted until **Mechanical Verification** and **AI Verification** pass on the exact `head_sha`. The [Merge Gate](https://factonio.omnim.ai/docs/reference/glossary/#term-merge-gate) lands only that commit.
+4. **Define to every later Phase.** The [Information Barrier](https://factonio.omnim.ai/docs/reference/glossary/#term-information-barrier) separates `holdout/` from **Design**, **Build**, **Code Check** and **Formal Check**, and source code and diffs from **Behavior Check**.
 5. **Hermes Desktop to the local Dashboard API.** Requests to `/api/plugins/factonio/*` and the JSON they return cross between the browser renderer and the Python router.
 
-## Attacker-Controlled Inputs
+## Attacker-controlled inputs
 
 - **Target Repository `.factonio/` Harnesses:** hook commands, globs, baselines and formal model paths authored by anyone who can land a commit.
-- **Change diffs & review threads:** code, commit messages, PR / MR text and review comments (including review bots) that may embed prompt injection.
-- **Hook report files:** SARIF, mutation, code-health, JUnit XML, line-coverage, feature-flag audit and OTLP/JSON trace reports (built-in parsers `sarif`, `mutation_v2`, `code_health`, `junit`, `lcov`, `coverage_py`, `flag_audit`, `otel_traces`, `cobertura`, `jacoco` and `journey_perf`) written by a Harness hook command and parsed on the host; `junit` rejects any DOCTYPE, entity declaration, external or undefined entity reference, so no entity is ever expanded or fetched (no XXE or billion laughs); `cobertura` and `jacoco` accept only a `<!DOCTYPE coverage ...>` / `<!DOCTYPE report ...>` without an internal subset (as gcovr and JaCoCo emit), never read its external DTD, and reject every other DOCTYPE, any entity or notation declaration and any external or undeclared entity reference (also inside attribute values, which expat would otherwise drop silently behind an unread DTD); `lcov` reads strict NUL-free UTF-8 line by line and `coverage_py` / `flag_audit` / `journey_perf` strict finite JSON, never resolving a report's file paths.
-- **Forge issues:** GitHub or GitLab issue titles, bodies and labels triaged into new **Workstreams**.
-- **Kanban & Decision Trail SQLite rows:** Card bodies, comments and metadata written by workers that may echo untrusted text.
+- **Change diffs & review threads:** code, commit messages, PR / MR text and review comments (including review bots) of each [Change](https://factonio.omnim.ai/docs/reference/glossary/#term-change) that may embed prompt injection.
+- **Hook report files:** [SARIF](https://factonio.omnim.ai/docs/reference/glossary/#term-sarif), mutation, code-health, JUnit XML, line-coverage, feature-flag audit and OTLP/JSON trace reports, written by a Harness hook command and parsed on the host. The built-in parsers are `sarif`, `mutation_v2`, `code_health`, `junit`, `lcov`, `coverage_py`, `flag_audit`, `otel_traces`, `cobertura`, `jacoco` and `journey_perf`.
+  - `junit` rejects any DOCTYPE, entity declaration, external or undefined entity reference. So no entity is ever expanded or fetched (no XXE or billion laughs).
+  - `cobertura` and `jacoco` accept only a `<!DOCTYPE coverage ...>` / `<!DOCTYPE report ...>` without an internal subset (as gcovr and JaCoCo emit), and never read its external DTD. They reject every other DOCTYPE, any entity or notation declaration and any external or undeclared entity reference, also inside attribute values, which expat would otherwise drop silently behind an unread DTD.
+  - `lcov` reads strict NUL-free UTF-8 line by line, and `coverage_py` / `flag_audit` / `journey_perf` read strict finite JSON. None resolves a report's file paths.
+- **Forge issues:** GitHub or GitLab issue titles, bodies and labels triaged into new [Workstreams](https://factonio.omnim.ai/docs/reference/glossary/#term-workstream).
+- **Kanban & Decision Trail SQLite rows:** Card bodies, comments and metadata written by workers that may echo untrusted text, in `kanban.db` and the append-only [Decision Trail](https://factonio.omnim.ai/docs/reference/glossary/#term-decision-trail).
 - **Registration input:** Repository specs, URLs, `--host` values and nested GitLab paths passed to `hermes factonio add` / `factonio_add_repo`.
 - **Dashboard API requests:** query parameters and JSON bodies sent to the local router, plus any payload the Desktop UI renders.
 
-## Security Invariants & Controls
+## Security invariants & controls
 
 | Invariant | Control |
 | --- | --- |
@@ -59,9 +62,9 @@ This document names what Factonio protects, where trust changes hands, which inp
 
 ## Explicit Non-Goals
 
-- **No OS-level isolation.** Workers share the OS user account; the Information Barrier is an anti-bias safeguard, not a security boundary against a worker that deliberately traverses the filesystem.
+- **No OS-level isolation.** Workers share the OS user account. The Information Barrier is an anti-bias safeguard, not a security boundary against a worker that deliberately traverses the filesystem.
 - **No protection from a trusted-but-malicious Repository.** Registering a Repository trusts its Harness commands to run locally.
 - **No defense against a compromised Hermes Agent, `gh`, `glab`, `git` or OS account.** Those are part of the trusted computing base.
 - **No replacement for forge branch protection.** Keep required status checks and reviews enabled on `main` (GitHub branch protection or Rulesets, GitLab protected branches) so the forge enforces merge rules independently of Factonio.
-- **No native Windows.** Store locks (`fcntl.flock`) and Harness process-group timeouts that enforce store integrity and timeouts are POSIX-only, so Factonio refuses to load on native Windows; use WSL2 on the Linux filesystem, because `/mnt/c/` (DrvFs) does not reliably preserve POSIX file modes or locking.
+- **No native Windows.** Store locks (`fcntl.flock`) and Harness process-group timeouts enforce store integrity and timeouts, and both are POSIX-only. So Factonio refuses to load on native Windows. Use WSL2 on the Linux filesystem, because `/mnt/c/` (DrvFs) does not reliably preserve POSIX file modes or locking.
 - **No LLM API keys in CI.** CI never exposes model credentials to pull requests from forks, so it runs no model-judged review.

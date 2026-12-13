@@ -6,8 +6,15 @@
   </picture>
 </p>
 
-**Pure-Hermes, phase-based software factory plugin for any GitHub, GitLab or local Git repository.**
-Define, optional UI Design, parallel git-Worktree Build, and mutually isolated Code Check + Behavior Check Verify — using only [Hermes Agent](https://github.com/NousResearch/hermes-agent), `git`, and your forge's CLI (`gh` for GitHub, `glab` for GitLab, nothing more for a local Repository).
+Anyone can generate code. Well-engineered code takes discipline.
+
+Coding agents open pull requests fast, then leave your team to clean up broken edge cases, weakened tests and self-approved diffs.
+
+**Factonio is an open-source Hermes Agent plugin that turns a feature request into a tested pull request for any GitHub, GitLab or local Git repository.**
+
+[Website](https://factonio.omnim.ai/) · [Manual](https://factonio.omnim.ai/docs/)
+
+![Animated walkthrough: live Define, inline Design approval, parallel Build, a Behavior Check catch, a bounded Retry, Verify pass and Land in the sidebar](docs/images/demo-workflow.gif)
 
 [![CI](https://github.com/omnim-ai/factonio/actions/workflows/ci.yml/badge.svg)](https://github.com/omnim-ai/factonio/actions/workflows/ci.yml)
 [![Hermes Upstream](https://github.com/omnim-ai/factonio/actions/workflows/hermes-upstream.yml/badge.svg)](https://github.com/omnim-ai/factonio/actions/workflows/hermes-upstream.yml)
@@ -15,50 +22,33 @@ Define, optional UI Design, parallel git-Worktree Build, and mutually isolated C
 
 **[Quick Start](#quick-start)** · **[How It Works](#how-it-works)** · **[Desktop UI](#desktop-ui)** · **[Stack Support](#stack-support-matrix)** · **[Guides](#guides)** · **[Develop & Contribute](#developing-and-contributing)**
 
-![Animated walkthrough: live Define, inline Design approval, parallel Build, a Behavior Check catch, a bounded Retry, Verify pass and Land in the sidebar](docs/images/demo-workflow.gif)
-
-*End-to-end Factonio Workstream in the Hermes Desktop sidebar: Define → Design → Build → isolated Code Check + Behavior Check Verify → bounded Retry → exact-HEAD Merge Gate → Land.*
-
 ## Choose your starting point
 
-| Run Factonio on your Repositories | Tune cross-model Verify | Develop or contribute |
-|---|---|---|
-| [Quick Start](#quick-start) | [Configure phase models](#3-configure-phase-models) | [Work guide](AGENTS.md) |
-| Install the plugin, initialize the headless `factonio` worker profile, and register a GitHub, GitLab or local Repository. | Assign distinct models to the Build slot (`factonio_build`) and `factonio_verify` in Hermes Auxiliary Models. | Run the clean-room test suite locally, inspect the Desktop UI harness, and run the checks in [AGENTS.md](AGENTS.md). |
+Run Factonio with the [Quick start](#quick-start), tune cross-model Verify in [Configure phase models](#3-configure-phase-models), or develop it with [AGENTS.md](AGENTS.md). The [Manual](https://factonio.omnim.ai/docs/#start-here) has the first steps.
 
 ## How it works
 
-Factonio runs software delivery on a dedicated headless `factonio` worker profile across four Phases:
+A headless `factonio` worker profile runs each request through four Phases. The [Manual](https://factonio.omnim.ai/docs/learn/how-factonio-works/#the-four-phases) explains them.
 
 ![Factonio pipeline: Define, optional Design, parallel Build, isolated Code and Behavior Checks, then the exact-HEAD Merge Gate](docs/images/architecture.svg)
 
-1. **Define** writes `spec.md`, the Acceptance Contract `acceptance.md` and hidden prose Holdouts.
+1. **Define** writes the Specification `spec.md`, the Acceptance Contract `acceptance.md` and hidden test scenarios, the [Holdouts](https://factonio.omnim.ai/docs/reference/glossary/#term-holdout).
 2. **Design** (optional, UI only) builds pure-Hermes previews, or opts in to Claude Design.
-3. **Build** runs each Unit as a `[build]` Card in a parallel git Worktree and opens a Change.
-4. **Verify** first runs zero-LLM Mechanical Verification (Harness + Formal Check) on the exact `head_sha`, records a `mechanical_verify` receipt and fails fast with no AI check; `gate_verify_on_ci` (`auto` / `always` / `never`) adds a remote CI pre-gate. Then a Code Check and a Behavior Check run in parallel, isolated by the **Information Barrier**. Rejections trigger bounded Retries; the Merge Gate lands only the exact verified `head_sha`.
-
-Details: [docs/pipeline.md](docs/pipeline.md).
+3. **Build** runs each [Unit](https://factonio.omnim.ai/docs/reference/glossary/#term-unit) as a `[build]` Card in a parallel git Worktree and opens a Change (pull request, merge request or local branch).
+4. **Verify** first runs Mechanical Verification (Harness + Formal Check) on the exact `head_sha`, records a `mechanical_verify` receipt and fails fast before any AI check. Then `gate_verify_on_ci` (`auto`, `always`, `never`) sets a CI pre-gate, a Code Check and a Behavior Check run in parallel behind the [Information Barrier](https://factonio.omnim.ai/docs/reference/glossary/#term-information-barrier) with bounded Retries, and the Merge Gate lands only that `head_sha`.
 
 ## Desktop UI
 
-A zero-build Hermes Desktop UI (`desktop/plugin.js`) docks a **Factonio** sidebar where you land, approve and reply without leaving the chat, adds a `/factonio` page (Work · Ledger · Insights · Settings) and a Settings page ([details](docs/cli-and-tools.md#desktop-ui)):
-
-| Docked Factonio sidebar | Settings → Plugins → Factonio |
-|:---:|:---:|
-| ![Factonio sidebar: one top bar with Active / All workstreams and a quiet This chat / All scope switch, Needs you with inline Land, Approve design and Reply in chat, a unit's Signal Spine open in place, workstream Decisions](docs/images/sidebar.png) | ![Settings, Plugins, Factonio: Factory policy and Doctor above Agent settings](docs/images/settings.png) |
-
-![Work tab: Needs you, Being handled and workstreams beside the selected unit's Inspector](docs/images/dashboard.png)
-
-![Work tab with a needs-you gate selected and its Land action](docs/images/inbox.png)
-
-![Animated walkthrough of Settings, Repositories: policy sources, harness status and the policy editor](docs/images/demo-repo-editor.gif)
+A zero-build Hermes Desktop sidebar lets you land, approve and reply without leaving the chat. It adds a `/factonio` page (Work, Ledger, Insights, Settings) and a Settings page. The [Manual](https://factonio.omnim.ai/docs/guides/desktop-ui/) tours them.
 
 ## Quick start
+
+[Quick start](https://factonio.omnim.ai/docs/start-here/quick-start/) · [Prerequisites](https://factonio.omnim.ai/docs/start-here/prerequisites-and-models/) · [Install](https://factonio.omnim.ai/docs/start-here/quick-start/#install-factonio) · [Model slots](https://factonio.omnim.ai/docs/start-here/prerequisites-and-models/#the-model-slots) · [Register](https://factonio.omnim.ai/docs/cookbooks/onboard-existing-repo/#register-the-repository)
 
 ### Prerequisites
 
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent) installed and configured
-- `git`, plus `gh` (GitHub) or `glab` (GitLab), authenticated; a local Repository needs only `git`
+- `git`, plus an authenticated `gh` (GitHub) or `glab` (GitLab). A local Repository needs only `git`
 - Optional: the `claude` CLI, only for opt-in `design_provider: claude-design`
 - Linux or macOS; Windows only via WSL2, with Hermes home and Repositories on the Linux filesystem (e.g. under `~/`), not `/mnt/c/`. Native Windows is unsupported
 
@@ -99,9 +89,11 @@ hermes factonio add https://gitlab.com/group/subgroup/repo  # GitLab
 hermes factonio add --local --path ~/src/app                # local Git checkout
 ```
 
-Then ask your Hermes chat session to onboard `owner/repo` and build a feature on it. Edit settings anytime with `hermes factonio update`; see [docs/configuration.md](docs/configuration.md).
+Then ask your Hermes chat session to onboard `owner/repo` and build a feature on it. Edit settings anytime with `hermes factonio update`, as [docs/configuration.md](docs/configuration.md) describes.
 
 ## Stack Support Matrix
+
+The [Manual](https://factonio.omnim.ai/docs/reference/stack-support-matrix/#the-first-class-stacks) renders this table.
 
 | Capability | Python (`python`) | JS/TS (`js_ts`) | Go (`go`) | Rust (`rust`) |
 |-|-|-|-|-|
@@ -120,7 +112,9 @@ Then ask your Hermes chat session to onboard `owner/repo` and build a feature on
 
 ## Guides
 
-- [Pipeline](docs/pipeline.md): Phases, Verify, Retries, publishing, Verification Panels, Arena, Formal Backends
+These files hold the reference. The [Manual](https://factonio.omnim.ai/docs/#how-the-manual-is-organized) explains the concepts.
+
+- [Pipeline](docs/pipeline.md): Phases, Verify, Retries, publishing, [Verification Panels](https://factonio.omnim.ai/docs/reference/glossary/#term-verification-panel), [Arena](https://factonio.omnim.ai/docs/reference/glossary/#term-arena), Formal Backends
 - [Configuration](docs/configuration.md): phase models, Repository settings, Harness, Stack Packs, Env Runners
 - [CLI, tools and API](docs/cli-and-tools.md): every subcommand, agent tool, skill and HTTP route
 - [Compatibility](docs/compatibility.md): canonical names and historical read compatibility
@@ -128,18 +122,16 @@ Then ask your Hermes chat session to onboard `owner/repo` and build a feature on
 
 ## Security, permissions, and local storage
 
-Factonio runs with your OS user's permissions:
+Factonio runs with your OS user's permissions. [SECURITY.md](SECURITY.md) holds the trust model and how to report a vulnerability, and the [Manual](https://factonio.omnim.ai/docs/learn/safety-gates-and-threat-model/) explains each gate.
 
 - **Subprocesses:** `git`, `gh`, `glab` (pinned via `GITLAB_HOST`), your Repositories' own commands, and the `claude` CLI only with `design_provider: claude-design`. It never reads `~/.claude/`.
-- **Env Runners:** opt-in `mise` / `devcontainer` runtimes run only Harness commands; gates and LLM sessions stay on the host, and `initializeCommand` is refused.
+- **Env Runners:** opt-in `mise` / `devcontainer` runtimes run only Harness commands. Gates and LLM sessions stay on the host, and `initializeCommand` is refused.
 - **Hook reports:** opt-in `sarif`, `mutation_v2`, `code_health`, `junit`, `lcov`, `coverage_py`, `flag_audit`, `otel_traces`, `cobertura`, `jacoco`, `journey_perf`: host-only, fail closed.
-- **Formal backends:** `quint` by default, opt-in `tlc`; neither writes the checkout.
+- **Formal backends:** `quint` by default, or opt-in `tlc`. Neither writes the checkout.
 - **Forge operations:** `gh` / `glab` push, open, close and merge Changes per `publish_policy` / `merge_policy`, both `ask` by default.
 - **Worker profile:** `hermes factonio init` creates a separate `factonio` profile with `approvals.mode: off`.
 - **Root config:** Kanban settings are written only with `--apply-config`.
 - **Local storage:** `<HERMES_HOME>/plugin-data/factonio/` holds `repos.json`, `runs/` and `trail.db`.
-
-See [SECURITY.md](SECURITY.md) for the full trust model and how to report vulnerabilities.
 
 ## Developing and contributing
 
@@ -153,7 +145,7 @@ hermes plugins enable factonio
 python3 tools/run_tests.py
 ```
 
-The full suite needs a Hermes Agent checkout and Node 22.15+, and every test runs in an isolated temporary `HERMES_HOME`, never your real `~/.hermes`. Read **[AGENTS.md](AGENTS.md)** for every check (`bun run desktop:*`; Desktop source lives in `src/desktop/`) and `python3 tools/capture_readme_media.py --capture` for README media. See **[GitHub Releases](https://github.com/omnim-ai/factonio/releases)** for release history.
+The full suite needs a Hermes Agent checkout and Node 22.15+, and every test runs in an isolated temporary `HERMES_HOME`, never your real `~/.hermes`. **[AGENTS.md](AGENTS.md)** lists every check, such as `bun run desktop:*` for the Desktop source in `src/desktop/`. Run `python3 tools/capture_readme_media.py --capture` to refresh the README media. See **[GitHub Releases](https://github.com/omnim-ai/factonio/releases)** for release history.
 
 ## Acknowledgments
 

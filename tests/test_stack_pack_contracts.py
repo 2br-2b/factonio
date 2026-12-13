@@ -817,6 +817,14 @@ class TestReadmeStackSupportMatrix(unittest.TestCase):
         self.assertIn("(#stack-support-matrix)", self.readme)
         self.assertEqual(self.errors(self.readme), [])
 
+    def test_readme_keeps_the_forges_and_os_lines_the_site_reads(self) -> None:
+        forges = re.findall(r"(?m)^\*\*.*\bfor any GitHub, GitLab or local Git repository\b", self.readme)
+        self.assertEqual(len(forges), 1, forges)
+        prereqs = self.readme.split("\n### Prerequisites\n", 1)[1].split("\n#", 1)[0]
+        os_line = next((line for line in prereqs.splitlines() if re.match(r"- .*\b(?:Linux|macOS)\b", line)), "")
+        self.assertIn("; Windows only via WSL2", os_line)
+        self.assertIn("Native Windows is unsupported", os_line)
+
     def test_every_matrix_tool_is_in_a_fresh_init_toolkit(self) -> None:
         header, rows, _ = parse_stack_matrix(self.readme) or self.fail("no matrix")
         for col, stack in enumerate(_ticks(" ".join(header[1:])), start=1):
