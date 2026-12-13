@@ -3,7 +3,7 @@
   "kind": "custom",
   "command": "python3 tools/journeys/cold_sidebar_probe.py --scale proposal --out build/factonio/journeys/cold-sidebar.json",
   "optional": false,
-  "description": "Inactive proposal: Factonio cold sidebar API journeys (proxy of the Desktop sidebar cold open), strictly under 2 s max per the sidebar owner's decision d_27e321e9ff39.",
+  "description": "Active, merge-blocking Factonio cold sidebar journeys: a synthetic proxy of the dashboard API reads the Desktop sidebar cold open mounts with (177 x 6 cards, 2,000 trail rows), neither a real-history nor an Electron render guarantee, every sample strictly under 2 s max per decisions d_27e321e9ff39 and d_0947798e1a78.",
   "report": {
     "parser": "journey_perf",
     "path": "build/factonio/journeys/cold-sidebar.json",

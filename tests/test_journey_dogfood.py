@@ -1,6 +1,6 @@
-"""Factonio cold sidebar dogfood: the inactive journey-contract proposal
-(`docs/examples/journey-contracts/factonio-cold-sidebar.json`) validates beside the live Harness without activating
-anything, and `tools/journeys/cold_sidebar_probe.py` seeds an isolated synthetic home, measures every journey in fresh
+"""Factonio cold sidebar dogfood: the live Harness's required `journeys-cold-sidebar` hook is the documented example
+(`docs/examples/journey-contracts/factonio-cold-sidebar.json`) verbatim, runs alone with a 600 s budget and any raised
+target is journey loosening; `tools/journeys/cold_sidebar_probe.py` seeds an isolated synthetic home, measures every journey in fresh
 processes and writes evidence Factonio evaluates: a smoke run is the positive control; a wrong workload, a wrong head,
 an unmeetable target, an unseeded home (the boundary never observed), reads slowed past 2 s by an injected
 `sitecustomize` and synthetic contract-scale evidence at and around the strict bound are the negative controls."""
@@ -27,6 +27,8 @@ from factonio.foundation.journey_contract import validate_journey  # noqa: E402
 from factonio.harness import schema as hs  # noqa: E402
 from factonio.harness.check import journey_probe_errors  # noqa: E402
 from factonio.harness.journey_eval import evaluate_journeys  # noqa: E402
+from factonio.harness.reports import journey_loosening  # noqa: E402
+from factonio.harness.schema_parts.glob_fields import any_match  # noqa: E402
 
 PROBE = PLUGIN_ROOT / "tools" / "journeys" / "cold_sidebar_probe.py"
 PROPOSAL = PLUGIN_ROOT / "docs" / "examples" / "journey-contracts" / "factonio-cold-sidebar.json"
@@ -111,13 +113,34 @@ class TestColdSidebarProposal(unittest.TestCase):
                           "factonio.sidebar.cold.concurrent-batch": ("completion", 8)})
         self.assertEqual(journey_probe_errors(PLUGIN_ROOT, [hook]), [])
 
-    def test_the_live_harness_stays_valid_and_carries_no_journey_contract(self) -> None:
+    def test_the_live_harness_runs_the_example_hook_required_exclusive_within_600_s(self) -> None:
         live = json.loads((PLUGIN_ROOT / ".factonio" / "harness.json").read_text(encoding="utf-8"))
         self.assertEqual(hs.validate_manifest(live), [])
-        self.assertEqual([h["name"] for h in live["hooks"] if (h.get("report") or {}).get("parser") == "journey_perf"],
-                         [])
-        self.assertEqual(hs.validate_manifest({**live, "hooks": [*live["hooks"], _proposal()]}), [],
-                         "the proposal must be adoptable into the live Harness as-is")
+        [hook] = [h for h in live["hooks"] if (h.get("report") or {}).get("parser") == "journey_perf"]
+        example = _proposal()
+        self.assertEqual({k: v for k, v in hook.items() if k not in ("exclusive", "timeout")}, example,
+                         "the live hook is the documented example, contracts field for field")
+        self.assertEqual((hook["name"], hook["kind"], hook["optional"], hook["exclusive"], hook["timeout"]),
+                         ("journeys-cold-sidebar", "custom", False, True, 600))
+        self.assertEqual(hook["command"], "python3 tools/journeys/cold_sidebar_probe.py --scale proposal "
+                                          "--out build/factonio/journeys/cold-sidebar.json")
+        self.assertIn("synthetic proxy", hook["description"])
+        self.assertIn("neither a real-history nor an Electron render guarantee", hook["description"])
+        for j in hook["report"]["journeys"]:
+            with self.subTest(j["id"]):
+                self.assertNotIn("ceiling", j)
+                self.assertEqual((j["samples"], j["workload"]["scale"]), (
+                    {"min": 10, "warmup": 1, "max_failures": 0, "timeout_ms": 30000}, CONTRACT_SCALE))
+
+    def test_raising_a_live_target_is_journey_loosening(self) -> None:
+        hooks = json.loads((PLUGIN_ROOT / ".factonio" / "harness.json").read_text(encoding="utf-8"))["hooks"]
+        raised = json.loads(json.dumps(hooks))
+        for j in next(h for h in raised if h["name"] == "journeys-cold-sidebar")["report"]["journeys"]:
+            j["target"] = 2001
+        self.assertEqual(journey_loosening(hooks, hooks, [], match=any_match), [])
+        self.assertEqual(journey_loosening(hooks, raised, [], match=any_match), [
+            {"hook": "journeys-cold-sidebar", "journey": i, "reason": "raises `target` from 2000 to 2001 ms"}
+            for i in IDS])
 
 
 class TestColdSidebarStrictBound(unittest.TestCase):

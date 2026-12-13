@@ -287,6 +287,9 @@ class TestDogfoodSchemaV4Harness(unittest.TestCase):
             "desktop-structure": ("static_check", False, {"parser": "sarif", "path": "build/factonio/structure-js.sarif"}),
             "o11y-traces": ("o11y_check", False, {"parser": "otel_traces", "path": "build/factonio/o11y/spans.json",
                                                   "required_attributes": ["service.name", "factonio.phase"]}),
+            "journeys-cold-sidebar": ("custom", False, json.loads(
+                (PLUGIN_ROOT / "docs" / "examples" / "journey-contracts" / "factonio-cold-sidebar.json")
+                .read_text(encoding="utf-8"))["report"]),
         })
         self.assertIn("build", self.manifest["regenerable_dirs"])
 
