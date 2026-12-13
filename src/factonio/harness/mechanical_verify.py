@@ -15,6 +15,7 @@ from ..foundation.git_cli import clean_git_env
 from ..foundation.ports import EnvRunnerError, EnvSession
 from ..foundation.validators import validate_full_sha
 from ..foundation.vocabulary import HOLDOUT_REDACTED, contains_holdout_reference
+from .journey_acceptance import accept_journey_loosening, accepted_digests
 from .journey_receipt import journey_receipt_fields
 from .approval import HarnessApprovalError, require_harness_approved, resolve_approval_key
 from .read_only_probes import read_only_commands
@@ -30,7 +31,7 @@ from .mechanical_checks import (
     resolve_holdout_scope,
     supported_kwargs,
 )
-from .loosening import committed_text, existed_at
+from .loosening import accepted_head, committed_text, existed_at
 from .runtime import (
     CONTAINER_RUNNER,
     ProgressCallback,
@@ -92,6 +93,7 @@ _GATE_LOOSENED_BEFORE_RUN = (f"The {HARNESS_DIR_NAME}/ gate is loosened vs the b
                              "closed before setup_command, Doctor, hooks and read-only probes")
 _NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
 PathSpellings = tuple[str, ...]
+_Progress = tuple[Optional[ProgressCallback], Optional[str], Optional[Mapping[str, Any]]]  # + approval key, acceptance
 MAX_SUBMODULE_SCAN = 50
 MAX_LFS_SCAN_FILES = 4000
 MAX_LFS_POINTER_PATHS = 20
@@ -538,7 +540,7 @@ def _raw_failure_text(chk: dict[str, Any]) -> list[str]:
 
 
 def _harness_result(work: Path, base_ref: str, public: tuple[PathSpellings, PathSpellings],
-                    progress_cb: Optional[ProgressCallback] = None, approval_key: Optional[str] = None,
+                    progress: _Progress = (None, None, None),
                     runner_session: Optional[EnvSession] = None, cache_root: Optional[str] = None) -> dict[str, Any]:
     """`check_harness` (schema, Doctor, every hook, read-only probes, formal specs, gate loosening vs ``base_ref``) in ``work``,
     approved under the registered checkout's ``approval_key`` (never the throwaway clone's path), in ``runner_session``
@@ -547,9 +549,11 @@ def _harness_result(work: Path, base_ref: str, public: tuple[PathSpellings, Path
     hidden = public[1]
     checker = facade().check_harness
     chk = checker(str(work), run_doctor=True, run_hooks=True, run_read_only_probes=True, base_ref=base_ref,
-                  progress_cb=progress_cb, **supported_kwargs(checker, parallel_hooks=True, approval_key=approval_key,
+                  progress_cb=progress[0], **supported_kwargs(checker, parallel_hooks=True, approval_key=progress[1],
                                                               run_setup=False, runner_session=runner_session,
-                                                              cache_root=cache_root))
+                                                              cache_root=cache_root,
+                                                              **({"accepted_journey_loosening": progress[2]}
+                                                                 if progress[2] else {})))
     flags = harness_flags(chk)
     required, results = hook_evidence(chk, timings=True, worktree_paths=public[0], hidden=hidden)
     removed = _removed_harness_files(work, base_ref)
@@ -686,8 +690,8 @@ def _run_setup(work: Path, sha: str, plan: dict[str, Any], public: tuple[PathSpe
 
 
 def _ref_tamper_gate(work: Path, ref: str, hidden: tuple[str, ...],
-                     stage: str = f"after setup_command broke git metadata or made {HARNESS_DIR_NAME}/ unreadable"
-                     ) -> dict[str, Any]:
+                     stage: str = f"after setup_command broke git metadata or made {HARNESS_DIR_NAME}/ unreadable",
+                     accepted: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Gate loosening of ``work`` against ``ref``; loosened (fail closed) when setup broke ``work``'s git metadata
     (e.g. deleted or re-initialised ``.git``) or permissions so ``ref`` can no longer be compared. The exception text
     names the temp worktree path, so it is never surfaced."""
@@ -696,7 +700,8 @@ def _ref_tamper_gate(work: Path, ref: str, hidden: tuple[str, ...],
     except (ValueError, OSError):
         why = f"Gate loosening: could not compare {HARNESS_DIR_NAME}/ against {ref} {stage}"
         return {"checked": False, "loosened": True, "findings": [public_error(why, hidden)]}
-    return _gate(loosening, _removed_harness_files(work, ref), hidden)
+    head = accepted_head(work, loosening) if accepted else None
+    return _gate(accept_journey_loosening(loosening, accepted, head_sha=head), _removed_harness_files(work, ref), hidden)
 
 
 def _tamper_gate(work: Path, refs: tuple[str, ...], hidden: tuple[str, ...]) -> dict[str, Any]:
@@ -737,12 +742,12 @@ def _base_moved(work: Path, base_ref: str, base_sha: str, who: str) -> Optional[
 def _run_in_worktree(root: Path, work: Path, sha: str, refs: tuple[str, str, str],
                      scenario_info: tuple[Optional[list[dict[str, Any]]], tuple[str, ...]],
                      worktree_paths: PathSpellings, progress_cb: Optional[ProgressCallback] = None,
-                     approval_key: Optional[str] = None) -> dict[str, Any]:
+                     approval_key: Optional[str] = None, accepted: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """`_run_checks` plus the ``git_advisories`` of the pristine checkout (inspected before any repository command
     runs); their remediation hints are appended to ``public_errors`` only when Mechanical Verification already failed,
     the uninitialized-submodule hint only on `submodule_failure_evidence`. The private raw failure text is dropped."""
     advisories = _detect_git_advisories(work)
-    result = _run_checks(root, work, sha, refs, scenario_info, worktree_paths, progress_cb, approval_key)
+    result = _run_checks(root, work, sha, refs, scenario_info, worktree_paths, (progress_cb, approval_key, accepted))
     raw = result.pop("_raw_failure_text", [])
     result["git_advisories"] = advisories
     if result["mechanical_checks"]["ok"] is not True and result["public_errors"]:
@@ -772,11 +777,11 @@ _RUNTIME_FAILED = "Harness runtime session failed ({}); " + _FAILED_CLOSED
 
 
 def _harness_flags(work: Path, base_ref: str, result: dict[str, Any], public: tuple[PathSpellings, PathSpellings],
-                   progress: tuple[Optional[ProgressCallback], Optional[str]],
-                   session: Optional[EnvSession] = None, cache_root: Optional[str] = None) -> dict[str, bool]:
+                   progress: _Progress, session: Optional[EnvSession] = None,
+                   cache_root: Optional[str] = None) -> dict[str, bool]:
     """`_harness_result` merged into ``result``; its harness flags. ``public`` is ``(worktree_paths, hidden)``,
-    ``progress`` ``(progress_cb, approval_key)``."""
-    harness = _harness_result(work, base_ref, public, progress[0], progress[1], session, cache_root)
+    ``progress`` ``(progress_cb, approval_key, accepted journey loosening)``."""
+    harness = _harness_result(work, base_ref, public, progress, session, cache_root)
     flags: dict[str, bool] = harness.pop("flags")
     result.update(harness)
     return flags
@@ -784,12 +789,12 @@ def _harness_flags(work: Path, base_ref: str, result: dict[str, Any], public: tu
 
 def _checks_in_session(work: Path, sha: str, refs: tuple[str, str, str], plan: Optional[dict[str, Any]],
                        result: dict[str, Any], public: tuple[PathSpellings, PathSpellings],
-                       progress: tuple[Optional[ProgressCallback], Optional[str]], session: EnvSession,
+                       progress: _Progress, session: EnvSession,
                        cache_root: Optional[str] = None) -> Optional[dict[str, bool]]:
     """Setup (when ``plan``) then `check_harness` in ``work``, both in ``session`` (whose startup `open_runner_session`
     already proved left the clone untouched): the harness flags, or ``None`` once ``result`` records a startup that
     moved the pinned base or a setup that failed closed (still reporting what they loosened, read-only on the host).
-    ``public`` is ``(worktree_paths, hidden)``, ``progress`` ``(progress_cb, approval_key)``; setup, hooks and
+    ``public`` is ``(worktree_paths, hidden)``, ``progress`` ``(progress_cb, approval_key, acceptance)``; setup, hooks and
     probes share ``cache_root``."""
     _, base_ref, base_sha = refs
     hidden = public[1]
@@ -810,7 +815,7 @@ def _checks_in_session(work: Path, sha: str, refs: tuple[str, str, str], plan: O
 
 def _checks_in_runner(work: Path, sha: str, refs: tuple[str, str, str], plan: Optional[dict[str, Any]],
                       result: dict[str, Any], public: tuple[PathSpellings, PathSpellings],
-                      progress: tuple[Optional[ProgressCallback], Optional[str]], manifest: Any
+                      progress: _Progress, manifest: Any
                       ) -> Optional[dict[str, bool]]:
     """`_checks_in_session` in ONE runner session of ``manifest``'s runtime and ONE `cache_root_scope` root keyed by
     the registered checkout's approval key, both closed before the clone is removed; a
@@ -838,31 +843,31 @@ def _valid_manifest(info: dict[str, Any]) -> bool:
 
 def _run_checks(root: Path, work: Path, sha: str, refs: tuple[str, str, str],
                 scenario_info: tuple[Optional[list[dict[str, Any]]], tuple[str, ...]],
-                worktree_paths: PathSpellings, progress_cb: Optional[ProgressCallback] = None,
-                approval_key: Optional[str] = None) -> dict[str, Any]:
+                worktree_paths: PathSpellings, progress: _Progress = (None, None, None)) -> dict[str, Any]:
     """``refs`` is ``(base_ref on the registered checkout, the same base pinned in the clone, base_sha)``. Nothing
-    runs in ``work`` unless the owner approved its command digest under ``approval_key``; an invalid manifest opens
-    no runner session (`check_harness` reports why and runs nothing)."""
+    runs in ``work`` unless the owner approved its command digest under ``progress[1]`` (the approval key); an invalid
+    manifest opens no runner session (`check_harness` reports why and runs nothing). ``progress[2]`` is the owner's
+    accepted journey loosening (`journey_acceptance.accepted_digests`)."""
     scenarios, hidden = scenario_info
     root_base, base_ref, base_sha = refs
     info = discover_harness(work)
     result = _base_result(harness_present=bool(info.get("present")), scenarios=scenarios)
     result.update(ran=True, changed_files=_changed_files(root, root_base, sha), pure_core_globs=_pure_core_globs(info))
-    gate = _ref_tamper_gate(work, base_ref, hidden, stage=_UNCOMPARABLE_BEFORE_RUN)
+    gate = _ref_tamper_gate(work, base_ref, hidden, stage=_UNCOMPARABLE_BEFORE_RUN, accepted=progress[2])
     if gate["loosened"]:  # before approval and setup_command: a loosened gate runs zero repository commands
         return _setup_failed(result, _GATE_LOOSENED_BEFORE_RUN, hidden, gate)
     plan = _setup_plan(info)
-    unapproved = _approval_failure(work, info, plan, approval_key) if info.get("mode") != "absent" else None
+    unapproved = _approval_failure(work, info, plan, progress[1]) if info.get("mode") != "absent" else None
     if unapproved is not None:
         return _unapproved(result, unapproved, hidden)
     flags: dict[str, bool] = {}
     if info.get("mode") == "absent":
         result.update(_absent_harness_result(work, base_ref, hidden))
     elif not _valid_manifest(info):
-        flags = _harness_flags(work, base_ref, result, (worktree_paths, hidden), (progress_cb, approval_key))
+        flags = _harness_flags(work, base_ref, result, (worktree_paths, hidden), progress)
     else:
-        checked = _checks_in_runner(work, sha, refs, plan, result, (worktree_paths, hidden),
-                                    (progress_cb, approval_key), info["manifest"])
+        checked = _checks_in_runner(work, sha, refs, plan, result, (worktree_paths, hidden), progress,
+                                    info["manifest"])
         if checked is None:
             return result
         flags = checked
@@ -885,6 +890,7 @@ def run_mechanical_verify_local(
     timeout: int = DEFAULT_HOOK_TIMEOUT,
     unit: Optional[str] = None,
     progress_cb: Optional[ProgressCallback] = None,
+    accepted_journey_loosening: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Mechanical Verification local checks of exactly ``head_sha`` in a throwaway private clone of the registered checkout.
 
@@ -907,7 +913,8 @@ def run_mechanical_verify_local(
     The harness at ``head_sha`` runs only when the owner approved its command digest under the registered
     checkout's approval key (`resolve_approval_key`); otherwise Mechanical Verification fails closed before ``setup_command``.
     ``progress_cb`` (optional, best effort) receives the public per-hook progress events of `run_harness_hooks`; a run
-    that checked out the commit records its monotonic wall ``duration_s`` on ``mechanical_checks``.
+    that checked out the commit records its monotonic wall ``duration_s`` on ``mechanical_checks``. Journey loosening
+    is accepted only by an ``accepted_journey_loosening`` owner acceptance bound to exactly this base and head commit.
     """
     clean_unit = optional_unit_slug(unit)
     validate_timeout(timeout)
@@ -943,7 +950,8 @@ def run_mechanical_verify_local(
         return _scrub_worktree_paths(_with_checkout_root(failed, run), worktree_paths, scenario_info[1])
     try:
         result = _run_in_worktree(root, wt, sha, (ref, pinned, base_sha), scenario_info, worktree_paths,
-                                  progress_cb, approval_key)
+                                  progress_cb, approval_key,
+                                  accepted_digests(accepted_journey_loosening, base_sha=base_sha, head_sha=sha))
     finally:
         cleaned = remove_private_checkout(run)
     result = _with_checkout_root(result, run)

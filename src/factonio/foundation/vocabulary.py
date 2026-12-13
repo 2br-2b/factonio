@@ -55,6 +55,10 @@ WORK_ROOT_WARNING = "throwaway checkout root unusable; using the system temp dir
 MECHANICAL_VERIFY_DECISION = "mechanical_verify"
 # Every decision name a reader accepts: the canonical one, then the historical pre-rename `trail.db` name.
 MECHANICAL_VERIFY_DECISIONS: tuple[str, ...] = (MECHANICAL_VERIFY_DECISION, "deterministic_verify")
+# `trail.db` decision name of an owner's exact acceptance of one Change's journey-contract loosening (reserved).
+JOURNEY_ACCEPTANCE_DECISION = "journey_contract_acceptance"
+JOURNEY_ACCEPTANCE_SCHEMA_VERSION = 1
+JOURNEY_ACCEPTANCE_ACTOR = "cli"  # only the owner CLI writes one
 WORKSTREAM_MODES: tuple[str, ...] = ("feature", "bug", "quick", "refactor", "perf", "investigate")
 # Global `otlp_export` setting: which live pipeline-trace sinks run (`off` is the default).
 OTLP_EXPORT_MODES: tuple[str, ...] = ("off", "file", "http", "both")

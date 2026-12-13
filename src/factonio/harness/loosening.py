@@ -36,7 +36,7 @@ from .stateful_core import (
 from .storage import storage_commands, storage_repo_facts, warm_cache_facts
 from .loosening_parts.gate_rules import (
     canonical_runtime, canonical_setup, dep_tree_loosening, gate_code_health_hook_findings, gate_doctor_findings,
-    gate_flake_runs_findings, gate_formal_hook_findings, gate_hook_command_findings, gate_journey_findings,
+    journey_pinned_paths, gate_flake_runs_findings, gate_formal_hook_findings, gate_hook_command_findings, gate_journey_findings,
     gate_mutation_hook_findings,
     gate_report_hook_findings, gate_required_hook_findings, gate_runtime_findings, gate_sensitivity_probe_findings,
     gate_setup_command_findings, gate_visual_hook_findings, gate_watched_files_findings,
@@ -57,7 +57,7 @@ from .loosening_parts.committed_state import (
     live_covered_digest as live_covered_digest, live_covered_entry as live_covered_entry,
     live_inventory as live_inventory, live_regular_oid as live_regular_oid, live_symlinks as live_symlinks,
     live_walk_exposes as live_walk_exposes, merge_baseline_changes as merge_baseline_changes,
-    merge_gate as merge_gate, parse_committed_renames as parse_committed_renames,
+    merge_gate as merge_gate, parse_committed_renames as parse_committed_renames, pinned_input_drift,
     stale_formal_spec_message as stale_formal_spec_message, symlink_breaks_contract as symlink_breaks_contract,
     worktree_differs as worktree_differs,
 )
@@ -96,6 +96,21 @@ def baseline_gates(root: Path, sha: str, *, strict: bool = False) -> Optional[di
         "dep_cache": canonical_dep_cache(manifest),
         "gap_waivers": canonical_gap_waivers(manifest),
     }
+
+
+def accepted_head(root: Path, gate: Mapping[str, Any]) -> Optional[str]:
+    """``root``'s live ``HEAD`` while every journey ``probe`` / ``fixtures`` path pinned by the harness at the gate's
+    base, at ``HEAD`` or live is exactly as committed at ``HEAD`` (`pinned_input_drift`), else ``None`` (also when that
+    cannot be read): an owner's journey acceptance never covers what a Doctor command or hook rewrote."""
+    head, base = head_commit(root), gate.get("base_commit")
+    if not head or not isinstance(base, str):
+        return None
+    try:
+        pins = journey_pinned_paths(discover_harness(root)["hooks"],
+                                    *((baseline_gates(root, sha) or {}).get("hooks") or [] for sha in (base, head)))
+        return None if pinned_input_drift(root, head, pins) else head
+    except (ValueError, OSError):
+        return None
 
 
 def canonical_dep_cache(manifest: Any) -> Any:

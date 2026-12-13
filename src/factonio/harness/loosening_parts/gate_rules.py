@@ -8,7 +8,7 @@ import functools
 import json
 from typing import Any, Callable, Iterable, Mapping, Optional, TypeGuard
 
-from ..reports import declared_journeys, journey_loosening, report_loosening
+from ..reports import declared_journeys, journey_loosening, pinned_paths, report_loosening
 from ..schema import (
     any_match, frozen_baseline_globs, normalize_setup_steps, positive_int, str_list, valid_flake_runs, valid_max_diff,
     valid_percent, valid_positive_number, validate_runtime,
@@ -322,6 +322,11 @@ def gate_journey_findings(result: dict[str, Any], baseline_hooks: list[Any], liv
         result["loosened_journeys"].append(finding)
         result["findings"].append(f"Gate loosening: journey {finding['journey']!r} of hook {finding['hook']!r} "
                                   f"{finding['reason']} (vs {short})")
+
+
+def journey_pinned_paths(*hook_lists: Iterable[Any]) -> list[str]:
+    """The ``probe`` / ``fixtures`` globs of every valid journey declared in any of ``hook_lists``, deduplicated."""
+    return pinned_paths(*(c for hooks in hook_lists for _, c in declared_journeys(hooks)[0].values()))
 
 
 def gate_flake_runs_findings(result: dict[str, Any], baseline_hooks: list[Any],

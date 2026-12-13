@@ -1451,5 +1451,123 @@ class TestGapWaiverApproval(unittest.TestCase):
             self.assertEqual(_markers(marks), ["doctor", "hook"])
 
 
+class TestJourneyLooseningAcceptanceCli(unittest.TestCase):
+    """`hermes factonio harness approve --accept-journey-loosening` (owner context: `isolated_hermes_home`)."""
+
+    def _repo(self, home: Path) -> tuple[Path, str, str]:
+        from tests._mechanical_verify import _register_repo
+        from tests.test_journey_receipts import _journey_feature_repo
+
+        repo, base, _ = _journey_feature_repo(home)
+        _register_repo(repo)
+        _git(repo, "checkout", "-q", "-b", "relax")
+        path = repo / ".factonio/harness.json"
+        path.write_text(path.read_text().replace('"target": 2000', '"target": 2500'))
+        return repo, base, _commit_all(repo, "relax the target")
+
+    def _rows(self) -> list[dict[str, Any]]:
+        from factonio.trail import query_decisions_by_name
+
+        return query_decisions_by_name("journey_contract_acceptance")
+
+    def test_accepts_once_binds_the_exact_change_and_approves_the_head(self):
+        from factonio.harness import get_harness_approval_status, read_harness_at_ref, compute_harness_command_digest
+        from factonio.harness.journey_acceptance import journey_findings_digest
+
+        with isolated_hermes_home() as home:
+            repo, base, head = self._repo(home)
+            run = harness_cli()
+            argv = ("harness", "approve", "acme/svc", "--ref", head, "--base", "main", "--accept-journey-loosening",
+                    "--why", "owner relaxes the bound", "--json")
+            code, out, err = run(*argv)
+            self.assertEqual(code, 0, out + err)
+            res = json.loads(out)
+            entry = {"hook": "journeys", "journey": "app.cold-open", "reason": "raises `target` from 2000 to 2500 ms"}
+            digest = compute_harness_command_digest(*read_harness_at_ref(repo, head)[:2])[0]
+            self.assertEqual((res["approved"], res["approved_digest"], res["commit"]), (True, digest, head))
+            self.assertEqual(res["journey_acceptance"]["status"], "written")
+            [row] = self._rows()
+            self.assertEqual((row["actor"], row["why"], row["decision"], row["phase"]),
+                             ("cli", "owner relaxes the bound", "journey_contract_acceptance", "harness"))
+            self.assertEqual(row["evidence"], {
+                "schema_version": 1, "repo": "acme/svc", "base_sha": base, "head_sha": head,
+                "findings_digest": journey_findings_digest([entry]), "loosened_journeys": [entry],
+                "approval_digest": digest})
+            self.assertEqual(get_harness_approval_status("acme/svc")["approved_digest"], digest)
+            code, out, _ = run(*argv[:2], str(repo), *argv[3:])  # the registered checkout path names it too
+            self.assertEqual((code, json.loads(out)["journey_acceptance"]["status"]), (0, "existing"))
+            self.assertEqual(len(self._rows()), 1)
+            code, out, _ = run(*argv[:-1])
+            self.assertEqual(code, 0)
+            self.assertIn("journey loosening accepted: " + row["id"], out)
+            self.assertIn("app.cold-open [journeys]: raises `target`", out)
+
+    def test_refusals_write_nothing(self):
+        from factonio.harness import get_harness_approval_status
+
+        with isolated_hermes_home() as home:
+            repo, _, head = self._repo(home)
+            run = harness_cli()
+            base_args = ("harness", "approve", "acme/svc", "--ref", head, "--base", "main", "--accept-journey-loosening")
+            _write(repo, "svc/core.py", "X = 2\n")
+            product = _commit_all(repo, "a product change too")
+            _git(repo, "checkout", "-q", "main")
+            approved = get_harness_approval_status("acme/svc")["approved_digest"]
+            cases = {
+                "blank why": (*base_args, "--why", "  "), "no why": base_args,
+                "unresolved head": ("harness", "approve", "acme/svc", "--ref", "f" * 40, "--base", "main",
+                                    "--accept-journey-loosening", "--why", "w"),
+                "abbreviated head": ("harness", "approve", "acme/svc", "--ref", head[:12], "--base", "main",
+                                     "--accept-journey-loosening", "--why", "w"),
+                "unresolved base": ("harness", "approve", "acme/svc", "--ref", head, "--base", "nope",
+                                    "--accept-journey-loosening", "--why", "w"),
+                "no base": ("harness", "approve", "acme/svc", "--ref", head, "--accept-journey-loosening", "--why", "w"),
+                "no loosening": ("harness", "approve", "acme/svc", "--ref", _git(repo, "rev-parse", "main").strip(),
+                                 "--base", "main", "--accept-journey-loosening", "--why", "w"),
+                "product change": ("harness", "approve", "acme/svc", "--ref", product, "--base", "main",
+                                   "--accept-journey-loosening", "--why", "w"),
+                "unregistered": ("harness", "approve", str(home), "--ref", head, "--base", "main",
+                                 "--accept-journey-loosening", "--why", "w"),
+                "with revoke": (*base_args, "--why", "w", "--revoke"),
+                "why without accept": ("harness", "approve", "acme/svc", "--why", "w"),
+            }
+            before = sorted(p.relative_to(home) for p in home.rglob("*") if "trail.db" not in p.name)
+            for label, argv in cases.items():
+                with self.subTest(label):
+                    code, out, err = run(*argv, "--json")
+                    self.assertEqual(code, 1, out + err)
+                    self.assertFalse(json.loads(out)["ok"])
+            self.assertIn("outside .factonio/", run(*cases["product change"], "--json")[1])
+            self.assertIn("svc/core.py", run(*cases["product change"], "--json")[1])
+            self.assertIn("nothing to accept", run(*cases["no loosening"], "--json")[1])
+            self.assertEqual(self._rows(), [])
+            self.assertEqual(get_harness_approval_status("acme/svc")["approved_digest"], approved)
+            self.assertEqual(sorted(p.relative_to(home) for p in home.rglob("*") if "trail.db" not in p.name), before)
+
+    def test_every_worker_origin_is_refused_with_zero_writes(self):
+        from factonio.config import config
+        from factonio.harness.approval import HarnessOwnerOnlyError
+        from factonio.repos.journey_acceptance import accept_journey_loosening_change
+
+        with isolated_hermes_home() as home:
+            _, _, head = self._repo(home)
+            run = harness_cli()
+            before = sorted(p.relative_to(home) for p in home.rglob("*"))
+            for label, env, ancestors in (("kanban task", {"HERMES_KANBAN_TASK": "t_1"}, []),
+                                          ("worker profile", {"HERMES_PROFILE": "factonio"}, []),
+                                          ("workspace", {"HERMES_KANBAN_WORKSPACE": "/w"}, []),
+                                          ("ancestor", {}, [{"HERMES_KANBAN_TASK": "t_1"}])):
+                with self.subTest(label), mock.patch.dict(os.environ, env), \
+                        mock.patch.object(config, "_ancestor_environs", return_value=ancestors):
+                    code, out, _ = run("harness", "approve", "acme/svc", "--ref", head, "--base", "main",
+                                       "--accept-journey-loosening", "--why", "w", "--json")
+                    self.assertEqual(code, 1)
+                    self.assertIn("owner-only", json.loads(out)["error"])
+                    with self.assertRaises(HarnessOwnerOnlyError):
+                        accept_journey_loosening_change("acme/svc", ref=head, base_ref="main", why="w")
+            self.assertEqual(sorted(p.relative_to(home) for p in home.rglob("*")), before)
+            self.assertEqual(self._rows(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,7 @@ from ..foundation.store_kanban import (
     table_columns,
     task_workstream,
 )
-from ..trail import find_active_spawn_verify, query_decisions_by_name_safe
+from ..trail import find_active_spawn_verify, journey_acceptances, query_decisions_by_name_safe
 from ..trail.countersign import (
     COUNTERSIGN_VERDICTS,
     countersign_covers,
@@ -44,7 +44,9 @@ from ..verification.panel import (
     verdict_bucket,
 )
 from ..verification.formal import validate_mechanical_verify_receipt
-from ..harness.journey_receipt import is_journey_receipt, journey_receipt_errors, receipt_base_ref
+from ..harness.journey_receipt import (
+    acceptance_receipt_errors, claims_acceptance, is_journey_receipt, journey_receipt_errors, receipt_base_ref,
+)
 from ..foundation.vocabulary import (
     BEHAVIOR_CHECK_MODES_MECHANICAL_ONLY,
     INACTIVE_CARD_STATUSES,
@@ -536,12 +538,14 @@ def journey_receipt_refusal(full_repo: str, change_id: Any, heads: Sequence[Any]
     """Why the latest journey Mechanical Verification receipt of (repo, Change) at one of ``heads`` forbids landing
     today against the current base commit (`_current_base_commit`, from ``cwd``) (`journey_receipt_errors`: stale, malformed
     or failed journey evidence, or an unresolvable base); unreadable receipts refuse. A newer receipt without journey
-    fields (a CI-blocked rerun) never hides it. ``None`` when every such receipt is fresh or none carries journey
-    evidence (legacy receipts are never judged)."""
+    fields (a CI-blocked rerun) never hides it. A receipt recording an owner-accepted journey loosening lands only
+    while that acceptance is still active for its head and bound to the current base (`acceptance_receipt_errors`).
+    ``None`` when every such receipt is fresh or none carries journey evidence (legacy receipts are never judged)."""
     journey: list[dict[str, Any]] = []
     for head in dict.fromkeys(str(h).lower() for h in heads if is_full_sha(h)):
         try:
-            rows = latest_mechanical_verify_receipts(full_repo, change_id, head, only=is_journey_receipt)
+            rows = latest_mechanical_verify_receipts(
+                full_repo, change_id, head, only=lambda ev: is_journey_receipt(ev) or claims_acceptance(ev))
         except ValueError:
             rows = None
         if rows is None:
@@ -551,7 +555,9 @@ def journey_receipt_refusal(full_repo: str, change_id: Any, heads: Sequence[Any]
         return None
     base = _current_base_commit(isinstance(change_id, str), base_branch, cwd)
     for row in journey:
-        errors = journey_receipt_errors(row["evidence"], as_of=utc_today(), base_sha=base)
+        ev = row["evidence"]
+        errors = journey_receipt_errors(ev, as_of=utc_today(), base_sha=base) + acceptance_receipt_errors(
+            ev, journey_acceptances(full_repo, ev.get("head_sha")) if claims_acceptance(ev) else [], base)
         if errors:
             return f"Mechanical Verification receipt {row['id']} cannot land: {errors[0]}"
     return None

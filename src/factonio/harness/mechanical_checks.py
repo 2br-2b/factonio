@@ -13,6 +13,7 @@ from ..foundation.ports import EnvSession
 from ..foundation.vocabulary import redact_holdout_text
 from .approval import resolve_approval_key
 from .check import check_harness
+from .journey_acceptance import ACCEPTED_KEY, valid_acceptance
 from .runtime_parts.fs_primitives import facade, make_tree_writable
 from .runtime_parts.git_repo import resolve_repo
 from .schema import (
@@ -284,12 +285,15 @@ def public_error(text: str, hidden: tuple[str, ...]) -> str:
 def public_gate(gate: Mapping[str, Any], removed: Sequence[str], hidden: tuple[str, ...]) -> dict[str, Any]:
     """``gate`` (a `detect_harness_gate_loosening` result) as public ``{checked, loosened, findings}`` (fail closed:
     ``removed`` harness files or a non-``False`` ``loosened`` count as loosened), plus its scrubbed structured
-    ``loosened_journeys`` only when there are some, so a journey-free result keeps its legacy bytes."""
+    ``loosened_journeys`` only when there are some, so a journey-free result keeps its legacy bytes, and its owner
+    `ACCEPTED_KEY` only while it is well formed and nothing outside the accepted journeys is loosened."""
     findings = [*removed, *(public_error(str(f), hidden) for f in gate.get("findings") or [])]
     out = {"checked": bool(gate.get("checked") or removed),
            "loosened": bool(removed) or gate.get("loosened") is not False, "findings": findings}
     journeys = [{k: public_error(str(e.get(k, "")), hidden) for k in ("hook", "journey", "reason")}
                 for e in gate.get("loosened_journeys") or [] if isinstance(e, Mapping)]
+    if not out["loosened"] and valid_acceptance(gate.get(ACCEPTED_KEY)):
+        out[ACCEPTED_KEY] = dict(gate[ACCEPTED_KEY])
     return {**out, "loosened_journeys": journeys} if journeys else out
 
 

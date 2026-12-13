@@ -525,6 +525,41 @@ def committed_blob_mismatches(root: Path, ref: str, globs: list[str]) -> set[str
     return bad
 
 
+def pinned_input_drift(root: Path, ref: str, globs: list[str]) -> bool:
+    """Whether the live files matching the journey-pinned ``globs`` may differ from commit ``ref``: any
+    `committed_blob_mismatches` (staged, unstaged, hidden, missing or symlinked), a flipped exec bit, or any live
+    entry matching them (untracked or ignored included) that ``ref`` lacks. An unreadable probe or a live tree past
+    `_MAX_LIVE_SCAN` entries counts as drift (fail closed)."""
+    if not globs:
+        return False
+    tree = committed_tree(root, ref)
+    live = _live_matches(root, globs)
+    if tree is None or live is None or committed_blob_mismatches(root, ref, globs) or live - set(tree):
+        return True
+    try:
+        return any(bool(os.lstat(root / rel).st_mode & stat.S_IXUSR) != (mode == "100755")
+                   for rel, (mode, _) in tree.items() if mode in ("100644", "100755") and any_match(globs, rel))
+    except OSError:
+        return True
+
+
+def _live_matches(root: Path, globs: list[str]) -> Optional[set[str]]:
+    """Every live non-directory entry (a directory symlink included) matching ``globs``, outside `.git`; one
+    `os.walk` that never follows links and prunes directories no glob reaches below. None past `_MAX_LIVE_SCAN`."""
+    found: set[str] = set()
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        sub = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        prefix = "" if sub == "." else f"{sub}/"
+        seen += len(dirnames) + len(filenames)
+        if seen > facade()._MAX_LIVE_SCAN:
+            return None
+        links = [n for n in dirnames if os.path.islink(os.path.join(dirpath, n))]
+        found.update(prefix + n for n in [*filenames, *links] if any_match(globs, prefix + n))
+        dirnames[:] = [n for n in dirnames if n != ".git" and n not in links and could_prefix_match(globs, prefix + n)]
+    return found
+
+
 def index_entries(root: Path) -> Optional[dict[str, tuple[str, str]]]:
     """Live index entries (path -> ``(mode, oid)``) read with `ls-files --stage` (no refresh, no lock); a path
     with unmerged stages maps to `("unmerged", "")`; None when the index cannot be read."""

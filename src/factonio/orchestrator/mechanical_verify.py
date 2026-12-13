@@ -17,21 +17,21 @@ from ..verification.formal import (
     mechanical_verify_blocking_reasons,
     validate_mechanical_verify_receipt,
 )
-from ..harness.journey_receipt import is_journey_receipt, journey_receipt_errors, receipt_base_ref, with_journey_fields
+from ..harness.journey_acceptance import ACCEPTED_KEY, acceptance_stamp_line, with_journey_acceptance
+from ..harness.journey_receipt import (
+    acceptance_receipt_errors, claims_acceptance, is_journey_receipt, journey_receipt_errors, receipt_base_ref,
+    with_journey_fields,
+)
 from ..foundation.git_cli import run_git
 from ..repos.forge import change_head_refspec
 from ..repos.git_ops import remote_branch_commit
+from ..trail.loosening_acceptance import journey_acceptances
 from ..harness import DEFAULT_HOOK_TIMEOUT, normalize_setup_receipt, run_mechanical_verify_local
 from ..trail import LiveCheckTracker, find_mechanical_verify_receipt, log_decision, scrub_public
 from ..foundation.validators import is_full_sha, require_clean_str, stamp_token, validate_branch_field, validate_workstream_slug
 from ..foundation.vocabulary import MECHANICAL_VERIFY_DECISION, WORK_ROOT_WARNING
 from .common import facade, mapping_or_empty, optional_unit, unit_field
 from .verify_cards import resolve_verify_target, verification_mode, verify_task_ids
-
-
-# ---------------------------------------------------------------------------
-# Mechanical Verification (local Mechanical Checks + remote CI pre-gate), pinned to head_sha in trail.db
-# ---------------------------------------------------------------------------
 
 MV_RECEIPT_FIELDS = (
     "harness_present", "mechanical_checks", "formal_spec", "gate_loosening", "required_hooks", "hook_results",
@@ -138,8 +138,9 @@ def checkout_root_warnings(receipt: Mapping[str, Any]) -> list[str]:
 
 
 def mv_mode(t: dict[str, Any], receipt: dict[str, Any], has_ui: Any, globs: Any) -> Optional[dict[str, Any]]:
-    """Earned fast path from a passing harnessed receipt (``None`` keeps full verification)."""
-    if receipt.get("status") != "pass" or receipt.get("harness_present") is not True:
+    """Earned fast path from a passing harnessed receipt (``None`` keeps full verification, always after an owner
+    accepted a journey loosening)."""
+    if receipt.get("status") != "pass" or receipt.get("harness_present") is not True or ACCEPTED_KEY in receipt:
         return None
     return derive_fast_path_from_receipt(receipt, rigor=t["rigor"], has_ui=has_ui, pure_core_globs=globs)
 
@@ -172,26 +173,31 @@ def mv_receipt(t: dict[str, Any], ci: dict[str, Any], fields: Mapping[str, Any],
     receipt["unit"] = t["unit"]
     receipt["setup"] = normalize_setup_receipt(fields.get("setup"))
     receipt["watched_file_changes"] = public_watched_files(fields.get("watched_file_changes"))
-    return with_journey_fields(receipt, fields)
+    return with_journey_acceptance(with_journey_fields(receipt, fields), fields)
 
 
 def utc_today() -> date:
     return datetime.now(timezone.utc).date()
 
 
+def mv_current_base(t: dict[str, Any]) -> Optional[str]:
+    """The current base commit: a local branch's ``refs/heads/<base>`` in the registered checkout, else the forge's
+    ``<base>`` read live (`remote_branch_commit`, so a failed base fetch never passes stale evidence or acceptance)."""
+    if not (t["base_branch"] and t["path"] and Path(t["path"]).is_dir()):
+        return None
+    return git_ok(t["path"], ["rev-parse", "--verify", "-q", f"{mv_base_ref(t)}^{{commit}}"]) if t["local"] \
+        else remote_branch_commit(Path(t["path"]), "origin", t["base_branch"])
+
+
 def mv_journey_errors(t: dict[str, Any], receipt: Any) -> list[str]:
-    """Why a stored journey ``receipt`` may not be reused today against the current base commit
-    (`journey_receipt.journey_receipt_errors`): a local branch's ``refs/heads/<base>`` in the registered checkout,
-    else the forge's ``<base>`` read live (`remote_branch_commit`, so a failed base fetch never passes stale
-    evidence); ``[]`` for a legacy receipt."""
-    if not is_journey_receipt(receipt):
+    """Why a stored journey ``receipt`` (or one recording an owner-accepted journey loosening) may not be reused today
+    against `mv_current_base` (`journey_receipt_errors`, `acceptance_receipt_errors`); ``[]`` for a legacy receipt."""
+    accepted = claims_acceptance(receipt)
+    if not is_journey_receipt(receipt) and not accepted:
         return []
-    path = t["path"]
-    base = None
-    if t["base_branch"] and path and Path(path).is_dir():
-        base = git_ok(path, ["rev-parse", "--verify", "-q", f"{mv_base_ref(t)}^{{commit}}"]) if t["local"] \
-            else remote_branch_commit(Path(path), "origin", t["base_branch"])
-    return journey_receipt_errors(receipt, as_of=utc_today(), base_sha=base)
+    base = mv_current_base(t)
+    return journey_receipt_errors(receipt, as_of=utc_today(), base_sha=base) + acceptance_receipt_errors(
+        receipt, journey_acceptances(t["full_repo"], t["head_sha"]) if accepted else [], base)
 
 
 MAX_INLINE_WATCHED_FILES = 50
@@ -269,8 +275,8 @@ def canonical_receipt(receipt: Any) -> dict[str, Any]:
     return out
 
 
-def accepts_progress_cb(runner: Any) -> bool:
-    """Only `run_mechanical_verify_local` or a runner whose signature takes ``progress_cb`` (or ``**kwargs``) gets it, so
+def runner_accepts(runner: Any, name: str) -> bool:
+    """Only `run_mechanical_verify_local` or a runner whose signature takes ``name`` (or ``**kwargs``) gets it, so
     fixed-signature runner stubs keep working unchanged."""
     if runner is run_mechanical_verify_local:
         return True
@@ -278,7 +284,7 @@ def accepts_progress_cb(runner: Any) -> bool:
         params = inspect.signature(runner).parameters.values()
     except (TypeError, ValueError):
         return False
-    return any(p.name == "progress_cb" or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
 
 
 def with_local_duration(fields: Any, duration_s: float) -> Any:
@@ -297,7 +303,11 @@ def mv_local(t: dict[str, Any], *, run_mechanical_checks_fn: Any, timeout: int, 
     if t["pr"] is not None and t["head_sha"] and t["path"] and Path(t["path"]).is_dir():
         fetch_pr_commit(t["path"], t["head_refspec"], t["head_sha"], t["base_branch"])
     runner = run_mechanical_checks_fn or run_mechanical_verify_local
-    extra = {"progress_cb": progress_cb} if progress_cb is not None and accepts_progress_cb(runner) else {}
+    extra = {"progress_cb": progress_cb} if progress_cb is not None and runner_accepts(runner, "progress_cb") else {}
+    accepted = journey_acceptances(t["full_repo"], t["head_sha"])  # only of the live base, never a stale cached one
+    if accepted and runner_accepts(runner, "accepted_journey_loosening"):
+        base = str(mv_current_base(t)).lower()
+        extra["accepted_journey_loosening"] = [c for c in accepted if c["base_sha"] == base]
     started = time.monotonic()
     try:
         fields = runner(t["path"] or t["slug"], head_sha=t["head_sha"], base_ref=mv_base_ref(t),
@@ -481,7 +491,8 @@ def mv_proven_line(receipt: Mapping[str, Any]) -> str:
     ci = mapping_or_empty(receipt.get("ci_gate")).get("status")
     formal = mapping_or_empty(receipt.get("formal_spec")).get("status")
     return (f"- Proven on this head: {passed}/{len(hooks)} required hooks passed (unit tests, lint, type checks and "
-            f"every other declared check), Doctor and read-only probes ok, formal specs `{formal}`, no gate loosening, remote CI "
+            f"every other declared check), Doctor and read-only probes ok, formal specs `{formal}`, "
+            f"{'only owner-accepted journey loosening' if ACCEPTED_KEY in receipt else 'no gate loosening'}, remote CI "
             f"pre-gate `{ci}`\n")
 
 
@@ -519,7 +530,7 @@ def mechanical_verify_sections(gate: Optional[Mapping[str, Any]]) -> tuple[str, 
     diff = (title + "### Mechanical Verification (Passed — Do Not Re-Run)\n" + pin + proven
             + "- Do NOT re-run unit tests, `ruff`, `mypy`, hooks, formal specs or other deterministic checks already "
               "proven on this head. Run a targeted command ONLY to reproduce a specific new bug or counterexample you "
-              "found in the diff.\n" + watched)
+              "found in the diff.\n" + acceptance_stamp_line(receipt) + watched)
     bb = (title + "### Mechanical Verification (Passed — Exploratory Checks Only)\n" + pin + proven
           + "- Do NOT re-run the baseline already proven on this head: the declared Doctor, `.factonio/` hook, read-only probe "
             "and formal-spec commands, run as declared. Execute Exploratory Checks: run EVERY prose scenario, including scenarios "

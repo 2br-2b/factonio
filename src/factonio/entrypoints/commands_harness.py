@@ -257,6 +257,12 @@ def _print_harness_approve(res: dict[str, Any]) -> None:
     print(f"  sha256: {res['digest']}")
     for line in _approval_command_lines(res.get("commands") or {}) or ["  (no auto-executed commands)"]:
         print(line)
+    accepted = res.get("journey_acceptance")
+    if accepted:
+        print(f"  journey loosening accepted: {accepted['decision_id']} ({accepted['status']}) base "
+              f"{accepted['base_sha'][:12]} head {accepted['head_sha'][:12]} digest {accepted['findings_digest'][:12]}")
+        for j in accepted["loosened_journeys"]:
+            print(f"    {j['journey']} [{j['hook']}]: {j['reason']}")
 
 
 _AUDIT_LIST_KEYS = (
@@ -495,6 +501,12 @@ def build_harness_parser(p: Any) -> Any:
                    help="approve: approve the harness committed at this git ref (read with git show; the checkout "
                    "is never touched) instead of the working tree.")
     p.add_argument("--revoke", action="store_true", help="approve: clear the Repository's active approval.")
+    p.add_argument("--accept-journey-loosening", dest="accept_journey_loosening", action="store_true",
+                   help="approve (owner only): with --ref <full head SHA>, --base <ref> and --why, record one reserved "
+                   "journey_contract_acceptance of exactly that head's journey-contract loosening against the base, "
+                   "then approve the head's harness; refused for a head without journey loosening or one that changes "
+                   "any file outside .factonio/ and its journeys' probe / fixtures.")
+    p.add_argument("--why", default=None, help="approve --accept-journey-loosening: the owner's rationale (required).")
     p.add_argument("--evidence", default=None,
                    help="journeys: evaluate this journey_perf evidence file (a regular, non-symlink file of at most "
                    "16 MiB) against the contracts on the checkout HEAD and host UTC day, running nothing; exit 0 "

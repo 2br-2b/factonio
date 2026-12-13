@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import math
 from datetime import date
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from ..foundation.journey_contract import parse_review_date
 from ..foundation.validators import is_full_sha
 from ..foundation.vocabulary import HOLDOUT_REDACTED, contains_holdout_reference, scrub_public
+from .journey_acceptance import ACCEPTED_KEY, valid_acceptance
 
 JOURNEY_RECEIPT_KEYS = ("journey_results", "target_misses", "journey_as_of", "journey_valid_through",
                         "journey_base_sha")
@@ -223,3 +224,34 @@ def journey_receipt_errors(receipt: Any, *, as_of: date, base_sha: Optional[str]
     if failed:
         errors.append(f"journey evidence failed for {', '.join(failed)}")
     return errors
+
+
+def claims_acceptance(receipt: Any) -> bool:
+    """Whether a receipt records `ACCEPTED_KEY` or an unloosened gate that still lists findings (only an owner
+    acceptance may produce one)."""
+    if not isinstance(receipt, Mapping):
+        return False
+    gate = receipt.get("gate_loosening")
+    return ACCEPTED_KEY in receipt or (isinstance(gate, Mapping) and gate.get("loosened") is False
+                                       and bool(gate.get("findings")))
+
+
+def acceptance_receipt_errors(receipt: Any, candidates: Iterable[Any], base_sha: Optional[str]) -> list[str]:
+    """Why a receipt that `claims_acceptance` may not be reused or landed against the current base commit
+    ``base_sha`` (``None``: unresolvable): the acceptance is missing or malformed, no longer an active owner acceptance
+    of its head (`trail.loosening_acceptance.journey_acceptances` ``candidates``) or bound to another base. ``[]`` for any
+    other receipt."""
+    if not claims_acceptance(receipt):
+        return []
+    accepted = receipt.get(ACCEPTED_KEY)
+    if not valid_acceptance(accepted):
+        return [f"{ACCEPTED_KEY} must be exactly {{decision_id, findings_digest}}"]
+    head = str(receipt.get("head_sha") or "").lower()
+    match = next((c for c in candidates if isinstance(c, Mapping) and c.get("decision_id") == accepted["decision_id"]
+                  and c.get("findings_digest") == accepted["findings_digest"] and c.get("head_sha") == head), None)
+    if match is None:
+        return [f"journey loosening acceptance {accepted['decision_id']} is not an active owner acceptance of this head"]
+    if not is_full_sha(base_sha) or match["base_sha"] != str(base_sha).lower():
+        return [f"journey loosening acceptance {accepted['decision_id']} was recorded against base "
+                f"{match['base_sha'][:12]}, not the current base"]
+    return []

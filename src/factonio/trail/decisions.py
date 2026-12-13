@@ -24,6 +24,7 @@ from ..foundation.vocabulary import (
     BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY,
     BEHAVIOR_CHECK_MODES_MECHANICAL_ONLY,
     HOLDOUT_REDACTED,
+    JOURNEY_ACCEPTANCE_DECISION,
     MECHANICAL_VERIFY_DECISIONS,
     TRAIL_SIGNALS,
     canonical_or_legacy,
@@ -82,6 +83,8 @@ RESERVED_SYSTEM_DECISIONS: frozenset[str] = frozenset({
     "bootstrap_verify", "update_repo", "issue_intake_triage", "issue_intake_verify_fix", "skill_eval",
     # Owner-only: written by the countersign CLI / Desktop action (`trail.countersign`), never by an agent tool.
     "countersign_rejection",
+    # Owner-only: written by `hermes factonio harness approve --accept-journey-loosening`, never by an agent tool.
+    JOURNEY_ACCEPTANCE_DECISION,
     # Written only by the role-drift guard in the worker's `pre_tool_call` hook (`entrypoints.agent_tools`).
     "role_drift",
 })

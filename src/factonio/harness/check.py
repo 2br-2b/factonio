@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from ..foundation.ports import EnvRunnerError, EnvSession, ReportConfig
 from .approval import HarnessApprovalError, require_harness_approved, resolve_approval_key
+from .journey_acceptance import accept_journey_loosening
 from .read_only_probes import read_only_commands, run_read_only_probes
 from .reports import evaluate_evidence_file, report_config
 from .loosening import (
+    accepted_head,
     audit_formal_invariants,
     detect_harness_gate_loosening,
     frozen_contract_gate,
@@ -270,10 +272,11 @@ def check_harness(
     repo_spec: str, *, run_doctor: bool = False, run_hooks: bool = False, base_ref: Optional[str] = None,
     run_read_only_probes: bool = False, progress_cb: Optional[ProgressCallback] = None, parallel_hooks: bool = False,
     approval_key: Optional[str] = None, run_setup: bool = True, runner_session: Optional[EnvSession] = None,
-    cache_root: Optional[str] = None,
+    cache_root: Optional[str] = None, accepted_journey_loosening: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Validate presence, required sections, manifest schema (v2 / v3), live globs, `formal_spec` staleness and
-    gate loosening vs ``base_ref`` (default ``HEAD``); optionally run Doctor/hooks (concurrently with
+    gate loosening vs ``base_ref`` (default ``HEAD``; journey loosening the owner accepted exactly, per
+    `accepted_gate` of ``accepted_journey_loosening``, does not block); optionally run Doctor/hooks (concurrently with
     ``parallel_hooks``) and the read-only probes, preceded (``run_setup``) by the schema-v3 ``setup_steps``. Edits to
     ``watched_files`` vs the base are reported as non-blocking ``watched_file_changes`` + a warning.
     ``progress_cb`` receives `run_harness_hooks`'s best-effort
@@ -285,7 +288,7 @@ def check_harness(
     opened by `check_execute`)."""
     target = resolve_repo(repo_spec)
     root: Path = target["path"]
-    gate = detect_harness_gate_loosening(root, base_ref)
+    gate = accepted_gate(root, detect_harness_gate_loosening(root, base_ref), accepted_journey_loosening)
     info = discover_harness(root)
     errors: list[str] = []
     warnings: list[str] = []
@@ -324,7 +327,7 @@ def check_harness(
                         errors, warnings, runner_session)
     if executes:
         formal = recheck_formal_invariants(root, info, harness_base, formal, errors, warnings)
-        gate = recheck_gate(root, base_ref, gate, pre_sha, pre_frozen)
+        gate = accepted_gate(root, recheck_gate(root, base_ref, gate, pre_sha, pre_frozen), accepted_journey_loosening)
     if gate["loosened"]:
         errors.extend(gate["findings"])
     watched = watched_file_warnings(gate, warnings)
@@ -417,6 +420,13 @@ def check_storage(root: Path, manifest: Any, approval_key: str, schema_invalid: 
 POST_EXECUTION_FORMAL_ERROR = "formal_spec post-execution re-check failed: repository files became unreadable"
 POST_EXECUTION_GATE_ERROR = (f"Gate loosening: could not re-check {HARNESS_DIR_NAME}/ against the base after Doctor, "
                              "hooks or read-only probes ran (git metadata or harness files became unreadable)")
+
+
+def accepted_gate(root: Path, gate: dict[str, Any], accepted: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """`accept_journey_loosening` of ``gate`` bound to ``root``'s `accepted_head` (read only when there is an
+    acceptance), so execution that moved ``HEAD`` off the accepted head or changed a pinned journey ``probe`` /
+    ``fixtures`` file re-loosens the gate."""
+    return accept_journey_loosening(gate, accepted, head_sha=accepted_head(root, gate) if accepted else None)
 
 
 def recheck_gate(root: Path, base_ref: Optional[str], gate: dict[str, Any], pre_sha: Optional[str],

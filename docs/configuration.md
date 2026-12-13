@@ -653,7 +653,32 @@ Every weakening of a committed journey blocks ([Manual](https://factonio.omnim.a
 - **Free:** a lower `target`, `le` -> `lt`, more samples or a larger workload, fewer allowed failures or a shorter timeout, added `fixtures` globs, and a removed, lowered or earlier `ceiling`.
 - Also edited `ceiling.owner` / `reason`, and a new journey or `journey_perf` hook (its files are pinned once committed).
 - Mechanical Verification results (also on its setup, removed-harness and tamper paths) and `harness run-mechanical-checks` carry scrubbed `loosened_journeys` entries only when there are some, so others keep their legacy shape.
-- The persisted `mechanical_verify` receipt keeps its legacy `gate_loosening` shape, and journey loosening appears there only as `findings` lines. There is no override yet.
+- The persisted `mechanical_verify` receipt keeps its legacy `gate_loosening` shape, and journey loosening appears there only as `findings` lines. Only an exact owner acceptance overrides it (see [Owner acceptance](#owner-acceptance)).
+
+#### Owner acceptance
+
+The owner, and only the owner, may accept one Change's journey loosening, bound to its exact base, head and findings.
+
+```bash
+hermes factonio harness approve <repo> --ref <full head sha> --base <ref> --accept-journey-loosening --why "<rationale>" [--json]
+```
+
+- It runs only outside the `factonio` worker profile and any Kanban worker run. There it exits 1 and writes nothing.
+- It reads the committed base and head Harnesses with `git show` and compares them like Mechanical Verification does on a clean checkout of the head.
+- It refuses (exit 1, zero writes) a blank `--why`, an unregistered Repository, a `--ref` that is not a full commit SHA, a SHA that does not resolve, and a head without journey loosening.
+- It also refuses a Change touching any file outside `.factonio/` and the base or head journeys' `probe` / `fixtures`: a product Change never accepts its own yardstick change.
+- It records one reserved `journey_contract_acceptance` row (`actor` `cli`) in `trail.db`.
+  - The row binds the Repository, base SHA, head SHA, the canonical journey-findings digest, the head's Harness approval digest and the rationale.
+  - It then approves the head's Harness digest.
+- A repeat returns the existing row (`journey_acceptance.status: existing`) and writes no second row.
+- Mechanical Verification treats the loosening as accepted only when every loosening finding is a journey finding and an active acceptance matches the Repository, base SHA, head SHA and digest exactly.
+  - Its receipt then records `accepted_journey_loosening: {decision_id, findings_digest}`, keeps `gate_loosening.findings` and never earns the fast path.
+  - Any other finding, another digest, base or head keeps the gate loosened.
+  - The head is the checkout's live `HEAD`, read again after Doctor, hooks and read-only probes ran. A command that moves `HEAD` voids the acceptance.
+  - Every journey `probe` / `fixtures` path pinned at the base, the head or live must match the head commit exactly, before and after those commands ran. A staged, unstaged or hidden edit, a missing, added or symlinked file, or a flipped exec bit voids the acceptance, and so does a comparison that cannot complete.
+  - A numbered Change's base is the forge's live base. An acceptance of a stale cached `origin/<base>` never counts.
+- Reuse and landing refuse a receipt with accepted loosening once its acceptance is no longer active for that head or the base moved.
+- Agent tools, `factonio_log_decision`, `POST /trail/decisions`, Specification text and `spec_authorized_*` countersign rows never count. The decision name is reserved.
 
 #### Receipt freshness
 

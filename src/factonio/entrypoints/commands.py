@@ -23,6 +23,7 @@ from ..harness import (
     verify_formal_model,
 )
 from ..repos.issues import triage_repo_issues
+from ..repos.journey_acceptance import accept_journey_loosening_change
 from ..setup.profile_setup import init_factonio_profile, run_doctor
 from ..repos import (
     CountersignConflictError,
@@ -547,6 +548,21 @@ def _run_harness_verify_model(args: Any) -> dict[str, Any]:
                                timeout=hook_timeout(args))
 
 
+def _run_harness_approve(args: Any) -> dict[str, Any]:
+    """``harness approve``: the owner's Harness approval, or with ``--accept-journey-loosening`` the exact acceptance of
+    one head's journey-contract loosening (`repos.journey_acceptance`)."""
+    accept = bool(getattr(args, "accept_journey_loosening", False))
+    if getattr(args, "why", None) is not None and not accept:
+        raise ValueError("--why applies only to harness approve --accept-journey-loosening")
+    if not accept:
+        return approve_harness(args.repo, ref=getattr(args, "ref", None), revoke=bool(getattr(args, "revoke", False)))
+    if getattr(args, "revoke", False):
+        raise ValueError("--accept-journey-loosening cannot be combined with --revoke")
+    if getattr(args, "ref", None) is None or getattr(args, "base_ref", None) is None:
+        raise ValueError("harness approve --accept-journey-loosening requires --ref <full head SHA> and --base <ref>")
+    return accept_journey_loosening_change(args.repo, ref=args.ref, base_ref=args.base_ref, why=args.why)
+
+
 def _run_harness_migrate(args: Any) -> dict[str, Any]:
     dry_run = bool(getattr(args, "dry_run", False))
     if not dry_run:
@@ -561,8 +577,7 @@ _HARNESS_RUNNERS: dict[str, Callable[[Any], dict[str, Any]]] = {
     "verify-trace": run_harness_verify_trace,
     "verify-model": _run_harness_verify_model,
     "run-mechanical-checks": run_harness_run_mechanical_checks,
-    "approve": lambda args: approve_harness(args.repo, ref=getattr(args, "ref", None),
-                                            revoke=bool(getattr(args, "revoke", False))),
+    "approve": _run_harness_approve,
     "migrate": _run_harness_migrate,
     "env": lambda args: harness_env(args.repo),
     "setup": lambda args: harness_setup(args.repo, timeout=getattr(args, "timeout", None)),
