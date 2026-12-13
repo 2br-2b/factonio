@@ -135,7 +135,7 @@ Factonio runs with your OS user's permissions. [SECURITY.md](SECURITY.md) holds 
 
 ## Developing and contributing
 
-Contributions are welcome.
+Start with the [goals and non-goals](docs/PRODUCT.md).
 
 ```bash
 git clone git@github.com:omnim-ai/factonio.git

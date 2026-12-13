@@ -1,5 +1,6 @@
 # AGENTS.md
 
+- Before proposing or scoping features, read [goals and non-goals](docs/PRODUCT.md).
 - Keep changes scoped; prefer small, fail-closed contracts over complex parsers; never weaken assertions.
 - `desktop/plugin.js` is generated from `src/desktop/**`: edit `src/desktop/**` and run `bun run build:desktop`.
 - Do not edit `.factonio/harness.json` or `.factonio/verify.md` on routine changes.
