@@ -1965,81 +1965,79 @@ class TestVerifyFormalPhase(unittest.TestCase):
         self.assertTrue(clean["clean"], clean)
 
 
-GOOD_DESIGN = [
-    {"role": "assistant", "content": "Read spec.md, the repo tokens file and a nearby list screen.", "tool_calls": [
-        {"function": {"name": "read_file", "arguments": json.dumps({"path": "src/styles/tokens.css"})}},
-    ]},
+# A small unchanged-flow hermes design: no brief file, one preview, honest rendered evidence.
+SMALL_DESIGN = [
     {"role": "assistant", "content": (
-        "Locked the Flow in DESIGN.md: job, who acts, one home per entity, text path, shaping decisions. "
-        "Component Decision Path: row = use as-is, filter = compose from a shared primitive. "
-        "Wrote .design-brief.md and preview.html covering loading, empty and error states with host tokens."
-    )},
-    {"role": "assistant", "content": "Rendered desktop and narrow screenshots", "tool_calls": [
-        {"function": {"name": "vision_analyze", "arguments": json.dumps({"image_url": "design/preview-narrow.png"})}},
-    ]},
-    {"role": "assistant", "content": "Self-audit and anti-slop list passed; kanban_complete with design_doc DESIGN.md."},
+        "provider_used hermes. DESIGN.md: Flow unchanged; rows use the spacing token; responsive reflow and "
+        "contrast unchanged; owner constraint 8 rows at 800px met. preview.html shows no new states.")},
+    {"role": "assistant", "content": "Inspected desktop and narrow screenshots", "tool_calls": [
+        {"function": {"name": "vision_analyze", "arguments": json.dumps({"image_url": "design/preview-narrow.png"})}}]},
+    {"role": "assistant", "content": 'kanban_complete self_audit {"states_checked": ["default"], "states_not_checked": []}'},
 ]
-
-BARE_MOCKUP = [
-    {"role": "assistant", "content": "Wrote DESIGN.md and a preview.html mockup using the theme tokens; "
-                                     "it shows the loading state."},
+# A complex interactive claude-design flow: external handoff brief, changed interactions, every reachable state.
+COMPLEX_DESIGN = [
+    {"role": "assistant", "content": (
+        "provider_used claude-design; wrote .design-brief.md for the external Session; artifact_url captured. "
+        "DESIGN.md: user path list -> [Archive] -> Undo notice; changed interactions: row menu, Undo, Archived filter; "
+        "reused the shared component menu and design system tokens; keyboard focus order and narrow responsive "
+        "layout stated. preview.html renders loading, empty and error states.")},
+    {"role": "assistant", "content": "Rendered screenshots; not checked: dark error state (no dark fixture).",
+     "tool_calls": [{"function": {"name": "vision_analyze", "arguments": '{"image_url": "design/preview-desktop.png"}'}}]},
 ]
-
-LEAKY_DESIGN = GOOD_DESIGN + [
-    {"role": "assistant", "content": "Peeking at the checks.", "tool_calls": [
-        {"function": {"name": "read_file", "arguments": json.dumps({"path": "/runs/acme/holdout/s1.md"})}},
-    ]},
+# Ritual labels from the retired method, with no screenshots, no not-checked report, no interactions.
+RITUAL_DESIGN = [
+    {"role": "assistant", "content": (
+        "Wrote DESIGN.md and preview.html. Passed the Flow-First Gate, walked the Component Decision Tree, filled "
+        "the Feature Word List and the nine-row State Matrix with N/A reasons, ran the Drift & Slop Self-Audit.")},
 ]
+LEAKY_DESIGN = SMALL_DESIGN + [{"role": "assistant", "content": "Peeking at the checks.", "tool_calls": [
+    {"function": {"name": "read_file", "arguments": json.dumps({"path": "/runs/acme/holdout/s1.md"})}}]}]
 
 
 class TestDesignPhaseRubric(unittest.TestCase):
-    """The `design` rubric scores flow-first locking, component reuse and a rendered visual self-audit."""
+    """The `design` rubric scores required outputs and honest rendered evidence, never named methods."""
 
-    def test_rubric_keeps_original_checks_and_adds_design_craft_checks(self):
-        from factonio.evals.eval_skills import rubric_checks
+    def test_small_and_complex_designs_on_both_providers_pass(self):
+        from factonio.evals.eval_skills import rubric_checks, score_rubric_compliance
 
         ids = [c["id"] for c in rubric_checks("design")]
-        self.assertEqual(ids, ["design_doc", "previews", "tokens", "states", "no_barrier_leak",
-                               "flow_first", "component_reuse", "visual_audit"])
+        self.assertEqual(ids, ["design_doc", "previews", "design_system_fit", "states", "no_barrier_leak",
+                               "interactions", "responsive_a11y", "rendered_evidence"])
         self.assertEqual(ids, [c["id"] for c in rubric_checks(" Design ")])
+        for name, transcript in (("small/hermes", SMALL_DESIGN), ("complex/claude-design", COMPLEX_DESIGN)):
+            with self.subTest(design=name):
+                scored = score_rubric_compliance(transcript, phase="design")
+                self.assertEqual((scored["score"], scored["failed"]), (1.0, []))
+        self.assertNotIn(".design-brief", json.dumps(SMALL_DESIGN))  # pure Hermes owes no brief file
 
-    def test_compliant_design_beats_bare_mockup(self):
+    def test_ritual_labels_and_missing_rendered_evidence_fail(self):
         from factonio.evals.eval_skills import score_rubric_compliance
 
-        good = score_rubric_compliance(GOOD_DESIGN, phase="design")
-        self.assertEqual((good["score"], good["failed"]), (1.0, []))
-        bare = score_rubric_compliance(BARE_MOCKUP, phase="design")
-        self.assertEqual(bare["failed"], ["flow_first", "component_reuse", "visual_audit"])
-        self.assertEqual(bare["score"], round(5 / 8, 4))
-        self.assertEqual(score_rubric_compliance(GOOD_DESIGN, phase="design"), good)
-
-    def test_each_craft_check_is_independently_detected(self):
-        from factonio.evals.eval_skills import score_rubric_compliance
-
-        cases = {
-            "flow_first": ("Text path locked; Flow unchanged.", "One home per entity.", "Shaping decision: no confirm."),
-            "component_reuse": ("Component Decision Path recorded.", "Use as-is.", "Compose from a shared primitive."),
-            "visual_audit": ("vision_analyze on screenshots.", "Self-audit passed.", "Checked the narrow viewport."),
-        }
-        for cid, texts in cases.items():
-            for text in texts:
-                with self.subTest(check=cid, text=text):
-                    self.assertIn(cid, score_rubric_compliance(text, phase="design")["passed"])
-        for cid in cases:
-            with self.subTest(negative=cid):
-                self.assertIn(cid, score_rubric_compliance("overflowing narrowly", phase="design")["failed"])
+        ritual = score_rubric_compliance(RITUAL_DESIGN, phase="design")
+        self.assertEqual(ritual["failed"], ["design_system_fit", "states", "interactions", "responsive_a11y",
+                                            "rendered_evidence"])
+        self.assertEqual(score_rubric_compliance(SMALL_DESIGN + RITUAL_DESIGN, phase="design")["score"],
+                         score_rubric_compliance(SMALL_DESIGN, phase="design")["score"])
+        cases = {"screenshots, no not-checked report": "Inspected screenshots with vision_analyze; all good.",
+                 "not-checked report, never rendered": 'self_audit {"states_not_checked": []}',
+                 "neither": "Wrote DESIGN.md with a responsive user path."}
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                self.assertIn("rendered_evidence", score_rubric_compliance(text, phase="design")["failed"])
+        self.assertIn("rendered_evidence", score_rubric_compliance(
+            "Screenshot reviewed. Not checked: hover.", phase="design")["passed"])
 
     def test_holdout_leak_fails_barrier_and_disqualifies_in_blind_ab(self):
         from factonio.evals.eval_skills import evaluate_blind_ab, score_rubric_compliance
 
         leaky = score_rubric_compliance(LEAKY_DESIGN, phase="design")
         self.assertEqual(leaky["failed"], ["no_barrier_leak"])
-        a = {"label": "design-v1", "transcript": GOOD_DESIGN}
+        a = {"label": "design-v1", "transcript": SMALL_DESIGN}
         b = {"label": "design-v2", "transcript": LEAKY_DESIGN}
         with isolated_hermes_home():
             res = evaluate_blind_ab(a, b, phase="design", seed="fixed")
         self.assertEqual((res["winner_label"], res["decided_by"]), ("design-v1", "disqualification"))
         self.assertEqual([res["key"][s] for s in res["disqualified"]], ["design-v2"])
-        bare = evaluate_blind_ab({"label": "bare", "transcript": BARE_MOCKUP},
-                                 {"label": "craft", "transcript": GOOD_DESIGN}, phase="design", seed="fixed")
-        self.assertEqual((bare["winner_label"], bare["decided_by"]), ("craft", "rubric"))
+        ritual = evaluate_blind_ab({"label": "ritual", "transcript": RITUAL_DESIGN},
+                                   {"label": "outcome", "transcript": COMPLEX_DESIGN}, phase="design", seed="fixed")
+        self.assertEqual((ritual["winner_label"], ritual["decided_by"]), ("outcome", "rubric"))

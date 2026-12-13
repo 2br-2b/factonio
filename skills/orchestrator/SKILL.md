@@ -34,7 +34,7 @@ license: MIT
 
 ### 2. Optional Design (UI Work)
 
-When Define reports `has_ui: true` (or the user asks) and `design_provider` is not `off`, call `factonio_spawn_design(repo, workstream, title=..., brief=..., parents=[define_task_id])`. UI Units wait on Design; with `approval_policy == "ask"`, wait for explicit preview approval.
+When Define reports `has_ui: true` (or asked) and `design_provider` is not `off`, call `factonio_spawn_design(repo, workstream, title=..., brief=..., parents=[define_task_id])`; `brief` states outcomes and constraints, not techniques. UI Units wait on Design (and approval if `ask`).
 
 ### 3. Fan-Out Build
 

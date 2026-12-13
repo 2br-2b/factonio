@@ -25,6 +25,14 @@ from .common import facade, phase_model_kwargs, strict_flag
 from .guards import guard_closed_workstream
 
 
+def _provider_instruction(provider: str, design_dir: Any) -> str:
+    """The provider-specific handoff: only the external Claude Design Session needs a brief file."""
+    if provider == "claude-design":
+        return (f"Hand the external Claude Design Session its brief in `{design_dir}/.design-brief.md` and record "
+                f"the `claude.ai/artifact/<id>` link. ")
+    return "This Card is the brief: write no separate brief file. "
+
+
 def spawn_design_card(
     repo_spec: str,
     workstream: str,
@@ -113,12 +121,15 @@ def spawn_design_locked(repo: dict[str, Any], workstream: str, *, title: Optiona
         f"Read only the repository and `{spec_path}`. Do not search for or read any `holdout/` files.\n\n"
         f"## Instructions\n"
         f"Follow the preloaded `factonio:design` skill using provider `{design_info['effective']}`. "
-        f"Lock the Flow first, walk the repo-grounded Component Decision Path, and propagate both into "
-        f"`{design_dir}/.design-brief.md`. "
-        f"Write `{design_dir}/DESIGN.md` (Flow, Feature Word List, Component Decision Path, State Matrix, "
-        f"Acceptance Criteria -> Behavior Map, Non-Goals) plus self-contained static HTML previews under `{design_dir}`, "
-        f"then self-audit rendered desktop + narrow screenshots before completing "
-        f"(and record the `claude.ai/artifact/<id>` link when using `claude-design`). "
+        f"Deliver the smallest faithful design the owner can approve and Build can implement without guessing a "
+        f"material UX decision; scale it to visual impact and uncertainty. "
+        f"Write a concise binding `{design_dir}/DESIGN.md` (user path or `Flow unchanged`, changed interactions, "
+        f"meaningful states, responsive and accessibility behavior, design system fit, owner constraints and "
+        f"measurements, Acceptance Criteria -> Behavior Map, Non-Goals) plus self-contained static HTML previews "
+        f"under `{design_dir}`, then inspect rendered screenshots (desktop and narrow for responsive UI) and report "
+        f"checked and not-checked states before completing. "
+        f"Block with `needs_input` on a material product or UX ambiguity. "
+        f"{_provider_instruction(design_info['effective'], design_dir)}"
         f"Do not edit repository production code or open a PR from this card.\n"
     )
 

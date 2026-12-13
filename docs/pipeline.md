@@ -17,6 +17,7 @@ Each Workstream runs Define, an optional Design, Build and Verify. The [Manual](
 1. **Define (`factonio:define`)** writes the **Specification** `spec.md` (criteria, plan, Unit DAG), the public **Acceptance Contract** `acceptance.md` and hidden prose **Holdouts** in `holdout/`.
 2. **Design, optional (`factonio:design`)** runs for UI (`has_ui: true` or on request). `design_provider: hermes` (default) builds HTML/CSS previews, `claude-design` uses the `claude` CLI, `design_provider: off` skips it.
    - `design_approval: ask` (default) waits for you before Build, `design_approval: auto` does not.
+   - Design delivers the smallest design you can approve and Build can implement without guessing: a binding `DESIGN.md`, self-contained HTML previews and rendered screenshots, scaled to the change.
 3. **Build, parallel (`factonio:build`)** runs each Unit as a `[build]` Card in its own Worktree. It reads `spec.md` and approved `design/`, never `holdout/`, and opens a Change (PR or MR).
 4. **Verify, isolated (`factonio:verify-code` + `factonio:verify-behavior`)** has two stages.
    - **Mechanical Verification (zero-LLM)** runs the [Harness](https://factonio.omnim.ai/docs/reference/glossary/#term-harness) (Doctor, required hooks, read-only probes, Gate Loosening checks) and **Formal Check** on the exact `head_sha` in a throwaway worktree, never the prose Holdouts.

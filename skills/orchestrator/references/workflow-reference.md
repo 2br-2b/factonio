@@ -170,7 +170,7 @@ Opt-in only, when the user asks for competing proposals or a wrong pick is expen
 
 #### 2. Optional Design (UI Work)
 
-1. When Define reports `has_ui: true` (or the user asks) and `design_provider` is not `off`, call `factonio_spawn_design(repo, workstream, title=..., brief=..., parents=[define_task_id])`.
+1. When Define reports `has_ui: true` (or the user asks) and `design_provider` is not `off`, call `factonio_spawn_design(repo, workstream, title=..., brief=..., parents=[define_task_id])`. The `brief` states the outcome the owner wants, the surfaces in scope and explicit owner constraints and measurements; it never prescribes a design method, step order or implementation technique.
 2. Non-UI Units run in parallel; UI Units wait on Design approval. On completion, inspect `design_dir`, `artifact_url`, `preview_files`, and `screenshots`; with `approval_policy == "ask"`, show them and wait for explicit approval.
 
 #### 3. Fan-Out Build

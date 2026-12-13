@@ -291,13 +291,26 @@ class TestOrchestratorAndRepos(unittest.TestCase):
             self.assertEqual(classify_phase({"skills": des_task.skills, "title": des_task.title}), "design")
             self.assertNotIn(started["holdout_dir"], des_task.body or "")
             instructions = (des_task.body or "").split("## Instructions\n", 1)[1]
-            for needle in ("Lock the Flow first", "repo-grounded Component Decision Path", f"`{ddir}/.design-brief.md`",
-                           f"`{ddir}/DESIGN.md` (Flow, Feature Word List, Component Decision Path, State Matrix, "
-                           "Acceptance Criteria -> Behavior Map, Non-Goals)",
-                           "self-audit rendered desktop + narrow screenshots before completing",
-                           "Do not edit repository production code or open a PR from this card."):
-                self.assertIn(needle, instructions)
-            self.assertNotIn("holdout", instructions)
+            with connect_closing() as conn:
+                hermes_body = (kb.get_task(conn, auto_res["task_id"]).body or "").split("## Instructions\n", 1)[1]
+            for body in (instructions, hermes_body):
+                for needle in ("smallest faithful design", "without guessing a material UX decision",
+                               "scale it to visual impact and uncertainty", f"binding `{ddir}/DESIGN.md`",
+                               "changed interactions", "meaningful states", "responsive and accessibility behavior",
+                               "design system fit", "owner constraints and measurements",
+                               "Acceptance Criteria -> Behavior Map", "desktop and narrow for responsive UI",
+                               "checked and not-checked states", "`needs_input`",
+                               "Do not edit repository production code or open a PR from this card."):
+                    self.assertIn(needle, body)
+                for ritual in ("Lock the Flow first", "Component Decision", "Feature Word List", "State Matrix"):
+                    self.assertNotIn(ritual, body)
+                self.assertNotIn("holdout", body)
+            # Only the external Claude Design Session gets a brief file; pure Hermes reads the Card.
+            self.assertIn(f"`{ddir}/.design-brief.md`", instructions)
+            self.assertIn("`claude.ai/artifact/<id>`", instructions)
+            self.assertNotIn(".design-brief.md", hermes_body)
+            self.assertNotIn("claude.ai/artifact", hermes_body)
+            self.assertIn("write no separate brief file", hermes_body)
             self.assertIn("Do not search for or read any `holdout/` files.", des_task.body or "")
             self.assertIn(str(ddir), imp_task.body or "")
             self.assertNotIn(started["holdout_dir"], imp_task.body or "")

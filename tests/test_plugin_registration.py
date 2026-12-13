@@ -351,60 +351,69 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         rung = text.split("### 1d. Core vs. Shell and Verification Rung", 1)[1].split("\n### ", 1)[0]
         self.assertLess(rung.index("- **Verification Rung:**"), rung.index("- **Executable checks over agent prose:**"))
 
-    _DESIGN_STATES = ("`loading/pending`", "`empty/no-results`", "`error/validation`", "`hover`", "`focus-visible`",
-                      "`active/pressed`", "`selected/current`", "`disabled/read-only`", "`post-success`")
-    _DESIGN_SECTIONS = ("`Flow`", "`Feature Word List`", "`Component Decision Path`", "`State Matrix`",
-                        "`Acceptance Criteria -> Behavior Map`", "`Non-Goals`")
+    _DESIGN_OUTPUTS = ("**User path:**", "**Changed interactions:**", "**Meaningful states:**",
+                       "**Responsive and accessibility behavior:**", "**Design system fit:**",
+                       "**Owner constraints and measurements:**", "**Acceptance Criteria -> Behavior Map**",
+                       "**Non-Goals**", "**Previews and screenshots:**")
+    # Retired method mandates: a fixed order, decision trees, glossaries, a fixed state matrix and process logs.
+    _DESIGN_RITUALS = ("Flow-First Gate", "Component Decision Tree", "Component Decision Path", "Feature Word List",
+                       "State Matrix", "N/A", "Drift & Slop", "Shaping decisions", "1–3 forks", "revisions",
+                       "CSS hypotheses", "Brief propagation", "re-run the checklist", "Flow before screens")
     _AB_SPECIFIC = ("ArtifactBridge", "Geist", "EntityRow", "DetailPageLayout", "shadcn/ui", "component-inventory.json",
                     "Storybook", "Michaela", "OverlayScrollbars", "AI-3", "OMN-")
 
-    def test_design_skill_rigor_sections_and_repo_agnostic_guardrails(self):
+    def test_design_skill_requires_outputs_not_methods(self):
         from factonio.evals.eval_skills import measure_skill_bloat
 
         text = self._read("skills/design/SKILL.md")
-        self._assert_all_in(text, (
-            "## Core Principles", "**Code holds facts (target Repository first):**",
-            "**Flow-First Gate:**", "**Job:**", "**Who acts:**", "**One home per entity:**", "**Text path:**",
-            "`PLACE (entry) → what's shown → [Action] → where it leads / what changes`",
-            "**Shaping decisions:**", 'kanban_block(kind="needs_input", ...)', "**Left out:**", '`"Flow unchanged"`',
-            "**Reuse-First Component Decision Tree:**", "**Use as-is**", "**Extend**", "**Extract into shared**",
-            "**Compose new in feature**", "**Respect deliberate limits**", "**Stop Conditions:**",
-            "**Universal Interaction, Layout & Copy Rules:**", "**Action emphasis:**", "**Click destination grammar:**",
-            "**Layout stability & spacing:**", "**Saving model:**", "**Typography & copy:**", "**Feature Word List**",
-            "**Anti-Slop Guardrails**", "**Brief propagation:**", "`<design_dir>/.design-brief.md`",
-            "**Binding `DESIGN.md` sections:**", "**desktop and narrow**", "`vision_analyze`",
-            "**Pre-Completion Drift & Slop Self-Audit:**",
-            "`<command-name>/design</command-name>`", '`"entrypoint":"cli"`', "`claude --effort medium`",
-            "Never search for, open, or reference any `holdout/` directory",
-        ) + self._DESIGN_STATES + self._DESIGN_SECTIONS, "design skill")
-        order = ("## Information Barrier", "## Core Principles", "### 1. Ground, Lock Flow, and Write Brief",
-                 "**Flow-First Gate:**", "**Reuse-First Component Decision Tree:**",
-                 "**Universal Interaction, Layout & Copy Rules:**", "**Anti-Slop Guardrails**",
-                 "**Brief propagation:**", "**Binding `DESIGN.md` sections:**",
-                 "### 2. Run the Configured Design Provider", "### 2b. Arena Judge Mode (Multi-Variant HTML Switcher)",
-                 "### 3. Verify Rendered Output", "**Pre-Completion Drift & Slop Self-Audit:**", "### 4. Complete the Card")
-        positions = [text.index(h) for h in order]
-        self.assertEqual(positions, sorted(positions), "design skill section order drifted")
-        steps = [text.index(s) for s in ("**Use as-is**", "**Extend**", "**Extract into shared**",
-                                         "**Compose new in feature**", "**Respect deliberate limits**")]
-        self.assertEqual(steps, sorted(steps), "component decision order drifted")
+        outcome = text.split("## Outcome\n", 1)[1].split("\n## ", 1)[0]
+        self._assert_all_in(outcome, ("the owner can approve the smallest faithful design",
+                                      "Build can implement it without guessing a material UX decision",
+                                      "Scale the work to visual impact and uncertainty", "The method and order are yours"),
+                            "design outcome")
+        binding = text.split("### 1. Write the Binding `DESIGN.md`", 1)[1].split("\n### ", 1)[0]
+        self._assert_all_in(binding, self._DESIGN_OUTPUTS + (
+            "concise", "binding", "`Flow unchanged`", "Unreachable states need no entry", "keyboard", "contrast",
+            '`kanban_block(kind="needs_input", ...)`', "never guess"), "design binding outputs")
+        verify = text.split("### 3. Verify Rendered Output", 1)[1].split("\n### ", 1)[0]
+        self._assert_all_in(verify, ("`browser_exec`", "`vision_analyze`", "**desktop and narrow**",
+                                     "not the HTML source", "re-render and re-inspect the affected renders",
+                                     "each one you did not check", "`git status`"), "design verify")
+        hermes = text.split("#### `hermes` Provider", 1)[1].split("\n#### ", 1)[0]
+        self.assertIn("write no separate brief file", hermes)
+        self.assertNotIn(".design-brief.md", hermes)
+        claude = text.split("#### `claude-design` Provider", 1)[1].split("\n### ", 1)[0]
+        self._assert_all_in(claude, ("`<design_dir>/.design-brief.md`", "cannot read this Card", "/design consent",
+                                     "`<command-name>/design</command-name>`", '`"entrypoint":"cli"`',
+                                     "`claude --effort medium`", "`/design-login`", "never guess credentials"),
+                            "claude-design handoff")
+        self._assert_all_in(text, ("Never search for, open, or reference any `holdout/` directory",
+                                   "Non-visual implementation and production QA stay with Build and Verify",
+                                   "`frozen_baseline: true`", "`sync_commit`", "`approval_policy: ask`",
+                                   "the approved `design/` then binds Build", "never fake artifacts"), "design guardrails")
+        ref = self._read("skills/design/references/design-reference.md")
+        for doc, body in (("SKILL.md", text), ("design-reference.md", ref.split("## Optional Craft Heuristics")[0])):
+            for ritual in self._DESIGN_RITUALS:
+                self.assertNotIn(ritual, body, f"{doc} still mandates {ritual!r}")
+        self.assertLess(text.index("## Outcome"), text.index("## Procedure"))
         self.assertLessEqual(measure_skill_bloat(PLUGIN_ROOT / "skills" / "design" / "SKILL.md")["estimated_tokens"], 2850)
 
         prose = self._FENCED_BLOCK.sub("", text)
         self.assertIn("[references/design-reference.md](references/design-reference.md)", prose)
         self.assertIn('skill_view(name="factonio:design", file_path="references/design-reference.md")', prose)
-        ref = self._read("skills/design/references/design-reference.md")
         self._assert_all_in(ref, (
-            "## Information Barrier Reminder", "## `claude-design` Provider PTY Procedure", '"Stop"', '"Notification"',
-            '"/design consent"', "## `.design-brief.md` Template", "## Binding `DESIGN.md` Template", "## Flow",
-            "## Feature Word List", "## Component Decision Path", "## State Matrix",
-            "## Acceptance Criteria -> Behavior Map", "## Non-Goals", "## Pre-Completion Drift & Slop Self-Audit Checklist",
-            "**Rendered = checked:**", "**Screenshot observations:**", "**CSS hypotheses:**",
-            "## `kanban_complete` Metadata Schema", '"self_audit"', "## Error Handling (Long Form)",
-            "## Worked Example (Repository-Agnostic)",
+            "## Required Outputs", "| `<design_dir>/.design-brief.md` | `claude-design` only", '"Stop"',
+            '"Notification"', '"/design consent"', "## Binding `DESIGN.md` Template", "## Rendered Verification",
+            '"states_not_checked"', '"provider_used"', '"artifact_url"', '"preview_files"', '"screenshots"',
+            "## Optional Craft Heuristics", "none is a required output",
+            "## Worked Example A: Small Change, Flow Unchanged", "## Worked Example B: Complex Interactive Change",
         ), "design reference")
-        for state in self._DESIGN_STATES:
-            self.assertIn(f"| {state.strip('`')} |", ref, f"design reference State Matrix is missing {state}")
+        small = ref.split("## Worked Example A", 1)[1].split("\n## ", 1)[0]
+        big = ref.split("## Worked Example B", 1)[1].split("\n## ", 1)[0]
+        self._assert_all_in(small, ("provider: hermes", "Flow unchanged", "not checked: none"), "small example")
+        self.assertNotIn(".design-brief.md", small)
+        self._assert_all_in(big, ("provider: claude-design", ".design-brief.md", "Changed Interactions",
+                                  "Meaningful States", "block\n  needs_input", "re-rendered", "artifact_url"), "big example")
         for doc, body in (("SKILL.md", text), ("design-reference.md", ref)):
             self.assertNotIn("/holdout", body, doc)
             for needle in self._AB_SPECIFIC:

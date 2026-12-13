@@ -244,7 +244,7 @@ SPAWN_DESIGN_TOOL = ToolSpec(
             "repo": {"type": "string", "description": "Registered Repository slug or 'owner/repo'."},
             "workstream": {"type": "string", "description": "Workstream slug."},
             "title": {"type": "string", "description": "Short design task title."},
-            "brief": {"type": "string", "description": "UI/UX design brief, constraints, and surface scope."},
+            "brief": {"type": "string", "description": "Outcome the owner wants, surfaces in scope and explicit owner constraints or measurements; not design methods or implementation techniques."},
             "provider": {
                 "type": "string",
                 "enum": list(DESIGN_PROVIDERS),
