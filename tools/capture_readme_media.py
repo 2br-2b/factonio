@@ -36,6 +36,7 @@ if _TOOLS_DIR not in sys.path:
 from capture_readme_media_mock import SHARED_MOCK_DATA_JS
 from capture_readme_media_scenes import (
     DASHBOARD_HTML,
+    RAIL_LAYOUT_HTML,
     REPO_EDITOR_DEMO_HTML,
     SETTINGS_HTML,
     SIDEBAR_HTML,
@@ -60,6 +61,7 @@ VIRTUAL_ROUTES: dict[str, tuple[str, str]] = {
     "/__harness/mock-data.js": ("application/javascript; charset=utf-8", SHARED_MOCK_DATA_JS),
     "/__harness/dashboard.html": ("text/html; charset=utf-8", DASHBOARD_HTML),
     "/__harness/sidebar.html": ("text/html; charset=utf-8", SIDEBAR_HTML),
+    "/__harness/rail-layout.html": ("text/html; charset=utf-8", RAIL_LAYOUT_HTML),
     "/__harness/settings.html": ("text/html; charset=utf-8", SETTINGS_HTML),
     "/__harness/workflow-demo.html": ("text/html; charset=utf-8", WORKFLOW_DEMO_HTML),
     "/__harness/repo-editor-demo.html": ("text/html; charset=utf-8", REPO_EDITOR_DEMO_HTML),

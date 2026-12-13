@@ -227,7 +227,7 @@ describe('session watch rail', () => {
     const open = get(alpha, n => n.type === 'a' && n.props['className'] === 'fc2-u-open')
     expect([open.props['href'], open.props['aria-label'], normText(open), open.props['aria-current']]).toEqual(['/factonio?tab=work&ws=alpha&unit=pr%3A1&stage=merge_gate', 'Open Land me in the Inspector', '↗', undefined])
     // Every spinner (the spine's running step and the right slot) is an image named "Running"; the spine keeps its aggregate name.
-    expect(findAll(tree, byAttr('data-glyph', 'spinner')).map(h => [h.node.props['role'], h.node.props['aria-label'], h.node.props['aria-hidden']])).toEqual(Array(2).fill(['img', 'Running', undefined]))
+    expect(findAll(alpha, byAttr('data-glyph', 'spinner')).map(h => [h.node.props['role'], h.node.props['aria-label'], h.node.props['aria-hidden']])).toEqual(Array(2).fill(['img', 'Running', undefined]))
     expect(get(row('pr:2'), hasCls('fc2-spine')).props['aria-label']).toContain('running')
     const spin = findAll(row('pr:2'), byAttr('aria-label', 'Running'))[0]!.node
     expect([spin.props['className'], spin.props['viewBox'], spin.props['role'], spin.props['style']]).toEqual(['fc2-g fc2-spin', '0 0 10 10', 'img', { animationDelay: '-100ms' }])
@@ -317,6 +317,53 @@ describe('session watch rail', () => {
     fire(find(section(tree, 'gamma'), byAttr('data-action', 'toggle-ws')))
     tree = m.render()
     expect([normText(meta(tree, 'gamma')), rows(section(tree, 'gamma'))]).toEqual(['done 0/2', ['m4', 'm5']])
+  })
+
+  test('header badge: one decorative stock spinner left of the served label only while served in_progress, open or collapsed', () => {
+    const now = spyOn(performance, 'now').mockReturnValue(3_700)
+    const list = { ...WORKSTREAMS, workstreams: [
+      ws('alpha', 'in_progress', [unit('a1', 'queued')], { status_label: 'In progress' }),
+      ws('beta', 'in_progress', [unit('b1', 'merged')], { status_label: 'In progress' }),
+      // Label and child activity never drive it: a running unit under `waiting`, an `In progress` label on `attention`.
+      ws('gamma', 'waiting', [unit('g1', 'running')], { status_label: 'In progress', running_count: 1 }),
+      ws('delta', 'attention', [unit('d1', 'queued')], { status_label: 'In progress' }),
+      ws('eps', 'needs_you', [unit('e1', 'queued')]), ws('zeta', 'done', [unit('z1', 'merged')]),
+    ] }
+    const m = mountRail({ answers: sessionAnswers({ [`workstreams/session/${S}`]: list }) })
+    let tree = m.render()
+    fire(segBtn(tree, 'all'))
+    tree = m.render()
+    fire(find(section(tree, 'beta'), byAttr('data-action', 'toggle-ws')))
+    tree = m.render()
+    const head = (w: string) => get(section(tree, w), hasCls('fc2-rws-head'))
+    const badge = (w: string) => get(head(w), hasCls('fc2-badge'))
+    expect(['alpha', 'beta'].map(w => get(section(tree, w), byAttr('data-action', 'toggle-ws')).props['aria-expanded'])).toEqual(['true', 'false'])
+    // Exactly one spinner, first in the badge (before the text); decorative, so the header reads only the label and count.
+    expect(['alpha', 'beta'].map(w => [findAll(head(w), byAttr('data-glyph', 'spinner')).length, normText(get(head(w), hasCls('fc2-rws-meta')))])).toEqual([[1, 'In progress 0/1'], [1, 'In progress 0/1']])
+    const spin = get(badge('alpha'), byAttr('data-glyph', 'spinner'))
+    expect([badge('alpha').props['data-tone'], spin.type, spin.props['className'], spin.props['role'], spin.props['aria-label'], spin.props['aria-hidden'], spin.props['style']])
+      .toEqual(['info', 'svg', 'fc2-g fc2-spin', undefined, undefined, 'true', { animationDelay: '-100ms' }])
+    expect(findAll(head('alpha'), byAttr('role', 'img'))).toEqual([])
+    // Badge order: spinner, then text; count and menu stay after the badge.
+    const meta = get(head('alpha'), hasCls('fc2-rws-meta'))
+    expect(normText(badge('alpha'))).toBe('In progress')
+    expect(findAll(meta, n => n.props['className'] === 'fc2-badge fc2-badge--sm' || n.props['className'] === 'fc2-rws-count').map(h => h.node.props['className'])).toEqual(['fc2-badge fc2-badge--sm', 'fc2-rws-count'])
+    expect(find(head('alpha'), byAttr('data-action', 'ws-menu'))).not.toBeNull()
+    // Every other served status keeps its badge as before: no spinner (gamma's running unit row keeps its own).
+    expect(['gamma', 'delta', 'eps', 'zeta'].map(w => find(badge(w), byAttr('data-glyph', 'spinner')))).toEqual([null, null, null, null])
+    expect(['gamma', 'delta', 'eps', 'zeta'].map(w => find(badge(w), n => n.type === 'svg')?.node.props['data-glyph'] ?? null)).toEqual([null, 'x', 'dia', 'dot'])
+    // Only a running title ellipsizes (real-browser geometry: tests/test_cli_and_tools.py), so only it carries the full title on hover.
+    expect(['alpha', 'gamma', 'zeta'].map(w => get(head(w), hasCls('fc2-rws-name')).props['title'])).toEqual(['WS alpha', undefined, undefined])
+    // Synchronized: a later render keeps the mount phase; the shared .fc2-spin rule owns pause and reduced motion.
+    now.mockReturnValue(5_000)
+    tree = m.render()
+    expect(get(badge('alpha'), byAttr('data-glyph', 'spinner')).props['style']).toEqual({ animationDelay: '-100ms' })
+    now.mockRestore()
+    const rule = (sel: string) => must(STYLES.split('\n').find(l => l.startsWith(`${sel} {`)), sel)
+    // Layout (rule shape only; the geometry runs in Chromium): the badge keeps its 20px height with its 4px glyph gap; the
+    // title shrinks while meta never does.
+    expect([rule('.fc2-badge'), rule('.fc2-g'), rule('.fc2-rws-title'), rule('.fc2-rws-meta')].map(r => [r.includes('height: 20px;'), r.includes('gap: 4px;'), r.includes('min-width: 0;'), r.includes('flex: none;')]))
+      .toEqual([[true, true, false, true], [false, false, false, true], [false, false, true, false], [false, false, false, true]])
   })
 
   test('x/y reads done_units over planned_units (else the served unit count) and is omitted when y is 0', () => {

@@ -1543,6 +1543,94 @@ class TestCaptureHarnessStaticServer(unittest.TestCase):
             self.assertEqual(get(bad)[0], 404, bad)
 
 
+
+def _rail_layout_rows(search: str = "") -> list[dict[str, Any]]:
+    """Header geometry the capture harness's `rail-layout.html` measures in headless Chromium."""
+    import html
+    import importlib.util
+    import re
+
+    spec = importlib.util.spec_from_file_location("capture_readme_media_layout", PLUGIN_ROOT / "tools" / "capture_readme_media.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    try:
+        chrome = mod.find_chrome()
+    except FileNotFoundError as exc:
+        raise unittest.SkipTest(str(exc)) from exc
+    httpd, base = mod._start_capture_server()
+    try:
+        proc = subprocess.run([chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--window-size=1200,1600",
+                               "--virtual-time-budget=20000", "--dump-dom", f"{base}/__harness/rail-layout.html{search}"],
+                              capture_output=True, text=True, timeout=120)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    found = re.search(r'<pre id="qa-layout">(.*?)</pre>', proc.stdout, re.S)
+    assert found is not None and found.group(1), f"rail-layout.html measured nothing ({proc.returncode}):\n{proc.stderr[-2000:]}"
+    rows: list[dict[str, Any]] = json.loads(html.unescape(found.group(1)))
+    return rows
+
+
+class TestRailHeaderLayoutInChromium(unittest.TestCase):
+    """The rail's Workstream headers, laid out by a real browser: a running header stays one 28px line beside its
+    spinner badge (the title ellipsizes), with the badge, count and menu right-anchored, collapsed and expanded."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.rows = _rail_layout_rows()
+
+    def test_sweep_covers_both_disclosure_states_fonts_and_narrow_to_wide_panes(self):
+        seen = {(r["font"], r["pane"], r["expanded"]) for r in self.rows}
+        self.assertEqual(seen, {(f, p, e) for f in ("host", "Arial") for p in (260, 280, 320, 344, 480, 560) for e in ("true", "false")})
+        self.assertEqual(len(self.rows), 2 * 6 * 2 * 7)
+
+    def test_running_headers_stay_one_line_with_badge_count_and_menu_aligned(self):
+        for r in (r for r in self.rows if r["status"] == "in_progress"):
+            with self.subTest(font=r["font"], pane=r["pane"], ws=r["ws"], expanded=r["expanded"]):
+                head, name, badge, count, menu = r["head"], r["name"], r["badge"], r["count"], r["menu"]
+                self.assertEqual(head["bottom"] - head["top"], 28)  # one line: the toggle's 28px min-height
+                self.assertEqual(name["bottom"] - name["top"], 20)
+                self.assertEqual(badge["top"], name["top"])
+                self.assertLessEqual(name["right"], badge["left"])
+                self.assertLessEqual(menu["right"], r["rail"]["right"])  # never pushed out of the pane
+                for slot in (badge, *([count] if count else [])):
+                    self.assertEqual((slot["top"], slot["bottom"]), (badge["top"], badge["bottom"]))
+                self.assertLessEqual((count or badge)["right"], menu["left"])
+                if count:
+                    self.assertLessEqual(badge["right"], count["left"])
+                self.assertEqual(r["spinners"], [["spinner", "true", True]])
+                self.assertEqual((r["badgeText"], r["nameText"], r["title"]), ("In progress", r["title"], r["toggleText"]))
+                self.assertEqual((r["whiteSpace"], r["textOverflow"]), ("nowrap", "ellipsis"))
+
+    def test_every_menu_shares_one_right_edge(self):
+        edges: dict[tuple[str, int, str], set[float]] = {}
+        for r in self.rows:
+            edges.setdefault((r["font"], r["pane"], r["expanded"]), set()).add(r["menu"]["right"])
+        self.assertEqual({k: v for k, v in edges.items() if len(v) != 1}, {})
+
+    def test_the_status_slots_never_move_between_collapsed_and_expanded(self):
+        slots = {}
+        for r in self.rows:
+            slots.setdefault((r["font"], r["pane"], r["ws"]), set()).add(json.dumps([{k: v for k, v in (b or {}).items() if k in ("left", "right")}
+                                                                                  for b in (r["name"], r["badge"], r["count"], r["menu"])]))
+        self.assertEqual({k: len(v) for k, v in slots.items() if len(v) != 1}, {})
+
+    def test_only_titles_that_do_not_fit_ellipsize(self):
+        clipped = {(r["font"], r["pane"], r["ws"]) for r in self.rows if r["status"] == "in_progress" and r["expanded"] == "true"
+                   and r["scrollWidth"] > r["clientWidth"]}
+        self.assertTrue({(f, p, "run-long") for f in ("host", "Arial") for p in (260, 280, 320, 344, 480, 560)} <= clipped, clipped)
+        self.assertIn(("Arial", 320, "run-badge"), clipped)  # the Code Check case: ellipsized, not wrapped to 48px
+        self.assertFalse({c for c in clipped if c[2] == "run-short" or c[1] == 560 and c[2] != "run-long"}, clipped)
+
+    def test_other_statuses_keep_their_wrapping_title_and_no_spinner(self):
+        others = [r for r in self.rows if r["status"] != "in_progress"]
+        self.assertEqual({r["status"] for r in others}, {"waiting", "attention", "done"})
+        self.assertEqual({(r["whiteSpace"], r["textOverflow"], r["title"], json.dumps(r["spinners"]) if r["spinners"] else None) for r in others},
+                         {("normal", "clip", None, None), ("normal", "clip", None, json.dumps([["x", "true", True]])),
+                          ("normal", "clip", None, json.dumps([["dot", "true", True]]))})
+        self.assertTrue(any(r["head"]["bottom"] - r["head"]["top"] > 28 for r in others if r["ws"] == "attn-long"))
+
 def _git_status(repo: Path) -> list[str]:
     proc = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=str(repo),
                           capture_output=True, text=True, check=True)

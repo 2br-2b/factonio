@@ -226,6 +226,97 @@ SIDEBAR_HTML = f"""<!doctype html>
 """
 
 # ---------------------------------------------------------------------------
+# Rail header layout probe (QA, not a README capture): real-browser geometry of Workstream headers
+# ---------------------------------------------------------------------------
+
+RAIL_LAYOUT_HTML = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Factonio rail header layout probe</title>
+  <style>{DESKTOP_SHELL_CSS}
+    .hd-right-pane {{ height: 1400px; }}
+  </style>
+  {BOOT_SNIPPET}
+</head>
+<body>
+  <aside class="hd-right-pane"><div class="hd-pane-mount" id="pane-mount"></div></aside>
+  <pre id="qa-layout"></pre>
+  <script type="module">
+    import {{ __mount }} from 'react';
+    import {{ bootPlugin, railInbox, railList, railUnit, railWs, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
+
+    // Running headers (short, the Code Check `0/1` case, no units, long) beside the other statuses with the same titles.
+    const LONG = 'Token-bucket rate limiting for /v1/events with Retry-After headers';
+    const q = (k) => railUnit(k, `Unit ${{k}}`, 'queued', ['pending', 'pending', 'pending', 'pending']);
+    const m = (k) => railUnit(k, `Unit ${{k}}`, 'merged', ['pass', 'pass', 'pass', 'pass']);
+    const list = railList('session', [
+      railWs('run-short', 'Rail', 'in_progress', [q('a')]),
+      railWs('run-badge', 'Fix Workstream badge', 'in_progress', [q('b')]),
+      railWs('run-nounits', 'Assisted evidence drafting', 'in_progress', [], {{ planned_units: null }}),
+      railWs('run-long', LONG, 'in_progress', [m('c'), m('d'), m('e'), q('f')]),
+      railWs('wait-badge', 'Fix Workstream badge', 'waiting', [q('g')]),
+      railWs('attn-long', LONG, 'attention', [q('h')]),
+      railWs('done-badge', 'Fix Workstream badge', 'done', [m('i')]),
+    ]);
+    window.__fcV2Scene = (route, query) => {{
+      if (route === '/status') return RAIL_STATUS;
+      if (route === '/v2/meta/taxonomy') return RAIL_TAXONOMY;
+      if (route === '/v2/workstreams' && query.includes('scope=session')) return list;
+      if (route === '/v2/inbox') return railInbox(query.includes('scope=session') ? 'session' : 'global', []);
+      return undefined;
+    }};
+    window.__fcMock = {{ sessionId: RAIL_SESSION, visible: true, __version: 1 }};
+    const {{ regs }} = await bootPlugin(() => ({{}}), {{ 'rail.filter': 'all' }});
+    __mount(document.getElementById('pane-mount'), () => regs.pane.render());
+    const settle = (ms = 80) => new Promise(r => setTimeout(r, ms));
+    const box = (el) => {{
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return Object.fromEntries(['left', 'top', 'right', 'bottom'].map(k => [k, Math.round(b[k] * 10) / 10]));
+    }};
+    const measure = (font, pane) => [...document.querySelectorAll('.fc2-rws')].map(sec => {{
+      const name = sec.querySelector('.fc2-rws-name');
+      const badge = sec.querySelector('.fc2-rws-meta .fc2-badge');
+      const cs = getComputedStyle(name);
+      return {{ font, pane, ws: sec.dataset.ws, status: sec.dataset.status,
+        expanded: sec.querySelector('[data-action="toggle-ws"]').getAttribute('aria-expanded'),
+        rail: box(sec.closest('.fc2-rail')), head: box(sec.querySelector('.fc2-rws-head')), name: box(name), badge: box(badge),
+        count: box(sec.querySelector('.fc2-rws-count')), menu: box(sec.querySelector('[data-action="ws-menu"]')),
+        spinners: [...badge.querySelectorAll('svg')].map(g => [g.dataset.glyph, g.getAttribute('aria-hidden'), g === badge.firstElementChild]),
+        badgeText: badge.textContent, nameText: name.textContent, toggleText: sec.querySelector('[data-action="toggle-ws"]').textContent,
+        title: name.getAttribute('title'), scrollWidth: name.scrollWidth, clientWidth: name.clientWidth,
+        whiteSpace: cs.whiteSpace, textOverflow: cs.textOverflow, overflowX: cs.overflowX }};
+    }});
+    const flipAll = () => document.querySelectorAll('[data-action="toggle-ws"]').forEach(b => b.click());
+    const rows = [];
+    // `?fonts=` and `?panes=` narrow the sweep; by default the host font and Arial at 260 to 560 px.
+    const qs = new URLSearchParams(location.search);
+    const fonts = (qs.get('fonts') ?? 'host,Arial').split(',');
+    const panes = (qs.get('panes') ?? '260,280,320,344,480,560').split(',').map(Number);
+    await settle(150);
+    for (const font of fonts) {{
+      if (font === 'host') document.documentElement.style.removeProperty('--dt-font-sans');
+      else document.documentElement.style.setProperty('--dt-font-sans', `${{font}}, sans-serif`);
+      for (const pane of panes) {{
+        document.documentElement.style.setProperty('--hd-pane-w', `${{pane}}px`);
+        await settle();
+        rows.push(...measure(font, pane));
+        flipAll();
+        await settle();
+        rows.push(...measure(font, pane));
+        flipAll();
+        await settle();
+      }}
+    }}
+    document.getElementById('qa-layout').textContent = JSON.stringify(rows);
+    window.__ready = true;
+  </script>
+</body>
+</html>
+"""
+
+# ---------------------------------------------------------------------------
 # Scene 3: Settings -> Plugins -> Factonio screenshot
 # ---------------------------------------------------------------------------
 

@@ -39,11 +39,12 @@ interface SectionProps {
 /** A unit's identity across workstreams (unit keys repeat between workstreams). */
 export const unitId = (workstream: string, unitKey: string) => `${workstream}\u0000${unitKey}`
 
-/** The header's served status and `x/y` units done (the count is omitted with no units), open or collapsed. */
+/** The header's served status (with the stock spinner while served `in_progress`) and `x/y` units done (the count is
+ * omitted with no units), open or collapsed. */
 function Meta({ ws }: { ws: WorkstreamSummaryV2 }) {
   const total = ws.planned_units ?? ws.units.length
   return <span className="fc2-rws-meta">
-    <Badge key="s" tone={ws.tone}>{ws.status_label}</Badge>
+    <Badge key="s" tone={ws.tone} glyph={ws.status === 'in_progress' ? 'spin' : undefined}>{ws.status_label}</Badge>
     {total === 0 ? null : <span key="n" className="fc2-rws-count" aria-label={`${ws.done_units} of ${total} units done`}>{`${ws.done_units}/${total}`}</span>}
   </span>
 }
@@ -91,7 +92,7 @@ export function RailWorkstream(p: SectionProps) {
       <h3 key="t" className="fc2-rws-title">
         <button type="button" className="fc2-rws-toggle" data-action="toggle-ws" aria-expanded={open ? 'true' : 'false'} onClick={() => setOpen(o => !o)}>
           {CHEVRON}
-          <span key="t" className="fc2-rws-name">{p.ws.title}</span>
+          <span key="t" className="fc2-rws-name" title={p.ws.status === 'in_progress' ? p.ws.title : undefined}>{p.ws.title}</span>
         </button>
       </h3>
       <Meta key="s" ws={p.ws} />

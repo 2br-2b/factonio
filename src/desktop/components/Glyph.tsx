@@ -16,16 +16,16 @@ const SHAPES: Readonly<Record<Exclude<GlyphKind, 'spin'>, ReactNode>> = {
 /** The `.fc2-spin` rotation period in styles.ts (1.2s); the phase lock must use the same value. */
 const SPIN_PERIOD_MS = 1200
 
-const a11y = (label: string | undefined) => ({ role: label ? 'img' : undefined, 'aria-label': label || undefined, 'aria-hidden': label ? undefined : 'true' as const })
+const a11y = (label: string | null | undefined) => ({ role: label ? 'img' : undefined, 'aria-label': label || undefined, 'aria-hidden': label ? undefined : 'true' as const })
 
 /**
  * The stock Hermes Desktop session spinner (ring + rounded quarter arc). The negative delay, fixed at mount, puts
- * every spinner on one shared rotation, so re-renders and late mounts never restart or desync it. Always an image
- * named `label`, else "Running", so every running cue is announced.
+ * every spinner on one shared rotation, so re-renders and late mounts never restart or desync it. An image named
+ * `label`, else "Running", so every running cue is announced; `null` only where visible text already names it.
  */
-function Spinner({ label }: { label: string | undefined }) {
+function Spinner({ label }: { label: string | null | undefined }) {
   const delay = useMemo(() => `-${Math.floor((globalThis.performance?.now?.() ?? 0) % SPIN_PERIOD_MS)}ms`, [])
-  return <svg className="fc2-g fc2-spin" data-glyph="spinner" viewBox="0 0 10 10" focusable="false" style={{ animationDelay: delay }} {...a11y(label || 'Running')}>
+  return <svg className="fc2-g fc2-spin" data-glyph="spinner" viewBox="0 0 10 10" focusable="false" style={{ animationDelay: delay }} {...a11y(label === null ? null : label || 'Running')}>
     <circle key="r" cx={5} cy={5} fill="none" r={4} stroke="currentColor" strokeOpacity={0.25} strokeWidth={1.6} />
     <path key="a" d="M5 1a4 4 0 0 1 4 4" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth={1.6} />
   </svg>
@@ -43,8 +43,8 @@ export function MergeIcon() {
   </span>
 }
 
-/** One 11px state glyph; decorative unless `label` names it (the spinner is always named). The spinner is the only running cue. */
-export function Glyph({ kind, label }: { kind: GlyphKind; label?: string | undefined }) {
+/** One 11px state glyph; decorative unless `label` names it (the spinner is named unless `label` is null). The spinner is the only running cue. */
+export function Glyph({ kind, label }: { kind: GlyphKind; label?: string | null | undefined }) {
   if (kind === 'spin') return <Spinner label={label} />
   return <svg className="fc2-g" data-glyph={kind} viewBox="0 0 11 11" focusable="false" {...a11y(label)}>
     {SHAPES[kind]}

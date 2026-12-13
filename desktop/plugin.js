@@ -959,6 +959,9 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-rws-toggle:hover { background: var(--fc2-bg-2); }
 .fc2-rws-toggle > .fc2-chev { margin-top: 3px; color: var(--fc2-fg-2); }
 .fc2-rws-name { min-width: 0; overflow-wrap: anywhere; }
+/* A running header keeps one line beside its wider spinner badge: the title shrinks and ellipsizes (full text stays
+   in the button's name and the hover title). */
+.fc2-rws[data-status="in_progress"] .fc2-rws-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The served status and x/y units done sit beside the title, open or collapsed. */
 .fc2-rws-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 28px; color: var(--fc2-fg-2); font-size: var(--fc2-t12); font-variant-numeric: tabular-nums; }
 .fc2-rws-menu-wrap { position: relative; display: flex; flex-direction: column; align-items: flex-end; flex: none; }
@@ -1523,7 +1526,7 @@ function Spinner({ label }) {
     viewBox: "0 0 10 10",
     focusable: "false",
     style: { animationDelay: delay },
-    ...a11y(label || "Running"),
+    ...a11y(label === null ? null : label || "Running"),
     children: [
       /* @__PURE__ */ jsx("circle", {
         cx: 5,
@@ -2391,7 +2394,8 @@ function Badge({ tone = "muted", size = "sm", glyph, children }) {
     "data-tone": tone,
     children: [
       kind ? /* @__PURE__ */ jsx9(Glyph, {
-        kind
+        kind,
+        label: null
       }, "g") : null,
       children
     ]
@@ -10763,6 +10767,7 @@ function Meta({ ws }) {
     children: [
       /* @__PURE__ */ jsx46(Badge, {
         tone: ws.tone,
+        glyph: ws.status === "in_progress" ? "spin" : undefined,
         children: ws.status_label
       }, "s"),
       total === 0 ? null : /* @__PURE__ */ jsx46("span", {
@@ -10858,6 +10863,7 @@ function RailWorkstream(p) {
                 CHEVRON5,
                 /* @__PURE__ */ jsx46("span", {
                   className: "fc2-rws-name",
+                  title: p.ws.status === "in_progress" ? p.ws.title : undefined,
                   children: p.ws.title
                 }, "t")
               ]
