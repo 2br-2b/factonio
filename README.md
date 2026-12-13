@@ -118,6 +118,7 @@ These files hold the reference. The [Manual](https://factonio.omnim.ai/docs/#how
 - [Configuration](docs/configuration.md): phase models, Repository settings, Harness, Stack Packs, Env Runners
 - [CLI, tools and API](docs/cli-and-tools.md): every subcommand, agent tool, skill and HTTP route
 - [Compatibility](docs/compatibility.md): canonical names and historical read compatibility
+- [Journey contracts](docs/journey-contracts.md)
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md), [SECURITY.md](SECURITY.md), [THREAT_MODEL.md](docs/THREAT_MODEL.md), [AGENTS.md](AGENTS.md)
 
 ## Security, permissions, and local storage

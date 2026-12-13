@@ -244,6 +244,15 @@ class TestJourneyReceiptFreshness(unittest.TestCase):
                           "2026-12-21"])
         self.assertEqual(self._errors(_fields(_hook_result(_journey("a"))), as_of=TODAY + timedelta(days=3650)), [])
 
+    def test_a_day_change_alone_never_expires_and_a_ceiling_holds_through_its_review_by(self):
+        next_day = TODAY + timedelta(days=1)
+        self.assertEqual(self._errors(_fields(_hook_result(_journey("a"))), as_of=next_day), [])
+        receipt = _fields(_hook_result(_journey("a", ceiling_ms=3000, review_by="2026-12-20")))
+        for day in (next_day, date(2026, 12, 19), date(2026, 12, 20)):
+            with self.subTest(day=day):
+                self.assertEqual(self._errors(receipt, as_of=day), [])
+        self.assertEqual(len(self._errors(receipt, as_of=date(2026, 12, 21))), 1)
+
     def test_evidence_from_a_later_day_and_a_failed_journey_fail_closed(self):
         receipt = _fields(_hook_result(_journey("a")))
         self.assertEqual(self._errors(receipt, as_of=TODAY - timedelta(days=1)),

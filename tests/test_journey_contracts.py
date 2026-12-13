@@ -568,5 +568,54 @@ class TestJourneyCompatibility(unittest.TestCase):
                     self.assertEqual((code, gate["loosened"], gate["loosened_journeys"]), (0, False, []))
 
 
+GUIDE = PLUGIN_ROOT / "docs" / "journey-contracts.md"
+
+
+def _guide_hooks() -> dict[str, dict[str, Any]]:
+    """Every ```json block of the journey-contracts guide, each a hook object, keyed by hook name."""
+    blocks = GUIDE.read_text(encoding="utf-8").split("```json\n")[1:]
+    hooks = [json.loads(block.split("```", 1)[0]) for block in blocks]
+    return {h["name"]: h for h in hooks}
+
+
+class TestJourneyGuideExamples(unittest.TestCase):
+    def test_every_guide_example_is_a_valid_journey_hook_and_ids_stay_unique(self) -> None:
+        hooks = _guide_hooks()
+        self.assertEqual(sorted(hooks), ["journeys-chat", "journeys-cold-sidebar", "journeys-orders"])
+        normalized = hs.validate_hooks(list(hooks.values()))
+        self.assertEqual([h["report"]["parser"] for h in normalized], ["journey_perf"] * 3)
+
+    def test_trading_and_chat_examples_label_simulated_providers_as_proxies(self) -> None:
+        hooks = _guide_hooks()
+        (order,) = validate_journeys(hooks["journeys-orders"]["report"]["journeys"])
+        self.assertEqual((order.scope, order.provider, order.statistic, order.cache), ("proxy", "simulated", "p99",
+                                                                                         "warm"))
+        self.assertGreaterEqual(order.samples_min, MIN_SAMPLES_FOR["p99"])
+        chat = validate_journeys(hooks["journeys-chat"]["report"]["journeys"])
+        self.assertEqual({c.phase: c.end_boundary_signal for c in chat},
+                         {"first_useful_result": "chat.first-token", "completion": "chat.done"})
+        self.assertTrue(all((c.scope, c.provider) == ("proxy", "simulated") and c.production_slo for c in chat))
+
+    def test_the_sidebar_example_is_the_documented_strict_two_second_max_on_every_journey(self) -> None:
+        sidebar = _guide_hooks()["journeys-cold-sidebar"]
+        example = json.loads((GUIDE.parent / "examples" / "journey-contracts" / "factonio-cold-sidebar.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(sidebar, example)
+        contracts = validate_journeys(sidebar["report"]["journeys"])
+        self.assertEqual({(c.statistic, c.target, c.target_comparison, c.ceiling) for c in contracts},
+                         {("max", 2000.0, "lt", None)})
+        self.assertEqual(sorted((c.id, c.concurrency) for c in contracts),
+                         [("factonio.sidebar.cold.complete", 1), ("factonio.sidebar.cold.concurrent-batch", 8),
+                          ("factonio.sidebar.cold.first-useful", 1)])
+
+    def test_the_guide_obeys_the_repository_prose_rules(self) -> None:
+        sys.path.insert(0, str(PLUGIN_ROOT / "tools"))
+        try:
+            import check_repo_integrity as integrity
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(integrity.prose_findings(GUIDE.read_text(encoding="utf-8"), "docs/journey-contracts.md"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

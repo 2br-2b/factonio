@@ -583,6 +583,7 @@ A hook passes only when its command passes **and** its report meets every thresh
 The owner's latency bound for one user-visible journey ([Manual](https://factonio.omnim.ai/docs/learn/journey-contracts/)).
 
 - Declared on a **required** `custom` hook of a **schema-v4** harness.json whose `report` uses the `journey_perf` parser and lists 1–32 `journeys`.
+- [Journey contracts guide](journey-contracts.md): workflow, roles, limits and validated examples.
 - No global latency default: every bound is the owner's. A Repository without `journey_perf` keeps byte-identical approval digests, receipts and verdicts.
 - `hermes factonio harness journeys <repo> [--json]` lists every contract (sorted by `id`, each with its `hook`), running nothing and needing no owner approval. Exit 0 (`journeys: []` when none), or 1 with `ok: false` and `errors` when the Harness is missing or invalid.
 
@@ -682,7 +683,7 @@ hermes factonio harness approve <repo> --ref <full head sha> --base <ref> --acce
 
 #### Receipt freshness
 
-A journey receipt holds only for today (UTC) and the exact base commit it was measured against.
+A journey receipt holds for its exact head and the base commit it was measured against, through the earliest active ceiling `review_by` (inclusive). A UTC day change alone never expires it, and without an active ceiling it has no date expiry.
 
 - A Mechanical Verification receipt of a head whose `journey_perf` hooks were evaluated (passing or failing) also records `journey_results`, `target_misses`, `journey_as_of`, `journey_valid_through` and `journey_base_sha`.
   - `journey_results`: per journey `id`, `hook`, `verdict`, `statistic`, `value_ms`, `target_ms`, `target_met`, `ceiling_ms`, `review_by`, `successes` and `failures`, never violation text.
