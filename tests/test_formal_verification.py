@@ -270,6 +270,7 @@ def _publish_merge_jobs() -> dict[str, tuple[str, ...]]:
         "pm_never_lands": (*cfg, "--invariant", "never_lands"),
         "pm_never_publishes": (*cfg, "--invariant", "never_publishes"),
         "pm_never_lands_untracked": (*cfg, "--invariant", "never_lands_untracked"),
+        "pm_never_lands_with_specialist_pass": (*cfg, "--invariant", "never_lands_with_specialist_pass"),
     }
 
 
@@ -1634,6 +1635,12 @@ PUBLISH_MERGE_CHECKS = {
         ("merge_policy", "local_verification"), ("ok", "local_verification"), ("panel_consensus", "local_verification"),
         ("panel_consensus", "local_verification"), ("panel_consensus", "local_verification"),
         ("ok", "local_verification"), ("verify_state", "local_verification")],
+    "blocked_specialist_review_refuses_both_gates": [
+        ("merge_gate", "local_verification"), ("merge_gate", "local_verification"), ("verify_state", "local_verification"),
+        ("ok", "ok"), ("specialist_review", "specialist_review"), ("specialist_review", "specialist_review"),
+        ("ok", "ok"), ("ok", "ok"), ("verify_state", "local_verification"), ("verify_state", "local_verification"),
+        ("specialist_review", "specialist_review"), ("specialist_review", "specialist_review"),
+        ("specialist_review", "specialist_review"), ("merge_policy", "publish_policy")],
 }
 
 
@@ -1646,7 +1653,7 @@ class TestPublishMergeTraces(unittest.TestCase):
         cfg = fv.validate_trace_config(json.loads((PLUGIN_ROOT / PUBLISH_MERGE_CONFIG_REL).read_text(encoding="utf-8")))
         text = tool.emit_publish_merge_traces()
         parsed = fv.parse_and_validate_trace(text, allowed_events=cfg["event_actions"], state_vars=cfg["state_vars"])
-        self.assertEqual((parsed["trace_count"], parsed["record_count"]), (6, 56))
+        self.assertEqual((parsed["trace_count"], parsed["record_count"]), (7, 70))
         records = [json.loads(line) for line in text.splitlines()]
         checks: dict[str, list[tuple[str, str]]] = {}
         for record in records:
@@ -1696,7 +1703,7 @@ class TestPublishMergeTraces(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), tool.emit_publish_merge_traces())
         receipt = json.loads(out.getvalue())
         self.assertEqual((receipt["module"], receipt["trace_count"], receipt["record_count"]),
-                         ("verification.land_gate", 6, 56))
+                         ("verification.land_gate", 7, 70))
 
 
 @unittest.skipUnless(HAS_NPX, "npx (Node 22) is required to run Quint")
@@ -1708,7 +1715,7 @@ class TestPublishMergeQuint(unittest.TestCase):
                          (".factonio/formal/publish_merge.qnt", "publish_merge", True, ["safety_inv"]))
         tv = res["trace_validation"]
         self.assertEqual((tv["ok"], tv["trace_path"], tv["trace_count"], tv["record_count"]),
-                         (True, "<self-trace-publish-merge>", 6, 56))
+                         (True, "<self-trace-publish-merge>", 7, 70))
         self.assertEqual([s["name"] for s in res["steps"]], ["parse", "typecheck", "run", "test"])
         self.assertEqual(leftovers, [])
 
@@ -1723,7 +1730,8 @@ class TestPublishMergeQuint(unittest.TestCase):
                             for e in res["errors"]), res["errors"])
 
     def test_simulation_reaches_allowed_landings_and_publishes(self):
-        for name in ("pm_never_lands", "pm_never_publishes", "pm_never_lands_untracked"):
+        for name in ("pm_never_lands", "pm_never_publishes", "pm_never_lands_untracked",
+                     "pm_never_lands_with_specialist_pass"):
             code, res, _ = _quint(name)
             self.assertEqual((code, res["model_check"]["exit_code"]), (1, 1), (name, res))
 

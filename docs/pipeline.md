@@ -33,7 +33,7 @@ Each Workstream runs Define, an optional Design, Build and Verify. The [Manual](
 A rejected **Verdict** starts a bounded Retry, and a Change lands only at its exact verified head. The [Manual](https://factonio.omnim.ai/docs/learn/retries-panels-stacking-and-trail/#the-exact-head-merge-gate) explains both.
 
 - Retries stop at `max_retries` and report only observable symptoms.
-- Forge CI (none for `local`) and both checks must pass on the **exact live `head_sha`**. The Change then lands with `merge_method` (default `squash`) under `merge_policy: auto`, or waits under the default `merge_policy: ask`.
+- Forge CI (none for `local`), both checks and every required [specialist reviewer](configuration.md#required-specialist-review-at-publication-and-landing) must pass on the **exact live `head_sha`**. The Change then lands with `merge_method` (default `squash`) under `merge_policy: auto`, or waits under the default `merge_policy: ask`.
 - `factonio_change_gate` / `hermes factonio change-gate` read a Change's live HEAD SHA, mergeability, reviews and CI. `--stack` / `stack_change_ids` gate a stack bottom-to-top.
 - `factonio_land_change` / `hermes factonio land-change` land only at the verified HEAD SHA (see the [CLI reference](cli-and-tools.md#cli-subcommands-hermes-factonio-)).
 - **Forge:** with your `gh auth` / `glab auth` token Factonio reads metadata, CI and issues, and pushes, opens, closes and merges PRs / MRs per `publish_policy` and `merge_policy`. `local` only merges verified branches into its default branch.

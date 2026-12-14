@@ -533,16 +533,16 @@
       "covers": [
         "src/factonio/verification/land_gate.py"
       ],
-      "sync_commit": "4eaed71c1b7143c787b506e710426a0439ad8c62",
+      "sync_commit": "001f4c5e5c5fbefe4296836ba3f50a42dcdb1d00",
       "bounds": "Merge Gate CI green/pending/failing/error x conflict; head exact/stale; Verify verdict pass/countersigned/untracked/missing/pending/reject/inconclusive/stale_head; rigor standard/high/bogus x Panel consensus pass/reject/inconclusive/pending/none; merge and publish policy auto/ask/bogus; land and publish approval none/exact_head/stale_head; local verification true/false; quint run --backend typescript --max-samples 500 --max-steps 12 --seed 42",
       "mutation_proof": {
         "command": "python3 tools/formal_trace_check.py --config .factonio/formal/publish_merge_trace.json --spec .factonio/formal/publish_merge_broken.qnt --module publish_merge_broken --json",
-        "verified_commit": "4eaed71c1b7143c787b506e710426a0439ad8c62",
-        "verified_at": "2026-12-11T10:20:56Z",
+        "verified_commit": "001f4c5e5c5fbefe4296836ba3f50a42dcdb1d00",
+        "verified_at": "2026-12-14T15:42:56Z",
         "exit_code": 1
       },
       "trace_config": ".factonio/formal/publish_merge_trace.json",
-      "covered_sha256": "dd6e333aeefd3d47901727d5b52618c9f944d52cf7323fba5919e45a23ab31da"
+      "covered_sha256": "d6419e83856423b8d3e178e128dc215fbcaca61e970331556212b31f93c353d2"
     },
     {
       "name": "desktop-syntax",

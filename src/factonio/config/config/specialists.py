@@ -212,6 +212,40 @@ def resolve_reviewer_model(reviewer: SpecialistReviewer, code_check_model: Mappi
     return {**chosen, "source": f"specialist:{reviewer['id']}"}
 
 
+_HEX64_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _roster_row_ok(row: Any) -> bool:
+    if not isinstance(row, Mapping):
+        return False
+    rid, digest, card = row.get("id"), row.get("brief_sha256"), row.get("card_id")
+    return (isinstance(rid, str) and ID_RE.fullmatch(rid) is not None and row.get("role") in ROLES
+            and isinstance(digest, str) and _HEX64_RE.fullmatch(digest) is not None
+            and (card is None or isinstance(card, str) and bool(card.strip())))
+
+
+def parse_roster(raw: Any) -> Optional[dict[str, Any]]:
+    """The ``spawn_verify`` roster ``raw`` (``{policy_revision, base_branch, reviewers}``) when it has the exact
+    Unit 2 shape: the integer schema 1, a 64-hex revision (``null`` only without a required reviewer), and reviewers
+    with unique valid ids, a role, a 64-hex brief digest and a non-blank or null ``card_id``; else ``None`` (callers
+    refuse it). An absent roster (``None``) is the empty roster of a policy-free round. ``base_branch`` is returned as
+    recorded (``null`` is never a wildcard)."""
+    if raw is None:
+        return {"policy_revision": None, "base_branch": None, "reviewers": []}
+    version = raw.get("schema_version") if isinstance(raw, Mapping) else None
+    if type(version) is not int or version != ROSTER_SCHEMA_VERSION:  # `True` / `1.0` are not the schema 1
+        return None
+    revision, rows = raw.get("policy_revision"), raw.get("reviewers")
+    if revision is not None and not (isinstance(revision, str) and _HEX64_RE.fullmatch(revision)):
+        return None
+    if not isinstance(rows, list) or not all(_roster_row_ok(r) for r in rows) \
+            or len({r["id"] for r in rows}) != len(rows):
+        return None
+    if revision is None and any(r["role"] == "required" for r in rows):
+        return None
+    return {"policy_revision": revision, "base_branch": raw.get("base_branch"), "reviewers": [dict(r) for r in rows]}
+
+
 def specialist_policy_view(raw: Any, code_check_model: Mapping[str, Any]) -> dict[str, Any]:
     """The read view of a stored policy (``specialists list``): ``valid`` / ``error``, both digests and every reviewer
     with its brief digest, model selection and resolved model. An invalid policy is ``valid: False`` with its

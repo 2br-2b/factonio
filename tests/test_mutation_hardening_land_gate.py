@@ -25,10 +25,10 @@ SHA = "a" * 40
 OTHER = "b" * 40
 GREEN: dict[str, Any] = {
     "ci_status": "green", "conflict": False, "head_status": "exact", "verify_state": "pass", "rigor": "standard",
-    "panel_consensus": "none", "merge_policy": "auto", "approval": "none",
+    "panel_consensus": "none", "specialist_state": "not_applicable", "merge_policy": "auto", "approval": "none",
 }
-PUBLISHABLE: dict[str, Any] = {"head_status": "exact", "local_verified": True, "publish_policy": "auto",
-                               "approval": "none"}
+PUBLISHABLE: dict[str, Any] = {"head_status": "exact", "local_verified": True, "specialist_state": "not_applicable",
+                               "publish_policy": "auto", "approval": "none"}
 
 
 def land(**overrides: Any) -> lg.GateDecision:
@@ -108,13 +108,15 @@ class TestLandAuthorization(unittest.TestCase):
 
     def test_rules_refuse_in_order(self):
         worst = {"ci_status": "failing", "conflict": True, "head_status": "stale", "verify_state": "reject",
-                 "rigor": "high", "panel_consensus": "reject", "merge_policy": "ask", "approval": "none"}
+                 "rigor": "high", "panel_consensus": "reject", "specialist_state": "blocked", "merge_policy": "ask",
+                 "approval": "none"}
         seen = []
-        for key in ("head_status", "ci_status", "conflict", "verify_state", "panel_consensus", "approval"):
+        for key in ("head_status", "ci_status", "conflict", "verify_state", "panel_consensus", "specialist_state",
+                    "approval"):
             decision = lg.land_authorization(**worst)
             seen.append(decision.check)
             worst[key] = {"ci_status": "green", "conflict": False, "head_status": "exact", "verify_state": "pass",
-                          "panel_consensus": "pass", "approval": "exact_head"}[key]
+                          "panel_consensus": "pass", "specialist_state": "pass", "approval": "exact_head"}[key]
         seen.append(lg.land_authorization(**worst).check)
         self.assertEqual(tuple(seen), lg.LAND_CHECKS)
 
@@ -138,7 +140,8 @@ class TestPublishAuthorization(unittest.TestCase):
             self.assertEqual(publish(publish_policy=policy, approval="stale_head").reason,
                              "the human approval to publish names another head; approve the exact head again")
             self.assertTrue(publish(publish_policy=policy, approval="exact_head").allowed)
-        self.assertEqual(lg.PUBLISH_CHECKS, ("head_drift", "local_verification", "publish_policy", "ok"))
+        self.assertEqual(lg.PUBLISH_CHECKS, ("head_drift", "local_verification", "specialist_review", "publish_policy",
+                                             "ok"))
 
 
 def refused(check: str) -> lg.GateDecision:
@@ -246,6 +249,7 @@ class TestShellFacts(unittest.TestCase):
 
     def test_unread_verify_facts_refuse_and_gate_checks_precede_them(self):
         self.assertEqual(lg.land_authorization(**{**GREEN, **lg.UNREAD_VERIFY}).check, "verify_state")
+        self.assertEqual(lg.UNREAD_VERIFY["specialist_state"], "blocked")
         self.assertEqual(lg.GATE_CHECKS, frozenset({"head_mismatch", "merge_gate", "conflict"}))
         self.assertEqual(lg.VERIFY_CHECKS, frozenset({"verify_state", "panel_consensus"}))
 
@@ -340,6 +344,9 @@ class TestForgeGateRefusals(unittest.TestCase):
             self.assertEqual(lg.decision_refusal(refused(check), "held"), "held")
             self.assertEqual(lg.decision_refusal(refused(check), None), f"{check} reason")
         self.assertEqual(lg.decision_refusal(refused("merge_policy"), "held"), "merge_policy reason")
+        self.assertEqual(lg.decision_refusal(refused("specialist_review"), "held", "sp"), "sp")
+        self.assertEqual(lg.decision_refusal(refused("specialist_review"), "held"), "specialist_review reason")
+        self.assertEqual(lg.decision_refusal(refused("verify_state"), "held", "sp"), "held")
 
 
 class TestVerifyOutcome(unittest.TestCase):
@@ -355,7 +362,8 @@ class TestVerifyOutcome(unittest.TestCase):
                          ["t1", "t2"])
 
     def test_records_are_frozen(self):
-        for record, attr in ((lg.VerifyOutcome("no"), "refusal"), (lg.GateDecision(True, "ok", ""), "allowed")):
+        for record, attr in ((lg.VerifyOutcome("no"), "refusal"), (lg.GateDecision(True, "ok", ""), "allowed"),
+                             (lg.SpecialistDecision("pass", ""), "state")):
             with self.assertRaises(AttributeError):
                 setattr(record, attr, None)
 
@@ -363,6 +371,186 @@ class TestVerifyOutcome(unittest.TestCase):
         self.assertEqual(lg.held_refusal(lg.VerifyOutcome("refused")), "refused")
         self.assertEqual(lg.held_refusal(lg.VerifyOutcome("refused", hold="held")), "refused; held")
         self.assertIsNone(lg.held_refusal(lg.VerifyOutcome(None)))
+
+
+REV = "e" * 64
+BRIEF = "d" * 64
+
+
+class TestSpecialistTables(unittest.TestCase):
+    """`specialist_state` in both tables: only `not_applicable` / `pass` / `countersigned` clear a gate."""
+
+    def test_specialist_review_sits_after_panel_and_local_verification(self):
+        self.assertEqual(lg.LAND_CHECKS[4:7], ("panel_consensus", "specialist_review", "merge_policy"))
+        self.assertEqual(lg.SPECIALIST_CLEAR_STATES, frozenset({"not_applicable", "pass", "countersigned"}))
+        for state in lg.SPECIALIST_CLEAR_STATES:
+            self.assertTrue(land(specialist_state=state).allowed, state)
+            self.assertTrue(publish(specialist_state=state).allowed, state)
+        for bad, label in (("blocked", "blocked"), ("PASS", "unknown"), (None, "unknown"), ([], "unknown"),
+                           ("stale", "unknown")):
+            want = lg.GateDecision(False, "specialist_review", f"the required specialist review is {label}")
+            self.assertEqual(land(specialist_state=bad), want, bad)
+            self.assertEqual(publish(specialist_state=bad), want, bad)
+        # Earlier rules decide first; the consent rule only after the specialist review.
+        self.assertEqual(land(specialist_state="blocked", verify_state="reject").check, "verify_state")
+        self.assertEqual(land(specialist_state="blocked", rigor="high", panel_consensus="none").check,
+                         "panel_consensus")
+        self.assertEqual(land(specialist_state="blocked", merge_policy="ask").check, "specialist_review")
+        self.assertEqual(publish(specialist_state="blocked", local_verified=False).check, "local_verification")
+        self.assertEqual(publish(specialist_state="blocked", publish_policy="ask").check, "specialist_review")
+
+
+def card(verdict: Any = "pass", **over: Any) -> dict[str, Any]:
+    meta = {"verdict": verdict, "reviewer_id": "sdk", "head_sha": SHA, "reason": "ok", "findings": []}
+    base = {"status": "done", "phase": "verify-specialist", "outcome": "completed", "metadata": meta,
+            "stamp": {"reviewer_id": "sdk", "role": "required", "policy_revision": REV, "brief_sha256": BRIEF},
+            "identity": IDENTITY}
+    return {**base, **over}
+
+
+ENTRY = {"id": "sdk", "role": "required", "brief_sha256": BRIEF, "card_id": "t_1"}
+IDENTITY = {"repo": "acme/sample", "workstream": "ws", "target": ("change", 21, None, SHA), "round_id": "d_1"}
+
+
+def rstate(entry: Any = None, c: Any = "default", **kw: Any) -> str:
+    return lg.specialist_reviewer_state(ENTRY if entry is None else entry, card() if c == "default" else c,
+                                        **{"role": "required", "policy_revision": REV, "head_sha": SHA,
+                                           "round_identity": IDENTITY, **kw})
+
+
+class TestSpecialistReviewerState(unittest.TestCase):
+    def test_verdicts(self):
+        for verdict in ("pass", "reject", "inconclusive"):
+            self.assertEqual(rstate(c=card(verdict)), verdict)
+        self.assertEqual(rstate(c=card(head_sha=None, metadata={**card()["metadata"], "head_sha": SHA.upper()})),
+                         "pass")
+
+    def test_lifecycle_states_in_order(self):
+        self.assertEqual(rstate({**ENTRY, "card_id": None}, None), "not_started")
+        self.assertEqual(rstate({**ENTRY, "card_id": ""}), "not_started")
+        self.assertEqual(rstate(c=None), "missing")
+        for status in ("ready", "running", "blocked", "todo", None):
+            self.assertEqual(rstate(c=card(status=status)), "pending", status)
+        for status, outcome in (("archived", "completed"), ("cancelled", "completed"), ("done", "crashed"),
+                                ("done", None), ("done", "blocked")):
+            self.assertEqual(rstate(c=card(status=status, outcome=outcome)), "crashed", (status, outcome))
+
+    def test_malformed_results_and_identities(self):
+        meta = card()["metadata"]
+        bad_meta = [None, "pass", [], {k: v for k, v in meta.items() if k != "reason"},
+                    {k: v for k, v in meta.items() if k != "findings"}, {**meta, "reviewer_id": "other"},
+                    {**meta, "head_sha": OTHER}, {**meta, "head_sha": SHA[:12]}, {**meta, "verdict": "PASS"},
+                    {**meta, "verdict": "fail"}, {**meta, "reason": " \n"}, {**meta, "reason": 1},
+                    {**meta, "findings": "x"}, {**meta, "findings": [1]}]
+        for m in bad_meta:
+            self.assertEqual(rstate(c=card(metadata=m)), "malformed", m)
+        stamp = card()["stamp"]
+        for s in (None, {**stamp, "reviewer_id": "other"}, {**stamp, "role": "advisory"},
+                  {**stamp, "policy_revision": None}, {**stamp, "brief_sha256": "0" * 64}):
+            self.assertEqual(rstate(c=card(stamp=s)), "malformed", s)
+        for phase in ("verify-code", "verify-behavior", None):
+            self.assertEqual(rstate(c=card(phase=phase)), "malformed", phase)
+        self.assertEqual(rstate({**ENTRY, "role": "advisory"}), "malformed")
+        self.assertEqual(rstate(head_sha=OTHER), "malformed")
+        self.assertEqual(rstate(policy_revision=None), "malformed")
+        for key, value in (("repo", "acme/other"), ("workstream", "ws2"), ("target", ("change", 22, None, SHA)),
+                           ("round_id", "d_2"), ("round_id", None)):
+            self.assertEqual(rstate(c=card(identity={**IDENTITY, key: value})), "malformed", key)
+        self.assertEqual(rstate(c=card(identity=None)), "malformed")
+        self.assertEqual(rstate(c=card(identity={}), round_identity={}), "malformed")  # an empty binding never matches
+
+
+def gate(**over: Any) -> lg.SpecialistDecision:
+    args: dict[str, Any] = {
+        "evidence_error": None, "policy_revision": REV, "reviewers": (("sdk", "required"), ("maint", "advisory")),
+        "round_": {"policy_revision": REV, "head_sha": SHA, "base_branch": "main"}, "live_head": SHA,
+        "target_base": "main", "reviewer_states": {"sdk": "pass", "maint": "reject"}, "countersigned": False}
+    return lg.specialist_gate(**{**args, **over})
+
+
+class TestSpecialistGate(unittest.TestCase):
+    def test_required_pass_ignores_advisory(self):
+        d = gate()
+        self.assertEqual((d.state, d.reason, d.failing, d.countersignable),
+                         ("pass", "every required specialist reviewer passed", (), False))
+        self.assertEqual(d.reviewers, (("sdk", "required", "pass"), ("maint", "advisory", "reject")))
+        for advisory in ("pending", "not_started", "crashed", "inconclusive", "malformed", "missing"):
+            self.assertEqual(gate(reviewer_states={"sdk": "pass", "maint": advisory}).state, "pass", advisory)
+
+    def test_not_applicable_only_without_required_reviewers_on_both_sides(self):
+        none = {"policy_revision": None, "reviewers": (("maint", "advisory"),)}
+        self.assertEqual(gate(**none, round_=None).state, "not_applicable")
+        self.assertEqual(gate(**none, round_={"policy_revision": None, "head_sha": OTHER, "base_branch": None}).state,
+                         "not_applicable")
+        self.assertEqual(gate(**none, round_=None).reviewers, (("maint", "advisory", "missing"),))
+        # Removing the last required reviewer stales a round verified under the old revision.
+        removed = gate(**none)
+        self.assertEqual(removed.state, "blocked")
+        self.assertIn("the required policy revision changed since this round", removed.reason)
+
+    def test_evidence_error_blocks_first(self):
+        d = gate(evidence_error="trail.db could not be read", policy_revision=None, reviewers=(), round_=None)
+        self.assertEqual((d.state, d.reason), ("blocked", "specialist review evidence is unusable: trail.db could not "
+                                                          "be read"))
+
+    def test_untracked_change_is_missing(self):
+        d = gate(round_=None)
+        self.assertEqual(d.state, "blocked")
+        self.assertEqual(d.reviewers, (("sdk", "required", "missing"), ("maint", "advisory", "missing")))
+        self.assertEqual(d.reason, "no tracked Verify round for this target: sdk is missing: "
+                                   "run a full Verify of this exact head")
+
+    def test_stale_rounds(self):
+        rnd = {"policy_revision": REV, "head_sha": SHA, "base_branch": "main"}
+        for over, needle in (({"round_": {**rnd, "policy_revision": "f" * 64}}, "required policy revision changed"),
+                             ({"round_": {**rnd, "policy_revision": None}}, "required policy revision changed"),
+                             ({"live_head": OTHER}, f"is not the live head {OTHER}"),
+                             ({"live_head": None}, "is not the live head unknown"),
+                             ({"round_": {**rnd, "head_sha": None}}, "its head none"),
+                             ({"target_base": "release"}, "is not the target base release"),
+                             ({"target_base": None}, "is not the target base unknown"),
+                             ({"round_": {**rnd, "base_branch": None}, "target_base": None}, "its base none"),
+                             ({"round_": {**rnd, "base_branch": ""}, "target_base": ""}, "its base none")):
+            d = gate(**over)
+            self.assertEqual(d.state, "blocked", over)
+            self.assertIn(needle, d.reason, over)
+            self.assertEqual({st for _, _, st in d.reviewers}, {"stale"}, over)
+            self.assertFalse(d.countersignable, over)
+        self.assertEqual(gate(live_head=SHA.upper()).state, "pass")
+
+    def test_hold_states_block_and_are_not_countersignable(self):
+        for st in ("pending", "not_started", "missing", "crashed", "malformed", "stale"):
+            d = gate(reviewer_states={"sdk": st}, countersigned=True)
+            self.assertEqual((d.state, d.countersignable, d.failing), ("blocked", False, ()), st)
+            self.assertIn(f"sdk is {st}: {lg.SPECIALIST_ACTIONS[st]}", d.reason)
+        self.assertEqual(gate(reviewer_states={}).reviewers[0], ("sdk", "required", "missing"))
+
+    def test_failing_verdicts_block_until_countersigned(self):
+        two = (("sdk", "required"), ("api", "required"), ("maint", "advisory"))
+        states = {"sdk": "reject", "api": "inconclusive", "maint": "pending"}
+        d = gate(reviewers=two, reviewer_states=states)
+        self.assertEqual((d.state, d.failing, d.countersignable), ("blocked", ("sdk", "api"), True))
+        self.assertEqual(d.reason, "required specialist review blocks: sdk is reject: address its findings and "
+                                   "re-verify; api is inconclusive: supply the missing evidence and re-verify")
+        signed = gate(reviewers=two, reviewer_states=states, countersigned=True)
+        self.assertEqual((signed.state, signed.failing, signed.countersignable), ("countersigned", ("sdk", "api"), True))
+        mixed = gate(reviewers=two, reviewer_states={**states, "api": "pending"}, countersigned=True)
+        self.assertEqual((mixed.state, mixed.failing, mixed.countersignable), ("blocked", ("sdk",), False))
+        self.assertTrue(gate(reviewers=two, reviewer_states={"sdk": "pass", "api": "reject"}).countersignable)
+
+
+class TestSpecialistRefusalText(unittest.TestCase):
+    def test_merge_refusal_names_the_specialist_reason(self):
+        decision = lg.GateDecision(False, "specialist_review", "base reason")
+        res = lg.merge_refusal(decision, {}, 7, expected_head_sha=SHA, allow_patch_continuity=False,
+                               verify_refusal="verify", specialist_reason="sp reason")
+        self.assertEqual((res["check"], res["error"]), ("specialist_review", "PR #7: sp reason"))
+        res = lg.merge_refusal(decision, {}, 7, expected_head_sha=SHA, allow_patch_continuity=False)
+        self.assertEqual(res["error"], "PR #7: base reason")
+        policy = lg.GateDecision(False, "merge_policy", "consent")
+        res = lg.merge_refusal(policy, {}, 7, expected_head_sha=SHA, allow_patch_continuity=False,
+                               specialist_reason="sp reason")
+        self.assertEqual(res["error"], "PR #7: consent")
 
 
 if __name__ == "__main__":

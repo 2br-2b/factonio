@@ -7,7 +7,8 @@ facts (`pr_gate_facts` / `forge_gate_facts`, `verify_facts`, `approval_status`) 
 `.factonio/formal/publish_merge.qnt` models both tables and `tools/formal_trace_check.py --spec publish-merge`
 replays their real transitions against the model. An out-of-vocabulary fact refuses; an unknown policy or rigor falls
 back to the stricter check (an exact-head human approval, passing Panel consensus) rather than refusing outright.
-The `*_refusal` helpers render the shells' refusal messages.
+The `*_refusal` helpers render the shells' refusal messages. `specialist_reviewer_state` / `specialist_gate` decide
+the one ``specialist_state`` fact both tables take; `repos.specialist_gate` alone gathers their evidence.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from dataclasses import field as dataclass_field
 from typing import Any, Mapping, Optional
 
 from ..foundation.validators import is_full_sha
+from ..foundation.vocabulary import INACTIVE_CARD_STATUSES, SPECIALIST_PHASE
 
 CI_STATUSES = ("green", "pending", "failing", "error")
 HEAD_STATUSES = ("exact", "stale")
@@ -28,12 +30,17 @@ LANDABLE_VERIFY_STATES = frozenset({"pass", "countersigned", "untracked"})
 PANEL_CONSENSUS = ("pass", "reject", "inconclusive", "pending", "none")
 APPROVALS = ("none", "exact_head", "stale_head")
 # Decision codes in evaluation order; ``ok`` is the only allowing one.
-LAND_CHECKS = ("head_mismatch", "merge_gate", "conflict", "verify_state", "panel_consensus", "merge_policy", "ok")
+# The required specialist review of the newest Verify round (`specialist_gate`); only the first three clear a gate.
+SPECIALIST_STATES = ("not_applicable", "pass", "countersigned", "blocked")
+SPECIALIST_CLEAR_STATES = frozenset(SPECIALIST_STATES[:3])
+LAND_CHECKS = ("head_mismatch", "merge_gate", "conflict", "verify_state", "panel_consensus", "specialist_review",
+               "merge_policy", "ok")
 # Rules ordered before the Verify facts: their refusal stands whatever those facts are, so a shell may skip reading
 # them (`UNREAD_VERIFY` stands in, fail-closed).
 GATE_CHECKS = frozenset(LAND_CHECKS[:LAND_CHECKS.index("verify_state")])
-UNREAD_VERIFY: Mapping[str, str] = {"verify_state": "missing", "rigor": "standard", "panel_consensus": "none"}
-PUBLISH_CHECKS = ("head_drift", "local_verification", "publish_policy", "ok")
+UNREAD_VERIFY: Mapping[str, str] = {"verify_state": "missing", "rigor": "standard", "panel_consensus": "none",
+                                    "specialist_state": "blocked"}
+PUBLISH_CHECKS = ("head_drift", "local_verification", "specialist_review", "publish_policy", "ok")
 
 
 @dataclass(frozen=True)
@@ -68,15 +75,23 @@ def _approval_refusal(policy: Any, approval: Any, what: str) -> Optional[str]:
     return f"{_label(policy, ('ask',))} policy requires an explicit human approval to {what} at the exact head"
 
 
+def _specialist_refusal(specialist_state: Any) -> Optional[GateDecision]:
+    if isinstance(specialist_state, str) and specialist_state in SPECIALIST_CLEAR_STATES:
+        return None
+    return _refuse("specialist_review",
+                   f"the required specialist review is {_label(specialist_state, SPECIALIST_STATES)}")
+
+
 def land_authorization(
     *, ci_status: Any, conflict: Any, head_status: Any, verify_state: Any, rigor: Any, panel_consensus: Any,
-    merge_policy: Any, approval: Any,
+    specialist_state: Any, merge_policy: Any, approval: Any,
 ) -> GateDecision:
     """Whether a Change may land: the live head equal to the verified one, a green Merge Gate (``ci_status``) without
     conflicts or rebase-required drift, a passing (or exact-head countersigned) Verify verdict or an ``untracked``
     legacy Change at ``standard`` rigor only, ``pass`` Panel consensus for any rigor but ``standard`` unless an
-    exact-head owner countersign covers it, and under any
-    ``merge_policy`` but ``auto`` an exact-head human approval. The first failing rule (`LAND_CHECKS` order) refuses."""
+    exact-head owner countersign covers it, a clear required specialist review (`SPECIALIST_CLEAR_STATES`), and under
+    any ``merge_policy`` but ``auto`` an exact-head human approval. The first failing rule (`LAND_CHECKS` order)
+    refuses."""
     if head_status != "exact":
         return _refuse("head_mismatch", "the live head differs from the verified head")
     if ci_status != "green":
@@ -91,21 +106,28 @@ def land_authorization(
     if rigor != "standard" and panel_consensus != "pass" and verify_state != "countersigned":
         return _refuse("panel_consensus", "a high-rigor Change needs pass Verification Panel consensus; it is "
                                           f"{_label(panel_consensus, PANEL_CONSENSUS)}")
+    specialist = _specialist_refusal(specialist_state)
+    if specialist is not None:
+        return specialist
     why = _approval_refusal(merge_policy, approval, "land")
     if why is not None:
         return _refuse("merge_policy", why)
     return GateDecision(True, "ok", "every land-gate rule passes")
 
 
-def publish_authorization(*, head_status: Any, local_verified: Any, publish_policy: Any,
+def publish_authorization(*, head_status: Any, local_verified: Any, specialist_state: Any, publish_policy: Any,
                           approval: Any) -> GateDecision:
     """Whether a verified local branch may be pushed and its Change opened: the branch still at the verified head,
-    passing local verification of that exact head, and under any ``publish_policy`` but ``auto`` an exact-head human
-    publish approval. The first failing rule (`PUBLISH_CHECKS` order) refuses."""
+    passing local verification of that exact head, a clear required specialist review, and under any
+    ``publish_policy`` but ``auto`` an exact-head human publish approval. The first failing rule (`PUBLISH_CHECKS`
+    order) refuses."""
     if head_status != "exact":
         return _refuse("head_drift", "the local branch moved off the verified head")
     if local_verified is not True:
         return _refuse("local_verification", "the exact head is not locally verified")
+    specialist = _specialist_refusal(specialist_state)
+    if specialist is not None:
+        return specialist
     why = _approval_refusal(publish_policy, approval, "publish")
     if why is not None:
         return _refuse("publish_policy", why)
@@ -181,6 +203,135 @@ def verify_facts(outcome: VerifyOutcome, *, countersigned: bool) -> dict[str, st
             "panel_consensus": "none" if panel is None else panel}
 
 
+# --- Required specialist review (`specialist_state`) ---------------------------------------------------------------
+
+SPECIALIST_VERDICTS = ("pass", "reject", "inconclusive")
+SPECIALIST_FAILING = frozenset({"reject", "inconclusive"})
+# The next action for each blocking required reviewer state.
+SPECIALIST_ACTIONS: Mapping[str, str] = {
+    "missing": "run a full Verify of this exact head",
+    "stale": "run a fresh full Verify of this exact head and base",
+    "not_started": "run a fresh full Verify (its Card never started)",
+    "pending": "wait for its Card to complete",
+    "crashed": "run a fresh full Verify (its Card ended without a completed run)",
+    "malformed": "run a fresh full Verify (its Card completed without a valid specialist result)",
+    "reject": "address its findings and re-verify",
+    "inconclusive": "supply the missing evidence and re-verify",
+}
+_RESULT_KEYS = ("verdict", "reviewer_id", "head_sha", "reason", "findings")
+
+
+def _same_sha(a: Any, b: Any) -> bool:
+    return is_full_sha(a) and is_full_sha(b) and str(a).lower() == str(b).lower()
+
+
+def _malformed_result(meta: Mapping[str, Any], reviewer_id: str, head_sha: Any) -> bool:
+    """Whether completion ``meta`` is not exactly this reviewer's result for ``head_sha``: a missing key, another
+    reviewer or head, an unknown verdict, a blank ``reason`` or ``findings`` that is not a list of strings."""
+    if any(k not in meta for k in _RESULT_KEYS):
+        return True
+    reason, findings = meta["reason"], meta["findings"]
+    return (meta["reviewer_id"] != reviewer_id or not _same_sha(meta["head_sha"], head_sha)
+            or meta["verdict"] not in SPECIALIST_VERDICTS or not isinstance(reason, str) or not reason.strip()
+            or not isinstance(findings, list) or not all(isinstance(f, str) for f in findings))
+
+
+def specialist_reviewer_state(entry: Mapping[str, Any], card: Optional[Mapping[str, Any]], *, role: str,
+                              policy_revision: Optional[str], head_sha: Any,
+                              round_identity: Mapping[str, Any]) -> str:
+    """One rostered reviewer's state on a round recorded for ``head_sha`` under ``policy_revision``: ``not_started``
+    without a Card id, ``missing`` when its Card is gone, ``pending`` while active, ``crashed`` when it ended without
+    a completed run, ``malformed`` when the roster names another ``role``, the Card is not this reviewer's specialist
+    Card (phase or header stamp), its trusted ``identity`` (Repository, Change or branch, base, head, Workstream and
+    the one round rostering it) is not exactly the round's non-empty ``round_identity`` or its completion is not this
+    reviewer's result at ``head_sha``, else its verdict. ``card`` is ``None`` (gone) or ``{status, phase, stamp,
+    identity, outcome, metadata}`` (its latest run). Titles are never read."""
+    if not entry.get("card_id"):
+        return "not_started"
+    if card is None:
+        return "missing"
+    if card.get("status") not in INACTIVE_CARD_STATUSES:
+        return "pending"
+    if card.get("status") != "done" or card.get("outcome") != "completed":
+        return "crashed"
+    stamp = {"reviewer_id": entry.get("id"), "role": role, "policy_revision": policy_revision,
+             "brief_sha256": entry.get("brief_sha256")}
+    meta = card.get("metadata")
+    if entry.get("role") != role or not isinstance(meta, Mapping) or card.get("phase") != SPECIALIST_PHASE \
+            or card.get("stamp") != stamp or not round_identity or card.get("identity") != round_identity \
+            or _malformed_result(meta, str(entry.get("id")), head_sha):
+        return "malformed"
+    return str(meta["verdict"])
+
+
+@dataclass(frozen=True)
+class SpecialistDecision:
+    """The specialist review of one target: ``state`` (`SPECIALIST_STATES`), a ``reason`` naming each blocking
+    required reviewer, its state and next action, every policy reviewer's ``(id, role, state)`` in ``reviewers``
+    and the failing required (``reject`` / ``inconclusive``) ids an owner countersign could cover when
+    ``countersignable``."""
+
+    state: str
+    reason: str
+    reviewers: tuple[tuple[str, str, str], ...] = ()
+    failing: tuple[str, ...] = ()
+    countersignable: bool = False
+
+
+def _round_staleness(round_: Mapping[str, Any], policy_revision: Optional[str], *, live_head: Any,
+                     target_base: Any) -> Optional[str]:
+    if round_.get("policy_revision") != policy_revision:
+        return "the required policy revision changed since this round"
+    if not _same_sha(round_.get("head_sha"), live_head):
+        return f"its head {round_.get('head_sha') or 'none'} is not the live head {live_head or 'unknown'}"
+    base = round_.get("base_branch")
+    if not isinstance(base, str) or not base or base != target_base:
+        return f"its base {base or 'none'} is not the target base {target_base or 'unknown'}"
+    return None
+
+
+def _blocked(rows: tuple[tuple[str, str, str], ...], why: str, **kw: Any) -> SpecialistDecision:
+    blockers = "; ".join(f"{rid} is {st}: {SPECIALIST_ACTIONS[st]}" for rid, role, st in rows
+                         if role == "required" and st != "pass")
+    return SpecialistDecision("blocked", f"{why}: {blockers}" if blockers else why, rows, **kw)
+
+
+def specialist_gate(*, evidence_error: Optional[str], policy_revision: Optional[str],
+                    reviewers: tuple[tuple[str, str], ...], round_: Optional[Mapping[str, Any]], live_head: Any,
+                    target_base: Any, reviewer_states: Mapping[str, str], countersigned: bool) -> SpecialistDecision:
+    """The one specialist decision for publication, every landing path and status, over the current policy
+    (``reviewers``: ``(id, role)``) and only the newest Verify round of the target (``round_``: ``{policy_revision,
+    head_sha, base_branch}``, ``None`` without one). Each reviewer is ``missing`` without a round or roster entry,
+    ``stale`` on a round not bound to the current required revision, the live head and the target base (patch
+    continuity never helps; a null base never matches), else its ``reviewer_states`` entry. ``not_applicable`` while
+    no reviewer is required and that round recorded none; ``pass`` when every required reviewer passed;
+    ``countersigned`` when every one completed and an owner countersign covers exactly the failing set; else
+    ``blocked``: any ``evidence_error`` (an invalid policy, an unreadable store or a malformed roster), no round, a
+    stale round even after the last required reviewer was removed, or any other required state. Advisory reviewers
+    never change the state."""
+    if evidence_error is not None:
+        return SpecialistDecision("blocked", f"specialist review evidence is unusable: {evidence_error}")
+    stale = None if round_ is None else _round_staleness(round_, policy_revision, live_head=live_head,
+                                                          target_base=target_base)
+    rows = tuple((rid, role, "missing" if round_ is None else "stale" if stale is not None
+                  else reviewer_states.get(rid, "missing")) for rid, role in reviewers)
+    if policy_revision is None and (round_ is None or round_.get("policy_revision") is None):
+        return SpecialistDecision("not_applicable", "no specialist reviewer is required", rows)
+    if round_ is None:
+        return _blocked(rows, "no tracked Verify round for this target")
+    if stale is not None:
+        return _blocked(rows, f"the newest Verify round is stale ({stale}); run a fresh full Verify")
+    required = [(rid, st) for rid, role, st in rows if role == "required"]
+    if all(st == "pass" for _, st in required):
+        return SpecialistDecision("pass", "every required specialist reviewer passed", rows)
+    failing = tuple(rid for rid, st in required if st in SPECIALIST_FAILING)
+    complete = all(st == "pass" or st in SPECIALIST_FAILING for _, st in required)
+    if complete and countersigned:
+        return SpecialistDecision("countersigned", "an owner countersign covers the failing required reviewers",
+                                  rows, failing, True)
+    return _blocked(rows, "required specialist review blocks", failing=failing, countersignable=complete)
+
+
 # --- Refusals the live shells render from a decision ---------------------------------------------------------------
 
 _REFUSED: Mapping[str, Any] = {"ok": False, "merged": False, "queued": False, "refused": True}
@@ -200,11 +351,12 @@ def stacked_refusal(gate: Mapping[str, Any], pr_number: int, allow_stacked_merge
 
 def merge_refusal(
     decision: GateDecision, gate: Mapping[str, Any], pr_number: int, *, expected_head_sha: Optional[str],
-    allow_patch_continuity: bool, verify_refusal: Optional[str] = None,
+    allow_patch_continuity: bool, verify_refusal: Optional[str] = None, specialist_reason: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """The refusal result of a GitHub PR for a `land_authorization` ``decision`` (``None`` when it allows): the head
     mismatch (with the unproven ``patch_continuity``), the failing Merge Gate's blockers, ``verify_refusal`` (``check:
-    verify_state``) or the merge policy (``check: merge_policy``)."""
+    verify_state``), ``specialist_reason`` (``check: specialist_review``) or the merge policy (``check:
+    merge_policy``)."""
     if decision.allowed:
         return None
     if decision.check == "head_mismatch":
@@ -219,7 +371,8 @@ def merge_refusal(
     if decision.check in VERIFY_CHECKS:
         return {**_REFUSED, "check": "verify_state", "gate": gate,
                 "error": f"PR #{int(pr_number)} failed the Verify gate: {verify_refusal or decision.reason}"}
-    return {**_REFUSED, "check": decision.check, "gate": gate, "error": f"PR #{int(pr_number)}: {decision.reason}"}
+    why = (specialist_reason or decision.reason) if decision.check == "specialist_review" else decision.reason
+    return {**_REFUSED, "check": decision.check, "gate": gate, "error": f"PR #{int(pr_number)}: {why}"}
 
 
 def base_refusal(gate: Mapping[str, Any], expected_base_branch: Optional[str]) -> Optional[str]:
@@ -247,11 +400,14 @@ def gate_refusal(decision: GateDecision, gate: Mapping[str, Any], sha: str, allo
     return None
 
 
-def decision_refusal(decision: GateDecision, verify_refusal: Optional[str]) -> Optional[str]:
-    """Why ``decision`` refuses (``None``: it allows): ``verify_refusal`` for a Verify / Panel refusal, else the
-    decision's own reason."""
+def decision_refusal(decision: GateDecision, verify_refusal: Optional[str],
+                     specialist_reason: Optional[str] = None) -> Optional[str]:
+    """Why ``decision`` refuses (``None``: it allows): ``verify_refusal`` for a Verify / Panel refusal,
+    ``specialist_reason`` for a specialist review refusal, else the decision's own reason."""
     if decision.allowed:
         return None
+    if decision.check == "specialist_review":
+        return specialist_reason or decision.reason
     return (verify_refusal or decision.reason) if decision.check in VERIFY_CHECKS else decision.reason
 
 
@@ -267,7 +423,8 @@ class VerifyOutcome:
     names a Mechanical Verification failure that no countersign covers (the outcome then carries no failing set);
     ``panel_round`` is the consensus of the Verification Panel round that decided it (``None``: a standard round).
     ``untracked`` (only with no ``refusal``) marks a Change with no Verify cards and no active ``spawn_verify`` round:
-    nothing refuses it, but nothing proved it either."""
+    nothing refuses it, but nothing proved it either. ``round_id`` is the ``spawn_verify`` round whose built-in Cards
+    decided it (``None``: no round), so the specialist review is read from that same round."""
 
     refusal: Optional[str]
     hold: Optional[str] = None
@@ -278,6 +435,7 @@ class VerifyOutcome:
     workstreams: tuple[str, ...] = ()
     panel_round: Optional[str] = None
     untracked: bool = False
+    round_id: Optional[str] = None
 
     @property
     def failing_card_ids(self) -> list[str]:

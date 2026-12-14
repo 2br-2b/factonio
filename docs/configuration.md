@@ -118,7 +118,7 @@ hermes factonio edit owner/repo --merge-policy auto --json    # `edit` is an ali
 
 ## Specialist reviewers
 
-A Repository owner can name extra reviewers, each with a stable `id` and its own brief. They are stored in the Repository registry under the Hermes home (`repos.json`, key `specialist_reviewers`), never in a checkout or branch. Read it with `hermes factonio specialists list <repo> --json`. No supported surface writes it yet, and no gate or countersign uses it yet. Verify rounds spawn one Card per reviewer (below).
+A Repository owner can name extra reviewers, each with a stable `id` and its own brief. They are stored in the Repository registry under the Hermes home (`repos.json`, key `specialist_reviewers`), never in a checkout or branch. Read it with `hermes factonio specialists list <repo> --json`. No supported surface writes it yet, and no countersign covers a specialist result yet. Verify rounds spawn one Card per reviewer, and required reviewers gate publication and landing (below).
 
 Stored fields (the key is absent when there are no reviewers):
 
@@ -147,6 +147,19 @@ Stored fields (the key is absent when there are no reviewers):
 - A reviewer whose Card fails to start is recorded with `card_id: null` and a scrubbed `start_error` (status `not_started`). The built-in Cards and the other reviewers are unaffected.
 - Every created specialist Card is subscribed for completion wakes. A failed subscription keeps the Card `pending` with its `card_id` and turns the round's `subscribed` to `false`. Recheck that Card's status instead of waiting for a wake.
 - With no reviewers, the result, the `spawn_verify` row and the Cards are exactly as before: no `specialists` key.
+
+### Required specialist review at publication and landing
+
+One decision (`land_gate.specialist_gate`, read by `repos/specialist_gate.py`) gates `publish-change` of a verified local branch and every landing path (`land-change`, `factonio_land_change` and the dashboard), and `hermes factonio specialists status` reports it. It reads only the stored policy and the target's **newest** `spawn_verify` round. An older passing round never counts.
+
+- `state` is `not_applicable` (no required reviewer now and none on that round), `pass` (every required reviewer passed), `countersigned` (reserved for a later owner countersign, not written yet) or `blocked`. Only `blocked` refuses, with `check: specialist_review` and a reason naming each blocking reviewer and its next action. Advisory reviewers never delay a gate.
+- The round must match the current `required_policy_revision`, the live head and the target base exactly. A round recorded with a `null` base never matches. Any change to the required set, including removing the last required reviewer, needs a fresh full Verify.
+- A required reviewer is `pass`, `reject`, `inconclusive`, `pending`, `not_started`, `stale` or `missing` (no round, as for an untracked Change, or no roster entry). It is `crashed` when its Card ended without a completed run. It is `malformed` when the Card is not that reviewer's `verify-specialist` Card and stamp, or its result lacks a valid `verdict`, `reviewer_id`, `head_sha`, `reason` or `findings`. It is also `malformed` when its trusted header names another Repository, Change or branch, base, head or Workstream than the round, or when more than one round rosters it. Titles are never read.
+- A gate reads the specialist review from the same round its built-in checks judged. A different newest round blocks until the rounds settle.
+- `history[]` keeps each recorded round with its reviewers' Verdicts, findings and reviewed `brief_sha256`, including the deciding round once a policy edit makes it stale or removes its reviewers. A shown Verdict reports the brief digest it reviewed.
+- A local-first round counts for a numbered Change only through a `published` `publish_change` row linking that branch, head and base to the Change.
+- An invalid stored policy, a malformed roster or an unreadable `trail.db` or `kanban.db` blocks both gates. It is never read as "no policy".
+- With no policy and no roster, both gates are exactly as before. A round with an advisory-only roster is still recorded on the gate's trail row.
 
 ## Harness (schema v4)
 

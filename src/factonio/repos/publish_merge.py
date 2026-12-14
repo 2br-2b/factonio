@@ -52,7 +52,7 @@ from .pr_gate import (
     record_change_gate,
     record_gate_row,
 )
-from .registry import registered_checkout
+from .specialist_gate import review_applies, specialist_review, specialist_summary
 from .worktrees import WorktreeCleanup, guarded_cleanup, housekeep_branch, release_local_cleanup
 from ..verification.land_gate import VerifyOutcome as VerifyOutcome
 from ..verification.land_gate import (
@@ -155,6 +155,8 @@ def record_land(
            if countersign_decision_id else {}),
         **({"reconciled": True} if reconciled else {}),
         **({"worktree_cleanup": res["worktree_cleanup"]} if "worktree_cleanup" in res else {}),
+        **({"specialist_review": specialist_summary(res["specialist_review"])}
+           if isinstance(res.get("specialist_review"), dict) else {}),
     }
     context: dict[str, Any] = {"result": result, "workstream": workstream, "card_id": card_id, "actor": actor}
     if reconciled:
@@ -493,21 +495,35 @@ def _merge_pr(
              "approval": approval_status(approved_head_sha, gate.get("head_sha"))}
     decision = land_authorization(**facts, **UNREAD_VERIFY)
     countersign_id = verify_refusal = None
+    review: Optional[dict[str, Any]] = None
     if decision.check not in GATE_CHECKS:
-        _entry, cwd = registered_checkout(str(gate["repo"]))
+        cwd = entry_checkout(get_repo(str(gate["repo"])))
         countersign_id, outcome = verify_gate(
             str(gate["repo"]), int(pr_number), live_head=str(gate["head_sha"]),
             allow_patch_continuity=allow_patch_continuity, cwd=cwd, base_branch=gate.get("base_branch"),
         )
         verify_refusal = held_refusal(outcome)
-        decision = land_authorization(**facts, **verify_facts(outcome, countersigned=countersign_id is not None))
+        review = specialist_review(str(gate["repo"]), {"pr_number": int(pr_number)}, live_head=gate["head_sha"],
+                                   target_base=gate.get("base_branch"), verify_round_id=outcome.round_id)
+        decision = land_authorization(**facts, **verify_facts(outcome, countersigned=countersign_id is not None),
+                                      specialist_state=review["state"])
     refusal = merge_refusal(decision, gate, pr_number, expected_head_sha=expected_head_sha,
-                            allow_patch_continuity=allow_patch_continuity, verify_refusal=verify_refusal)
+                            allow_patch_continuity=allow_patch_continuity, verify_refusal=verify_refusal,
+                            specialist_reason=_specialist_reason(review))
     if refusal is not None:
-        return refusal
-    return _run_merge_and_readback(repo_spec, gate, pr_number, resolved, delete_branch=delete_branch,
-                                   expected_head_sha=expected_head_sha, countersign_id=countersign_id,
-                                   workstream=workstream)
+        return _with_review(refusal, review)
+    return _with_review(_run_merge_and_readback(repo_spec, gate, pr_number, resolved, delete_branch=delete_branch,
+                                                expected_head_sha=expected_head_sha, countersign_id=countersign_id,
+                                                workstream=workstream), review)
+
+
+def _specialist_reason(review: Optional[dict[str, Any]]) -> Optional[str]:
+    return None if review is None else f"specialist review blocks landing: {review['reason']}"
+
+
+def _with_review(res: dict[str, Any], review: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """``res`` with the specialist review it was decided on (recorded in its ``land_change`` row)."""
+    return {**res, "specialist_review": review} if review_applies(review) else res
 
 
 def _run_merge_and_readback(
@@ -590,7 +606,7 @@ def _local_gate(full_repo: str, branch: str, sha: str, base: Optional[str],
                 workstream: Optional[str]) -> tuple[Optional[str], VerifyOutcome]:
     """``(countersign id, outcome)`` of a local branch's verification at exactly ``sha`` against ``base``, refused
     first (no countersign covers it) by a stale journey receipt at ``sha`` (`journey_receipt_refusal`)."""
-    journey = journey_receipt_refusal(full_repo, branch, [sha], base, registered_checkout(full_repo)[1])
+    journey = journey_receipt_refusal(full_repo, branch, [sha], base, entry_checkout(get_repo(full_repo)))
     if journey is not None:
         return None, VerifyOutcome(journey)
     outcome = local_verify_outcome(full_repo, branch, sha, base, workstream)
@@ -624,10 +640,19 @@ def _authorization_refusal(
     """Why `land_authorization` over the gate / consent ``facts`` and the Verify state at exactly ``sha`` refuses the
     landing (``None``: it allows); an owner countersign covering the failing set marks ``res`` ``countersigned``."""
     accepted, outcome = _verify_outcome(entry, gate, sha, res["workstream"])
-    decision = land_authorization(**facts, **verify_facts(outcome, countersigned=bool(accepted)))
+    target: dict[str, Any] = {"branch": str(gate["change_id"])} if gate.get("forge") == "local" else \
+        {"pr_number": int(gate["change_id"])}
+    review = specialist_review(str(entry["repo"]), target, live_head=gate.get("head_sha"),
+                               target_base=gate.get("base_branch"), verify_round_id=outcome.round_id)
+    if review_applies(review):
+        res["specialist_review"] = review
+    decision = land_authorization(**facts, **verify_facts(outcome, countersigned=bool(accepted)),
+                                  specialist_state=review["state"])
     if accepted and decision.allowed:
         res.update(countersigned=True, countersign_decision_id=accepted)
-    return decision_refusal(decision, held_refusal(outcome))
+    if decision.check == "specialist_review":
+        res["check"] = "specialist_review"
+    return decision_refusal(decision, held_refusal(outcome), _specialist_reason(review))
 
 
 def _bind_local_workstream(res: dict[str, Any], entry: dict[str, Any], gate: dict[str, Any], sha: str) -> Optional[str]:

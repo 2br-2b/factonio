@@ -23,7 +23,7 @@ rejecting an invalid trace before any process starts. The checkout is never writ
 `verification.aggregate_panel_verdicts`.
 `--self-trace-fast-path` replays `$FACTONIO_FAST_PATH_TRACE_JSONL` when set, else 5 real traces emitted from
 `formal_verification.evaluate_verification_fast_path`; it never reads the panel-scoped `$FACTONIO_FORMAL_TRACE_JSONL`.
-`--self-trace-publish-merge` likewise replays `$FACTONIO_PUBLISH_MERGE_TRACE_JSONL`, else 6 real traces emitted from
+`--self-trace-publish-merge` likewise replays `$FACTONIO_PUBLISH_MERGE_TRACE_JSONL`, else 7 real traces emitted from
 `verification.land_gate.land_authorization` / `publish_authorization`. `--spec publish-merge` (a named preset, not a
 path) is `--config .factonio/formal/publish_merge_trace.json --self-trace-publish-merge` (an explicit `--trace` or
 `--config` still wins).
@@ -212,6 +212,14 @@ PUBLISH_MERGE_SCENARIOS: tuple[tuple[str, tuple[tuple[str, dict[str, Any]], ...]
         ("set_rigor", {"level": "bogus", "consensus": "none"}), ("set_rigor", {"level": "standard", "consensus": "none"}),
         ("set_verify", {"state": "missing", "verified": False}),
     )),
+    ("blocked_specialist_review_refuses_both_gates", (
+        ("set_policies", _AUTO), ("set_gate", _GREEN), ("set_verify", _VERIFIED),
+        ("set_specialist", {"state": "blocked"}), ("set_specialist", {"state": "bogus"}),
+        ("set_specialist", {"state": "pass"}), ("set_specialist", {"state": "countersigned"}),
+        ("set_verify", {"state": "reject", "verified": False}), ("set_specialist", {"state": "blocked"}),
+        ("set_verify", _VERIFIED), ("set_rigor", {"level": "high", "consensus": "pass"}),
+        ("set_policies", {"merge": "ask", "publish": "ask"}), ("set_specialist", {"state": "not_applicable"}),
+    )),
 )
 # Event argument -> the `land_gate` input it sets; the initial inputs mirror `publish_merge.qnt`'s `init`.
 PUBLISH_MERGE_INPUTS: dict[str, dict[str, str]] = {
@@ -220,11 +228,12 @@ PUBLISH_MERGE_INPUTS: dict[str, dict[str, str]] = {
     "set_rigor": {"level": "rigor", "consensus": "panel_consensus"},
     "set_policies": {"merge": "merge_policy", "publish": "publish_policy"},
     "approve": {"land": "land_approval", "publish": "publish_approval"},
+    "set_specialist": {"state": "specialist_state"},
 }
 _PUBLISH_MERGE_INIT: dict[str, Any] = {
     "ci_status": "pending", "conflict": False, "head_status": "exact", "verify_state": "missing", "rigor": "standard",
     "panel_consensus": "none", "merge_policy": "ask", "land_approval": "none", "local_verified": False,
-    "publish_policy": "ask", "publish_approval": "none",
+    "publish_policy": "ask", "publish_approval": "none", "specialist_state": "not_applicable",
 }
 
 
@@ -368,16 +377,18 @@ def _publish_merge_state(gate: types.ModuleType, inputs: dict[str, Any]) -> dict
     land = gate.land_authorization(
         ci_status=inputs["ci_status"], conflict=inputs["conflict"], head_status=inputs["head_status"],
         verify_state=inputs["verify_state"], rigor=inputs["rigor"], panel_consensus=inputs["panel_consensus"],
-        merge_policy=inputs["merge_policy"], approval=inputs["land_approval"])
+        specialist_state=inputs["specialist_state"], merge_policy=inputs["merge_policy"],
+        approval=inputs["land_approval"])
     publish = gate.publish_authorization(
         head_status=inputs["head_status"], local_verified=inputs["local_verified"],
-        publish_policy=inputs["publish_policy"], approval=inputs["publish_approval"])
+        specialist_state=inputs["specialist_state"], publish_policy=inputs["publish_policy"],
+        approval=inputs["publish_approval"])
     return {**inputs, "land_allowed": land.allowed, "land_check": land.check, "publish_allowed": publish.allowed,
             "publish_check": publish.check}
 
 
 def emit_publish_merge_traces() -> str:
-    """6 real multi-step JSONL traces: every state's outputs are what `verification.land_gate` decides."""
+    """7 real multi-step JSONL traces: every state's outputs are what `verification.land_gate` decides."""
     gate = _load("verification.land_gate")
     lines: list[str] = []
     for trace_id, steps in PUBLISH_MERGE_SCENARIOS:
@@ -430,10 +441,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "formal_verification.evaluate_verification_fast_path.")
     p.add_argument("--emit-fast-path-trace", metavar="PATH", help="Write the 5 real fast-path traces to PATH and exit.")
     p.add_argument("--self-trace-publish-merge", action="store_true",
-                   help="Replay $FACTONIO_PUBLISH_MERGE_TRACE_JSONL, else 6 real traces emitted from "
+                   help="Replay $FACTONIO_PUBLISH_MERGE_TRACE_JSONL, else 7 real traces emitted from "
                         "verification.land_gate.")
     p.add_argument("--emit-publish-merge-trace", metavar="PATH",
-                   help="Write the 6 real publish / land-gate traces to PATH and exit.")
+                   help="Write the 7 real publish / land-gate traces to PATH and exit.")
     p.add_argument("--skip-model-check", action="store_true", help="Only parse, typecheck and replay the trace.")
     p.add_argument("--max-samples", type=_positive)
     p.add_argument("--max-steps", type=_positive)

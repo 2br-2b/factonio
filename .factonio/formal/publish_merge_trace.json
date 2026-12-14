@@ -18,6 +18,7 @@
     "local_verified",
     "publish_policy",
     "publish_approval",
+    "specialist_state",
     "land_allowed",
     "land_check",
     "publish_allowed",
@@ -48,6 +49,9 @@
     "approve": [
       "land",
       "publish"
+    ],
+    "set_specialist": [
+      "state"
     ]
   },
   "max_samples": 500,

@@ -482,13 +482,13 @@ class TestSpecialistsListCli(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertFalse(json.loads(out)["ok"])
 
-    def test_only_the_list_action_exists(self):
+    def test_only_read_only_actions_exist(self):
         code, _, err = self._run("specialists", "set", "acme/svc")
         self.assertEqual(code, 2)
         self.assertIn("invalid choice", err)
         from factonio.entrypoints.commands_specialists import SPECIALISTS_ACTIONS
 
-        self.assertEqual(SPECIALISTS_ACTIONS, ("list",))
+        self.assertEqual(SPECIALISTS_ACTIONS, ("list", "status"))
 
 
 if __name__ == "__main__":

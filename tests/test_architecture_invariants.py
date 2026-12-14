@@ -413,6 +413,24 @@ class TestSingleSources(unittest.TestCase):
         })
         self.assertEqual(tenant_kwargs, ["foundation.store_kanban"])
 
+    def test_one_specialist_decision_through_one_evidence_reader(self):
+        # #471: `land_gate.specialist_gate` decides the required specialist review; only `repos.specialist_gate`
+        # calls it, and publication, every landing path and `specialists status` call that one reader.
+        def callers(name: str) -> list[str]:
+            return sorted(m for m in MODULES if m != "verification.land_gate"
+                          and any(n.rsplit(".", 1)[-1] == name for _, n in _resolved_calls(_source(m))))
+
+        self.assertEqual(callers("specialist_gate"), ["repos.specialist_gate"])
+        self.assertEqual(callers("specialist_reviewer_state"), ["repos.specialist_gate"])
+        self.assertEqual(callers("specialist_review"), ["repos.publish_change", "repos.publish_merge",
+                                                         "repos.specialist_gate"])
+        self.assertEqual(callers("specialist_status"), ["entrypoints.commands_specialists"])
+        merge = _source("repos.publish_merge")
+        for shell in ("_merge_pr", "_authorization_refusal"):
+            body = next(n for n in ast.walk(ast.parse(merge)) if isinstance(n, ast.FunctionDef) and n.name == shell)
+            self.assertIn("specialist_review", {_dotted(c.func) for c in ast.walk(body) if isinstance(c, ast.Call)},
+                          shell)
+
 
 def _catches_recursion_error(handler: ast.ExceptHandler) -> bool:
     types = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]

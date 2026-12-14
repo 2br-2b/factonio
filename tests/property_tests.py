@@ -3331,6 +3331,69 @@ class TestBuildProgressProperties(unittest.TestCase):
         self.assertRegex(out["key"], r"^bp_[0-9a-f]{16}$")
 
 
+land_gate = _load("verification.land_gate")
+_SP_REV, _SP_SHA = "e" * 64, "a" * 40
+_SP_STATES = ("pass", "reject", "inconclusive", "pending", "not_started", "missing", "crashed", "malformed")
+_SP_IDS = st.from_regex(r"[a-z][a-z0-9-]{0,8}", fullmatch=True)
+
+
+def _sp_gate(roles: dict[str, str], states: dict[str, str], *, countersigned: bool = False) -> Any:
+    required = any(role == "required" for role in roles.values())
+    return land_gate.specialist_gate(
+        evidence_error=None, policy_revision=_SP_REV if required else None, reviewers=tuple(roles.items()),
+        round_={"policy_revision": _SP_REV if required else None, "head_sha": _SP_SHA, "base_branch": "main"},
+        live_head=_SP_SHA, target_base="main", reviewer_states=states, countersigned=countersigned)
+
+
+class TestSpecialistGateProperties(unittest.TestCase):
+    """`land_gate.specialist_gate`: advisory results never move the decision, a blocking required state never turns
+    a refusal into an allow, and Card titles never decide a specialist reviewer's phase."""
+
+    _ROSTER = st.dictionaries(_SP_IDS, st.tuples(st.sampled_from(("required", "advisory")), st.sampled_from(_SP_STATES)),
+                              min_size=1, max_size=6)
+
+    @BOUNDED
+    @given(roster=_ROSTER, advisory=st.lists(st.sampled_from(_SP_STATES), min_size=6, max_size=6),
+           countersigned=st.booleans())
+    def test_advisory_results_never_change_the_decision(self, roster: dict[str, tuple[str, str]], advisory: list[str],
+                                                        countersigned: bool) -> None:
+        roles = {rid: role for rid, (role, _) in roster.items()}
+        states = {rid: st_ for rid, (_, st_) in roster.items()}
+        moved = {**states, **{rid: advisory[i] for i, rid in enumerate(roles) if roles[rid] == "advisory"}}
+        before, after = (_sp_gate(roles, s, countersigned=countersigned) for s in (states, moved))
+        self.assertEqual((before.state, before.reason, before.failing, before.countersignable),
+                         (after.state, after.reason, after.failing, after.countersignable))
+
+    @BOUNDED
+    @given(roster=_ROSTER, extra=_SP_IDS, hold=st.sampled_from(("pending", "not_started", "missing", "crashed",
+                                                                "malformed")), countersigned=st.booleans())
+    def test_a_blocking_required_state_never_allows(self, roster: dict[str, tuple[str, str]], extra: str, hold: str,
+                                                    countersigned: bool) -> None:
+        roles = {rid: role for rid, (role, _) in roster.items()}
+        states = {rid: st_ for rid, (_, st_) in roster.items()}
+        before = _sp_gate(roles, states, countersigned=countersigned)
+        after = _sp_gate({**roles, extra: "required"}, {**states, extra: hold}, countersigned=countersigned)
+        self.assertEqual(after.state, "blocked")
+        self.assertFalse(after.countersignable)
+        cleared = land_gate.SPECIALIST_CLEAR_STATES
+        self.assertTrue(before.state in cleared or after.state not in cleared)
+        for table in (land_gate.land_authorization(
+                ci_status="green", conflict=False, head_status="exact", verify_state="pass", rigor="standard",
+                panel_consensus="none", specialist_state=after.state, merge_policy="auto", approval="none"),
+                land_gate.publish_authorization(head_status="exact", local_verified=True,
+                                                specialist_state=after.state, publish_policy="auto",
+                                                approval="none")):
+            self.assertEqual((table.allowed, table.check), (False, "specialist_review"))
+
+    @BOUNDED
+    @given(title=SAFE_TEXT, rid=_SP_IDS)
+    def test_titles_never_decide_a_specialist_phase(self, title: str, rid: str) -> None:
+        for phrase in ("", "[verify:code] ", "[verify:behavior] ", "Code Check ", "black-box ", "[build] "):
+            card = {"title": f"{phrase}{title} {rid}", "skills": json.dumps(["factonio:verify-specialist"])}
+            self.assertEqual(stamps.classify_phase(card), "verify-specialist")
+            self.assertNotIn(stamps.classify_phase(card), verification.VERIFY_PHASES)
+
+
 # `/v2` workstream read model: list/detail agreement, 5-state status and keyset paging properties live beside the
 # route tests they mirror; importing the class here makes the required `property-tests` hook run them.
 from tests.test_v2_workstreams import TestV2WorkstreamProperties  # noqa: E402,F401  (collected by unittest)

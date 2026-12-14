@@ -36,7 +36,8 @@ from .git_ops import (
 )
 from .forge import FORGE_ERRORS, entry_checkout, is_github, repo_forge, repo_forge_id, repo_identity
 from .pr_gate import comment_id
-from .publish_verify import local_verification_refusal
+from .publish_verify import local_round_id, local_verification_refusal
+from .specialist_gate import review_applies, specialist_review, specialist_summary
 from ..verification.land_gate import approval_status, publish_authorization
 
 
@@ -76,6 +77,8 @@ def _record_publish(result: dict[str, Any], *, outcome: str, reason: str, repo_s
     from ..trail import record_transition
 
     evidence: dict[str, Any] = {k: result.get(k) for k in _PUBLISH_EVIDENCE_KEYS}
+    if result.get("specialist_review") is not None:
+        evidence["specialist_review"] = specialist_summary(result["specialist_review"])
     # The `gate` artifact keeps every row (refusals included) auditable as a high-stakes decision.
     evidence["gate"] = {
         "check": reason,
@@ -227,12 +230,18 @@ def _publish_authorization_refusal(
     refusal, status = local_verification_refusal(full_repo, branch, sha, target_base, workstream)
     result["verification"] = {k: status.get(k) for k in ("verified", "mode", "consensus", "reason", "panel_id",
                                                           "base_branch")}
+    review = specialist_review(full_repo, {"branch": branch}, live_head=result.get("head_sha"), target_base=target_base,
+                               verify_round_id=local_round_id(status, branch=branch, workstream=workstream))
+    if review_applies(review):
+        result["specialist_review"] = review
     decision = publish_authorization(head_status="exact" if result.get("head_sha") == sha else "stale",
-                                     local_verified=refusal is None, **consent)
+                                     local_verified=refusal is None, specialist_state=review["state"], **consent)
     if decision.allowed:
         return None
     if decision.check == "local_verification" and refusal is not None:
         return finish("refused", "local_verification", refusal)
+    if decision.check == "specialist_review":
+        return finish("refused", "specialist_review", f"Specialist review blocks publishing: {review['reason']}")
     return finish("refused", decision.check, decision.reason)
 
 
@@ -284,9 +293,11 @@ def _publish_check_local(
     if not local_head:
         return finish("refused", "missing_branch", f"Local branch refs/heads/{clean_branch} does not exist in {cwd}")
     result["head_sha"] = local_head.lower()
-    # Local verification is not read yet (``False``, fail closed): only a head drift, ordered first, decides here.
+    # Neither local verification nor the specialist review is read yet (fail closed): only a head drift, ordered
+    # first, decides here.
     head_status = "exact" if local_head.lower() == sha else "stale"
-    if publish_authorization(head_status=head_status, local_verified=False, **consent).check == "head_drift":
+    if publish_authorization(head_status=head_status, local_verified=False, specialist_state="blocked",
+                             **consent).check == "head_drift":
         return finish(
             "refused", "head_drift",
             f"HEAD drift: refs/heads/{clean_branch} is at {local_head}, expected verified {sha}",
