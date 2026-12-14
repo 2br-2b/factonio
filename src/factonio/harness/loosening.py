@@ -36,7 +36,7 @@ from .stateful_core import (
 from .storage import storage_commands, storage_repo_facts, warm_cache_facts
 from .loosening_parts.gate_rules import (
     canonical_runtime, canonical_setup, dep_tree_loosening, gate_code_health_hook_findings, gate_doctor_findings,
-    journey_pinned_paths, gate_flake_runs_findings, gate_formal_hook_findings, gate_hook_command_findings, gate_journey_findings,
+    journey_pinned_paths, gate_flake_runs_findings, gate_resource_claim_findings, gate_formal_hook_findings, gate_hook_command_findings, gate_journey_findings,
     gate_mutation_hook_findings,
     gate_report_hook_findings, gate_required_hook_findings, gate_runtime_findings, gate_sensitivity_probe_findings,
     gate_setup_command_findings, gate_visual_hook_findings, gate_watched_files_findings,
@@ -357,7 +357,7 @@ def detect_harness_gate_loosening(repo_path: str | Path, base_ref: Optional[str]
     or removed, newly added `code_health` / `mutation` threshold overrides, committed `formal_spec` `bounds` /
     `mutation_proof` edits (a literal `covers` path renamed in ``base_ref..HEAD`` is kept, only when ``base_ref``
     is given), any edited committed hook command, a committed hook `report` removed, re-pointed or with a
-    weakened effective threshold, a committed hook `flake_runs` removed or lowered, an added / edited / removed
+    weakened effective threshold, a committed hook `flake_runs` or `resources` claim removed or lowered, an added / edited / removed
     `setup_command`, an added or widened gap waiver, removed
     or edited committed `sensitivity_probes`, an unreadable or corrupt live harness, and frozen
     baseline files modified since ``base_ref`` (default ``HEAD``: working-tree edits only), comparing the live
@@ -431,6 +431,7 @@ def committed_gate_findings(result: dict[str, Any], baseline: dict[str, Any], li
     gate_mutation_hook_findings(result, hooks, live_by_name, short)
     gate_report_hook_findings(result, hooks, live_by_name, short)
     gate_flake_runs_findings(result, hooks, live_by_name, short)
+    gate_resource_claim_findings(result, hooks, live_by_name, short)
     gate_sensitivity_probe_findings(result, baseline["sensitivity_probes"],
                                      (live["manifest"] or {}).get("sensitivity_probes"), short)
     if baseline["source"] != "live":

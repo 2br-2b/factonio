@@ -359,5 +359,34 @@ class TestCli(unittest.TestCase):
             self.assertIn("settings.resources", bad["error"])
 
 
+class TestClaimLoosening(unittest.TestCase):
+    def test_removing_or_lowering_a_committed_claim_is_gate_loosening(self):
+        from factonio.harness import detect_harness_gate_loosening
+        from tests._harness_fixtures import _commit_all
+        from tests.test_harness_exclusive_hooks import _harness_repo, _set_hooks
+
+        with isolated_hermes_home() as home:
+            repo, plain_base = _harness_repo(home)
+            manifest = json.loads((repo / ".factonio" / "harness.json").read_text(encoding="utf-8"))
+            arch, props = manifest["hooks"]
+            _set_hooks(repo, [arch, {**props, "resources": {"browser": 2}}])  # adding a claim tightens the gate
+            gate = detect_harness_gate_loosening(repo, plain_base)
+            self.assertEqual((gate["loosened"], gate["findings"]), (False, []), gate)
+            base = _commit_all(repo, "claim")
+            short = base[:12]
+            cases = (({"browser": 2}, []), ({"browser": 3}, []), ({"browser": 2, "port": 1}, []),
+                     ({"browser": 1}, ["lowers `resources.browser` from 2 to 1"]),
+                     ({"port": 1}, ["removes its committed `resources.browser` (2)"]),
+                     (None, ["removes its committed `resources.browser` (2)"]))
+            for claims, reasons in cases:
+                with self.subTest(claims=claims):
+                    _set_hooks(repo, [arch, props if claims is None else {**props, "resources": claims}])
+                    gate = detect_harness_gate_loosening(repo, base)
+                    self.assertEqual(gate["findings"], [f"Gate loosening: hook 'props' {why} (vs {short})"
+                                                        for why in reasons], gate)
+                    self.assertEqual((gate["loosened"], gate["loosened_hook_commands"]),
+                                     (bool(reasons), ["props"] if reasons else []))
+
+
 if __name__ == "__main__":
     unittest.main()

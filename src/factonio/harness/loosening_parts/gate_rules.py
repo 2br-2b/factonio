@@ -329,19 +329,44 @@ def journey_pinned_paths(*hook_lists: Iterable[Any]) -> list[str]:
     return pinned_paths(*(c for hooks in hook_lists for _, c in declared_journeys(hooks)[0].values()))
 
 
-def gate_flake_runs_findings(result: dict[str, Any], baseline_hooks: list[Any],
-                             live_by_name: dict[str, Any], short: str) -> None:
-    """A committed hook ``flake_runs`` may not be removed, invalidated or lowered (`threshold_loosening`); adding or
-    raising it is free. The hook lands in ``loosened_hook_commands``: it weakens how the committed command runs."""
+def _hook_floor_findings(result: dict[str, Any], baseline_hooks: list[Any], live_by_name: dict[str, Any], short: str,
+                         loosening: Callable[[dict[str, Any], dict[str, Any]], list[str]]) -> None:
+    """Each committed hook still present that ``loosening`` weakens lands in ``loosened_hook_commands``: it weakens
+    how the committed command runs."""
     for hook in baseline_hooks:
         name = str(hook.get("name") or "").strip() if isinstance(hook, dict) else ""
         current = live_by_name.get(name)
         if not name or current is None:
             continue
-        reasons = threshold_loosening(hook, current, "flake_runs", valid_flake_runs)
+        reasons = loosening(hook, current)
         if reasons and name not in result["loosened_hook_commands"]:
             result["loosened_hook_commands"].append(name)
         result["findings"].extend(f"Gate loosening: hook {name!r} {why} (vs {short})" for why in reasons)
+
+
+def gate_flake_runs_findings(result: dict[str, Any], baseline_hooks: list[Any],
+                             live_by_name: dict[str, Any], short: str) -> None:
+    """A committed hook ``flake_runs`` may not be removed, invalidated or lowered (`threshold_loosening`); adding or
+    raising it is free."""
+    _hook_floor_findings(result, baseline_hooks, live_by_name, short,
+                         lambda hook, current: threshold_loosening(hook, current, "flake_runs", valid_flake_runs))
+
+
+def _claim_floors(hook: dict[str, Any]) -> dict[str, Any]:
+    claims = hook.get("resources")
+    return {f"resources.{name}": count for name, count in claims.items()} if isinstance(claims, dict) else {}
+
+
+def resource_claim_loosening(base_hook: dict[str, Any], live_hook: dict[str, Any]) -> list[str]:
+    """Each committed ``resources`` claim the live hook drops or lowers: the command would run outside the shared
+    host slots. Adding or raising a claim is free."""
+    base, live = _claim_floors(base_hook), _claim_floors(live_hook)
+    return [why for key in sorted(base) for why in threshold_loosening(base, live, key, positive_int)]
+
+
+def gate_resource_claim_findings(result: dict[str, Any], baseline_hooks: list[Any],
+                                 live_by_name: dict[str, Any], short: str) -> None:
+    _hook_floor_findings(result, baseline_hooks, live_by_name, short, resource_claim_loosening)
 
 
 def probe_names(probes: Any) -> list[str]:
