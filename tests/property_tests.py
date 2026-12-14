@@ -3394,6 +3394,75 @@ class TestSpecialistGateProperties(unittest.TestCase):
             self.assertNotIn(stamps.classify_phase(card), verification.VERIFY_PHASES)
 
 
+trail_countersign = _load("trail.countersign")
+_SP_HEX64 = st.text(alphabet="0123456789abcdef", min_size=64, max_size=64)
+_SP_CARDS = st.from_regex(r"t_[0-9a-f]{4,8}", fullmatch=True)
+
+
+def _sp_evidence() -> Any:
+    reviewer = st.fixed_dictionaries({"id": _SP_IDS, "card_id": _SP_CARDS,
+                                      "verdict": st.sampled_from(("reject", "inconclusive")), "brief_sha256": _SP_HEX64})
+    return st.fixed_dictionaries({
+        "repo": st.sampled_from(("acme/sample", "group/sub/app")), "forge": st.sampled_from(("github", "gitlab")),
+        "change_id": st.one_of(st.integers(1, 9999), st.sampled_from(("feat/a", "fix/b"))),
+        "base_branch": st.sampled_from(("main", "release")),
+        "head_sha": st.text("0123456789abcdef", min_size=40, max_size=40),
+        "policy_revision": _SP_HEX64, "round_id": st.from_regex(r"d_[0-9a-f]{12}", fullmatch=True),
+        "reviewers": st.lists(reviewer, min_size=1, max_size=4, unique_by=lambda r: r["id"])})
+
+
+_SP_MUTATIONS: dict[str, Any] = {
+    "repo": lambda v: "acme/other", "forge": lambda v: "gitlab" if v == "github" else "github",
+    "change_id": lambda v: f"feat/{v}" if isinstance(v, int) else 7,  # a branch never aliases its Change
+    "base_branch": lambda v: v + "-x", "head_sha": lambda v: ("1" if v[0] != "1" else "2") + v[1:],
+    "policy_revision": lambda v: ("1" if v[0] != "1" else "2") + v[1:], "round_id": lambda v: v + "0",
+}
+_SP_REVIEWER_MUTATIONS: dict[str, Any] = {
+    "id": lambda v: v + "z", "card_id": lambda v: v + "0",
+    "verdict": lambda v: "inconclusive" if v == "reject" else "reject",
+    "brief_sha256": lambda v: ("1" if v[0] != "1" else "2") + v[1:],
+}
+
+
+class TestSpecialistCountersignProperties(unittest.TestCase):
+    """`trail.countersign.specialist_countersign_covers`: a countersign covers only its exact tuple; mutating any one
+    field (or adding / dropping a failing reviewer) uncovers it, and reviewer order never matters."""
+
+    @staticmethod
+    def _row(fields: dict[str, Any]) -> dict[str, Any]:
+        return {"id": "d_cs", "decision": "countersign_specialist", "result": "countersigned", "is_superseded": False,
+                "actor": "cli", "evidence": trail_countersign.build_specialist_countersign_evidence(**fields)}
+
+    @BOUNDED
+    @given(fields=_sp_evidence(), field=st.sampled_from(sorted(_SP_MUTATIONS)), reverse=st.booleans())
+    def test_any_one_field_mutation_uncovers(self, fields: dict[str, Any], field: str, reverse: bool) -> None:
+        expected = trail_countersign.build_specialist_countersign_evidence(**fields)
+        shuffled = {**fields, "reviewers": list(reversed(fields["reviewers"])) if reverse else fields["reviewers"]}
+        self.assertTrue(trail_countersign.specialist_countersign_covers(self._row(shuffled), expected))
+        mutated = {**fields, field: _SP_MUTATIONS[field](fields[field])}
+        self.assertFalse(trail_countersign.specialist_countersign_covers(self._row(mutated), expected))
+
+    @BOUNDED
+    @given(fields=_sp_evidence(), key=st.sampled_from(sorted(_SP_REVIEWER_MUTATIONS)), index=st.integers(0, 3),
+           extra=_SP_IDS)
+    def test_the_failing_set_is_compared_exactly(self, fields: dict[str, Any], key: str, index: int,
+                                                 extra: str) -> None:
+        expected = trail_countersign.build_specialist_countersign_evidence(**fields)
+        reviewers = [dict(r) for r in fields["reviewers"]]
+        target = reviewers[index % len(reviewers)]
+        target[key] = _SP_REVIEWER_MUTATIONS[key](target[key])
+        if len({r["id"] for r in reviewers}) == len(reviewers):
+            self.assertFalse(trail_countersign.specialist_countersign_covers(
+                self._row({**fields, "reviewers": reviewers}), expected))
+        if len(fields["reviewers"]) > 1:
+            self.assertFalse(trail_countersign.specialist_countersign_covers(
+                self._row({**fields, "reviewers": fields["reviewers"][1:]}), expected))
+        if extra not in {r["id"] for r in fields["reviewers"]} and len(fields["reviewers"]) < 4:
+            added = [*fields["reviewers"], {**fields["reviewers"][0], "id": extra}]
+            self.assertFalse(trail_countersign.specialist_countersign_covers(
+                self._row({**fields, "reviewers": added}), expected))
+
+
 # `/v2` workstream read model: list/detail agreement, 5-state status and keyset paging properties live beside the
 # route tests they mirror; importing the class here makes the required `property-tests` hook run them.
 from tests.test_v2_workstreams import TestV2WorkstreamProperties  # noqa: E402,F401  (collected by unittest)

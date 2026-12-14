@@ -37,7 +37,7 @@ from .git_ops import (
 from .forge import FORGE_ERRORS, entry_checkout, is_github, repo_forge, repo_forge_id, repo_identity
 from .pr_gate import comment_id
 from .publish_verify import local_round_id, local_verification_refusal
-from .specialist_gate import review_applies, specialist_review, specialist_summary
+from .specialist_gate import review_applies, specialist_review, specialist_row_evidence
 from ..verification.land_gate import approval_status, publish_authorization
 
 
@@ -77,8 +77,7 @@ def _record_publish(result: dict[str, Any], *, outcome: str, reason: str, repo_s
     from ..trail import record_transition
 
     evidence: dict[str, Any] = {k: result.get(k) for k in _PUBLISH_EVIDENCE_KEYS}
-    if result.get("specialist_review") is not None:
-        evidence["specialist_review"] = specialist_summary(result["specialist_review"])
+    evidence.update(specialist_row_evidence(result.get("specialist_review")))
     # The `gate` artifact keeps every row (refusals included) auditable as a high-stakes decision.
     evidence["gate"] = {
         "check": reason,

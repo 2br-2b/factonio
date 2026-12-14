@@ -1,8 +1,10 @@
 """Thin shell (read-only): the one evidence reader of the required specialist review of a target.
 
-`specialist_review` reads the current policy (registry), the target's Verify rounds and publication links
-(`trail.db`, one read snapshot) and the rostered Cards (`kanban.db`), then calls the pure
-`verification.land_gate.specialist_gate` once. Each Card is bound to the one round rostering it through its trusted
+`specialist_review` reads the current policy (registry), the target's Verify rounds, publication links and owner
+``countersign_specialist`` rows (`trail.db`, one read snapshot) and the rostered Cards (`kanban.db`), then calls the
+pure `verification.land_gate.specialist_gate` (again with ``countersigned`` only when an active owner countersign
+covers exactly the failing set, `trail.countersign.specialist_countersign_covers`). Each Card is bound to the one
+round rostering it through its trusted
 header (Repository, Change or branch, base, head, Workstream); a gate also binds the review to the round its
 built-in checks judged. Publication (`publish_change`), every landing path
 (`publish_merge`) and `hermes factonio specialists status` call this function and nothing else decides it. Strictly
@@ -22,9 +24,14 @@ from ..config.config.specialists import brief_sha256, parse_roster, required_pol
 from ..foundation.store_kanban import load_runs_by_task, open_kanban_ro, resolve_kanban_db_path, select_list, table_columns
 from ..foundation.validators import FULL_SHA_LOWER_PATTERN, validate_branch_field, validate_full_sha, validate_pr_number
 from ..trail.audit import ACTIVE_DV_SQL
+from ..trail.countersign import (
+    SPECIALIST_COUNTERSIGN_DECISION,
+    build_specialist_countersign_evidence,
+    covering_specialist_countersign_id,
+)
 from ..trail.gate_snapshots import read_gate_snapshot
 from ..trail.store import query_trail_ro, read_trail_snapshot, resolve_db_path, row_to_dict, trail_db_exists
-from .forge import entry_checkout
+from .forge import entry_checkout, repo_forge_id
 from .git_ops import verify_commit
 from ..verification.land_gate import (
     SPECIALIST_ACTIONS,
@@ -41,7 +48,12 @@ _WORKSTREAM_RE = re.compile(r"^- Workstream: `([^`\n]+)`$", re.MULTILINE)
 _PR_LINE_RE = re.compile(r"^- Pull Request: `([^`\n]+)#([1-9][0-9]*)`$", re.MULTILINE)
 _HEAD_LINE_RE = re.compile(r"^- Expected HEAD SHA: `(" + FULL_SHA_LOWER_PATTERN + r")`$", re.MULTILINE)
 _CARD_COLUMNS = ("id", "title", "status", "skills", "body")
-_ROUND_SQL = ACTIVE_DV_SQL.format(decisions="?, ?", where="AND d.repo_slug IN (?, ?, ?)")
+_ROUND_SQL = ACTIVE_DV_SQL.format(decisions="?, ?, ?", where="AND d.repo_slug IN (?, ?, ?)")
+
+
+class SpecialistStoreUnavailableError(RuntimeError):
+    """The registry, `trail.db` or `kanban.db` holding a specialist review's evidence could not be read (raised by
+    `specialist_review` only with ``raise_unavailable``; otherwise that review is ``blocked``)."""
 
 
 def _policy(entry: Optional[Mapping[str, Any]]) -> tuple[Optional[str], list[dict[str, Any]], Optional[str]]:
@@ -54,16 +66,16 @@ def _policy(entry: Optional[Mapping[str, Any]]) -> tuple[Optional[str], list[dic
 
 
 def _trail_rows(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Every active ``spawn_verify`` and ``publish_change`` row of the Repository, newest first, from one snapshot
-    (``[]`` without a `trail.db`; read errors propagate)."""
+    """Every active ``spawn_verify``, ``publish_change`` and ``countersign_specialist`` row of the Repository, newest
+    first, from one snapshot (``[]`` without a `trail.db`; read errors propagate)."""
     path = resolve_db_path(None)
     if not trail_db_exists(path):
         return []
     repo = str(entry.get("repo") or "")
     with closing(query_trail_ro(path)) as conn, read_trail_snapshot(conn):
         try:
-            cursor = conn.execute(_ROUND_SQL, ["spawn_verify", "publish_change", str(entry.get("slug") or ""), repo,
-                                               repo.lower()])
+            cursor = conn.execute(_ROUND_SQL, ["spawn_verify", "publish_change", SPECIALIST_COUNTERSIGN_DECISION,
+                                               str(entry.get("slug") or ""), repo, repo.lower()])
         except sqlite3.OperationalError as exc:
             # A `trail.db` whose schema is not created yet holds no round; any other error is unreadable.
             if str(exc) == "no such table: decisions":
@@ -206,23 +218,28 @@ def _history(repo: str, rounds: list[tuple[dict[str, Any], dict[str, Any]]],
         for row, roster in rounds]
 
 
-def _gather(entry: Mapping[str, Any], target: Target) -> tuple[Optional[str], list[tuple[dict[str, Any], Any]],
-                                                                dict[str, Any]]:
-    """``(evidence error, [(round row, parsed roster)] newest first, rostered Cards)``."""
+Gathered = tuple[Optional[str], bool, list[tuple[dict[str, Any], Any]], dict[str, Any], list[dict[str, Any]]]
+
+
+def _gather(entry: Mapping[str, Any], target: Target) -> Gathered:
+    """``(evidence error, whether a store was unreadable, [(round row, parsed roster)] newest first, rostered Cards,
+    active countersign rows)``."""
     try:
         every = _trail_rows(entry)
         rows = target_rounds(every, target)
     except (sqlite3.Error, OSError, ValueError):
-        return "trail.db could not be read", [], {}
+        return "trail.db could not be read", True, [], {}, []
+    # `_ROUND_SQL` reads only unsuperseded rows.
+    countersigns = [{**r, "is_superseded": False} for r in every if r["decision"] == SPECIALIST_COUNTERSIGN_DECISION]
     rounds = [(row, parse_roster(row["evidence"].get("specialists"))) for row in rows]
     ids = sorted({str(r["card_id"]) for _, roster in rounds if roster for r in roster["reviewers"] if r["card_id"]})
     try:
         cards = _read_cards(ids, _owners(every))
     except (sqlite3.Error, OSError):
-        return "kanban.db could not be read", rounds, {}
+        return "kanban.db could not be read", True, rounds, {}, []
     if rounds and rounds[0][1] is None:
-        return "the newest Verify round's specialist roster is malformed", rounds, cards
-    return None, rounds, cards
+        return "the newest Verify round's specialist roster is malformed", False, rounds, cards, []
+    return None, False, rounds, cards, countersigns
 
 
 def _repo_policy(repo_spec: str) -> tuple[Optional[dict[str, Any]], Optional[str], list[dict[str, Any]],
@@ -251,19 +268,24 @@ def _round_drift(target: Target, newest: Optional[tuple[dict[str, Any], Any]], v
 
 
 def specialist_review(repo_spec: str, target: Target, *, live_head: Any, target_base: Any,
-                      verify_round_id: Any = _UNBOUND) -> dict[str, Any]:
+                      verify_round_id: Any = _UNBOUND, raise_unavailable: bool = False) -> dict[str, Any]:
     """The required specialist review of ``target`` at ``live_head`` against ``target_base``: ``state``
     (`land_gate.SPECIALIST_STATES`), ``reason``, ``policy_revision``, the deciding ``round`` (the target's newest,
     never an older passing one), ``countersignable``, ``failing_reviewer_ids``, ``countersign_id``, every current
     policy reviewer's row and, in ``history``, the earlier rounds plus the deciding one while any of its recorded
     reviewers is not shown fresh in ``reviewers`` (stale or removed). A gate passes ``verify_round_id``, the
     `VerifyOutcome.round_id` its built-in checks judged: a different deciding round blocks while a review applies.
-    Strictly read-only."""
+    With ``raise_unavailable``, an unreadable store raises `SpecialistStoreUnavailableError` instead. Strictly
+    read-only."""
     entry, error, reviewers, revision = _repo_policy(repo_spec)
+    unavailable = entry is None  # `_repo_policy` returns no entry only for an unreadable registry
     rounds: list[tuple[dict[str, Any], Any]] = []
     cards: dict[str, Any] = {}
+    countersigns: list[dict[str, Any]] = []
     if error is None and entry is not None:
-        error, rounds, cards = _gather(entry, target)
+        error, unavailable, rounds, cards, countersigns = _gather(entry, target)
+    if unavailable and raise_unavailable:
+        raise SpecialistStoreUnavailableError(f"specialist review evidence is unavailable: {error}")
     repo = str((entry or {}).get("repo") or repo_spec)
     newest = rounds[0] if rounds and rounds[0][1] is not None else None
     if error is None and verify_round_id is not _UNBOUND and (
@@ -275,10 +297,11 @@ def specialist_review(repo_spec: str, target: Target, *, live_head: Any, target_
     rows = {r["id"]: _reviewer_row(roster[r["id"]], cards.get(str(roster[r["id"]].get("card_id"))), role=r["role"],
                                    revision=revision, head=head, identity=identity)
             for r in reviewers if r["id"] in roster}
-    decision = specialist_gate(
-        evidence_error=error, policy_revision=revision, reviewers=tuple((r["id"], r["role"]) for r in reviewers),
-        round_=_round_view(*newest) if newest else None, live_head=live_head, target_base=target_base,
-        reviewer_states={rid: row["state"] for rid, row in rows.items()}, countersigned=False)
+    facts = {"evidence_error": error, "policy_revision": revision,
+             "reviewers": tuple((r["id"], r["role"]) for r in reviewers),
+             "round_": _round_view(*newest) if newest else None, "live_head": live_head, "target_base": target_base,
+             "reviewer_states": {rid: row["state"] for rid, row in rows.items()}}
+    decision = specialist_gate(**facts, countersigned=False)
     by_id = {r["id"]: r for r in reviewers}
     out_rows = []
     for rid, role, state in decision.reviewers:
@@ -292,11 +315,38 @@ def specialist_review(repo_spec: str, target: Target, *, live_head: Any, target_
                          "action": SPECIALIST_ACTIONS.get(state) if role == "required" and state != "pass" else None})
     fresh = {r["id"] for r in out_rows if r["state"] != "stale"}
     keep_newest = newest is not None and any(r["id"] not in fresh for r in newest[1]["reviewers"])
-    return {"state": decision.state, "reason": decision.reason, "policy_revision": revision,
-            "round": _round_view(*newest) if newest else None, "countersignable": decision.countersignable,
-            "failing_reviewer_ids": list(decision.failing), "countersign_id": None, "reviewers": out_rows,
-            "history": _history(repo, [(r, ro) for r, ro in rounds[0 if keep_newest else 1:] if ro is not None],
-                                cards)}
+    review = {"state": decision.state, "reason": decision.reason, "policy_revision": revision,
+              "round": _round_view(*newest) if newest else None, "countersignable": decision.countersignable,
+              "failing_reviewer_ids": list(decision.failing), "countersign_id": None, "reviewers": out_rows,
+              "history": _history(repo, [(r, ro) for r, ro in rounds[0 if keep_newest else 1:] if ro is not None],
+                                  cards)}
+    expected = countersign_expectation(entry or {}, target, review, live_head=live_head, target_base=target_base)
+    covering = covering_specialist_countersign_id(countersigns, expected) if expected is not None else None
+    if covering is not None:
+        signed = specialist_gate(**facts, countersigned=True)
+        review.update(state=signed.state, reason=signed.reason, countersign_id=covering)
+    return review
+
+
+def countersign_expectation(entry: Mapping[str, Any], target: Target, review: Mapping[str, Any], *, live_head: Any,
+                            target_base: Any) -> Optional[dict[str, Any]]:
+    """The ``countersign_specialist`` evidence that covers ``review``'s failing set for ``target`` at ``live_head``
+    against ``target_base`` (`trail.countersign.build_specialist_countersign_evidence`): ``None`` unless the review is
+    countersignable and every fact is valid. A branch target stays a branch (``str``), so its countersign never
+    covers the Change opened from it."""
+    round_ = review.get("round")
+    if not review.get("countersignable") or not round_ or not review.get("failing_reviewer_ids"):
+        return None
+    failing = set(review["failing_reviewer_ids"])
+    try:
+        return build_specialist_countersign_evidence(
+            repo=entry.get("repo"), forge=repo_forge_id(entry),
+            change_id=target["pr_number"] if "pr_number" in target else target["branch"], base_branch=target_base,
+            head_sha=live_head, policy_revision=review.get("policy_revision"), round_id=round_.get("id"),
+            reviewers=[{"id": r["id"], "card_id": r["card_id"], "verdict": r["state"],
+                        "brief_sha256": r["brief_sha256"]} for r in review["reviewers"] if r["id"] in failing])
+    except (ValueError, TypeError, KeyError):
+        return None
 
 
 def specialist_status(repo_spec: str, *, change: Optional[int] = None, branch: Optional[str] = None,
@@ -340,6 +390,16 @@ def review_applies(review: Optional[Mapping[str, Any]]) -> bool:
     return review is not None and (review["state"] != "not_applicable" or bool(review["reviewers"])
                                    or round_ is not None and (round_["policy_revision"] is not None
                                                               or bool(round_["rostered"])))
+
+
+def specialist_row_evidence(review: Any) -> dict[str, Any]:
+    """The ``specialist_review`` (and, when an owner countersign decided it, ``specialist_countersign_decision_id``)
+    keys a ``publish_change`` / ``land_change`` row records for ``review`` (``{}`` without one)."""
+    if not isinstance(review, Mapping):
+        return {}
+    signed = review.get("countersign_id") if review.get("state") == "countersigned" else None
+    return {"specialist_review": specialist_summary(review),
+            **({"specialist_countersign_decision_id": signed} if signed else {})}
 
 
 def specialist_summary(review: Mapping[str, Any]) -> dict[str, Any]:

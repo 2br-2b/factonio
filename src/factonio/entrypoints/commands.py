@@ -33,6 +33,7 @@ from ..repos import (
     RepoNotFoundError,
     add_repo,
     countersign_change,
+    countersign_specialists,
     land_change,
     owner_only_fields_error,
     publish_pr,
@@ -408,6 +409,12 @@ def _handle_countersign(args: Any, as_json: bool, plugin_dir: Path) -> None:
     try:
         if args.revoke is not None:
             res = revoke_countersign(args.repo, args.change_id, args.revoke, why=args.why, actor="cli")
+        elif args.specialists:
+            res = countersign_specialists(
+                args.repo, args.change_id, expected_head_sha=args.expected_head_sha,
+                specialist_reviewer_ids=args.specialists, policy_revision=args.policy_revision,
+                base_branch=args.base_branch, why=args.why, actor="cli",
+            )
         else:
             res = countersign_change(
                 args.repo, args.change_id, expected_head_sha=args.expected_head_sha, verify_card_ids=args.cards,
@@ -415,6 +422,10 @@ def _handle_countersign(args: Any, as_json: bool, plugin_dir: Path) -> None:
             )
     except CountersignConflictError as exc:
         expected = exc.expected
+        if "specialist_reviewer_ids" in expected:
+            emit_error_and_exit(f"{exc} (expected specialist_reviewer_ids {expected['specialist_reviewer_ids']}, "
+                                f"policy_revision {expected.get('policy_revision')!r}, head_sha "
+                                f"{expected.get('head_sha')!r}, base_branch {expected.get('base_branch')!r})", as_json)
         emit_error_and_exit(f"{exc} (expected verify_card_ids {expected.get('verify_card_ids')}, panel_id "
                              f"{expected.get('panel_id')!r})", as_json)
     except (CountersignOwnerOnlyError, CountersignForgeError, CountersignUnavailableError, RepoNotFoundError,

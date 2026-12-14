@@ -178,7 +178,8 @@ class TestCountersignCore(unittest.TestCase):
 
         with isolated_hermes_home(), _no_worker_env():
             row = self._countersign()
-            for decision, sup in (("note", row["id"]), ("countersign_rejection", None), (" Countersign_Rejection", None)):
+            for decision, sup in (("note", row["id"]), ("countersign_rejection", None), (" Countersign_Rejection", None),
+                                  ("countersign_specialist", None), ("COUNTERSIGN_SPECIALIST ", None)):
                 with self.subTest(decision=decision), self.assertRaisesRegex(ValueError, "reserved"):
                     trail.log_decision(decision, why="forged", supersedes_id=sup, reject_reserved=True)
             out = json.loads(_tools()["factonio_log_decision"]["handler"](
@@ -925,6 +926,322 @@ class TestLocalBranchCountersign(unittest.TestCase):
         landed = self._land()
         self.assertEqual((landed["merged"], landed["countersign_decision_id"], self._main()),
                          (True, row["id"], landed["landed_sha"]), landed)
+
+
+_REV, _BRIEF = "c" * 64, "d" * 64
+_SP_EVIDENCE: dict[str, Any] = {"repo": "acme/sample", "forge": "github", "change_id": 21, "base_branch": "main", "head_sha": _HEAD,
+                "policy_revision": _REV, "round_id": "d_round1",
+                "reviewers": [{"id": "sdk", "card_id": "t_sdk", "verdict": "reject", "brief_sha256": _BRIEF}]}
+
+
+def _sp_row(fields: Any = None, **row: Any) -> dict[str, Any]:
+    from factonio.trail import countersign as cs
+
+    ev = cs.build_specialist_countersign_evidence(**(fields or _SP_EVIDENCE))
+    return {"id": "d_cs", "decision": cs.SPECIALIST_COUNTERSIGN_DECISION, "result": "countersigned",
+            "is_superseded": False, "actor": "cli", "evidence": ev, **row}
+
+
+class TestSpecialistCountersignCore(unittest.TestCase):
+    """`trail.countersign`: the strict ``countersign_specialist`` evidence and its exact-tuple coverage."""
+
+    def test_build_evidence_is_strict_typed_and_sorted(self):
+        from factonio.trail import countersign as cs
+
+        two = [{"id": "sdk", "card_id": "t_b", "verdict": "inconclusive", "brief_sha256": _BRIEF},
+               {"id": "api", "card_id": "t_a", "verdict": "reject", "brief_sha256": _BRIEF}]
+        ev = cs.build_specialist_countersign_evidence(**{**_SP_EVIDENCE, "head_sha": "A" * 40, "reviewers": two})
+        self.assertEqual((ev["schema_version"], ev["head_sha"], [r["id"] for r in ev["reviewers"]]),
+                         (1, _HEAD, ["api", "sdk"]))
+        branch = cs.build_specialist_countersign_evidence(**{**_SP_EVIDENCE, "change_id": "feat/x"})
+        self.assertEqual(branch["change_id"], "feat/x")  # a branch stays a branch on a numbered forge
+        reviewer = _SP_EVIDENCE["reviewers"][0]
+        bad = [{"forge": "bitbucket"}, {"change_id": True}, {"change_id": 0}, {"change_id": "HEAD"},
+               {"forge": "local", "change_id": 21}, {"base_branch": None}, {"base_branch": " main"},
+               {"head_sha": "a" * 12}, {"policy_revision": None}, {"policy_revision": "C" * 64},
+               {"round_id": "a b"}, {"reviewers": []}, {"reviewers": reviewer},
+               {"reviewers": [reviewer, reviewer]}, {"reviewers": [{**reviewer, "verdict": "pass"}]},
+               {"reviewers": [{**reviewer, "id": "s d k"}]}, {"reviewers": [{**reviewer, "brief_sha256": "x"}]},
+               {"reviewers": [{**reviewer, "extra": 1}]}, {"reviewers": [{**reviewer, "card_id": "t\x00"}]},
+               {"reviewers": [{**reviewer, "id": f"r{i}"} for i in range(21)]}]
+        for change in bad:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                cs.build_specialist_countersign_evidence(**{**_SP_EVIDENCE, **change})
+
+    def test_covers_only_an_active_owner_row_of_the_exact_tuple(self):
+        from factonio.trail import countersign as cs
+
+        expected = cs.build_specialist_countersign_evidence(**_SP_EVIDENCE)
+        self.assertTrue(cs.specialist_countersign_covers(_sp_row(), expected))
+        self.assertTrue(cs.specialist_countersign_covers(_sp_row({**_SP_EVIDENCE, "repo": "ACME/Sample"}), expected))
+        for row in ({"is_superseded": True}, {"result": "revoked"}, {"actor": "worker"}, {"actor": "agent"},
+                    {"decision": cs.COUNTERSIGN_DECISION}, {"evidence": {**expected, "schema_version": 2}},
+                    {"evidence": {**expected, "schema_version": True}}, {"evidence": {**expected, "extra": 1}},
+                    {"evidence": None}):
+            with self.subTest(row=row):
+                self.assertFalse(cs.specialist_countersign_covers(_sp_row(**row), expected))
+        builtin = {**_sp_row(), "decision": cs.COUNTERSIGN_DECISION}
+        self.assertFalse(cs.countersign_covers(builtin, repo="acme/sample", change_id=21, head_sha=_HEAD,
+                                               failing_card_ids=["t_sdk"], panel_id=None))
+        self.assertFalse(cs.countersign_covers(_sp_row(), repo="acme/sample", change_id=21, head_sha=_HEAD,
+                                               failing_card_ids=["t_sdk"], panel_id=None))
+        self.assertIsNone(cs.covering_specialist_countersign_id([_sp_row({**_SP_EVIDENCE, "change_id": "feat/x"})],
+                                                                 expected))
+        self.assertEqual(cs.covering_specialist_countersign_id([_sp_row()], expected), "d_cs")
+
+
+class _SpecialistFixture(unittest.TestCase):
+    """A registered ``acme/sample`` with one required (``sdk``) and one advisory (``maint``) reviewer."""
+
+    def setUp(self) -> None:
+        from tests import test_merge_method_and_ask_defaults as ask_suite
+        from tests._repo_fixtures import _set_repo_field
+        from tests.test_land_gate_wiring import POLICY
+
+        ask_suite.TestMergePrMethod.setUp(self)  # type: ignore[arg-type]  # shared fixture setUp
+        _set_repo_field("acme-sample", specialist_reviewers=POLICY)
+
+    @staticmethod
+    def _rejected(**kw: Any) -> tuple[dict[str, str], str]:
+        from factonio import trail
+        from tests.test_land_gate_wiring import POLICY, _finish, _round
+
+        cards = _round(POLICY, **kw)
+        _finish(cards["sdk"], "reject", "sdk", kw.get("head", _HEAD), findings=["removed Client.close"])
+        return cards, str(trail.query_decisions(limit=1)[0]["id"])
+
+    @staticmethod
+    def _sign(forge: Any = None, change: Any = _PR, **kw: Any) -> dict[str, Any]:
+        from unittest import mock
+
+        from factonio.repos import countersign
+        from tests.test_land_gate_wiring import POLICY, _revision
+
+        args = {"expected_head_sha": _HEAD, "specialist_reviewer_ids": ["sdk"], "policy_revision": _revision(POLICY),
+                "why": "intentional SDK break", "actor": "cli", **kw}
+        with mock.patch.object(countersign, "repo_forge", forge or _FakeForge()):
+            return countersign.countersign_specialists(_PR_REPO, change, **args)
+
+
+class TestSpecialistCountersignFlow(_SpecialistFixture):
+    """Owner ``countersign_specialist`` (`repos.countersign.countersign_specialists`) and its use by the one gate."""
+
+    def test_only_the_exact_completed_failing_set_is_countersigned(self):
+        from factonio.repos.countersign import CountersignConflictError
+        from tests.test_land_gate_wiring import POLICY, _finish, _review, _revision, _round
+
+        cards = _round(POLICY)
+        with self.assertRaisesRegex(CountersignConflictError, "Only completed") as ctx:
+            self._sign()  # the required reviewer is still pending
+        self.assertEqual(ctx.exception.expected["specialist_reviewer_ids"], [])
+        _finish(cards["sdk"], "reject", "sdk")
+        conflicts = ({"specialist_reviewer_ids": ["maint"]}, {"specialist_reviewer_ids": ["sdk", "maint"]},
+                     {"policy_revision": "e" * 64}, {"expected_head_sha": "b" * 40}, {"base_branch": "release"})
+        for kw in conflicts:
+            with self.subTest(kw=kw), self.assertRaises(CountersignConflictError) as ctx:
+                self._sign(**kw)
+            self.assertEqual({k: ctx.exception.expected[k] for k in ("specialist_reviewer_ids", "policy_revision")},
+                             {"specialist_reviewer_ids": ["sdk"], "policy_revision": _revision(POLICY)})
+        for forge in (_FakeForge(state="merged"), _FakeForge(state="closed"), _FakeForge(head="b" * 40)):
+            with self.subTest(state=forge.state), self.assertRaises(CountersignConflictError):
+                self._sign(forge)
+        for kw in ({"specialist_reviewer_ids": []}, {"specialist_reviewer_ids": ["sdk", "sdk"]},
+                   {"specialist_reviewer_ids": "sdk"}, {"policy_revision": None}, {"why": " "}, {"actor": "agent"}):
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                self._sign(**kw)
+        self.assertEqual(_review({"pr_number": _PR})["state"], "blocked")
+        self.assertEqual(TestCountersignLandFlow._rows("countersign_specialist"), [])
+        row = self._sign()["countersign"]
+        ev = row["evidence"]
+        self.assertEqual((row["actor"], row["result"], ev["change_id"], ev["base_branch"], ev["policy_revision"]),
+                         ("cli", "countersigned", _PR, "main", _revision(POLICY)))
+        self.assertEqual(ev["reviewers"], [{"id": "sdk", "card_id": cards["sdk"], "verdict": "reject",
+                                            "brief_sha256": _review({"pr_number": _PR})["reviewers"][0]["brief_sha256"]}])
+        review = _review({"pr_number": _PR})
+        self.assertEqual((review["state"], review["countersign_id"]), ("countersigned", row["id"]))
+        self.assertEqual(self._sign()["already_countersigned"], True)
+        self.assertEqual(len(TestCountersignLandFlow._rows("countersign_specialist")), 1)
+
+    def test_a_countersign_covers_nothing_else(self):
+        from factonio import trail
+        from tests.test_land_gate_wiring import POLICY, _finish, _review, _round
+
+        _cards, _rid = self._rejected()
+        signed = self._sign()["countersign"]
+        self.assertEqual(_review({"pr_number": _PR})["state"], "countersigned")
+        for target, head, base in (({"pr_number": _PR}, "b" * 40, "main"), ({"pr_number": _PR}, _HEAD, "release"),
+                                   ({"pr_number": 22}, _HEAD, "main")):
+            self.assertEqual(_review(target, head=head, base=base)["state"], "blocked", (target, head, base))
+        self.assertIsNone(_review({"pr_number": _PR}, head="b" * 40)["countersign_id"])
+        fresh = _round(POLICY)  # a fresh Verify round: same failing reviewer, a new round and Card
+        _finish(fresh["sdk"], "reject", "sdk")
+        self.assertEqual(_review({"pr_number": _PR})["state"], "blocked")
+        trail.log_decision("countersign_rejection", workstream="t-sp", repo_slug="acme-sample", phase="merge",
+                           actor="cli", why="built-in", result="countersigned",
+                           evidence={"repo": "acme/sample", "forge": "github", "change_id": _PR, "head_sha": _HEAD,
+                                     "verify_card_ids": [fresh["sdk"]], "panel_id": None})
+        self.assertEqual(_review({"pr_number": _PR})["state"], "blocked")  # a built-in countersign never covers
+        self.assertNotEqual(self._sign()["countersign"]["id"], signed["id"])
+        self.assertEqual(_review({"pr_number": _PR})["state"], "countersigned")
+
+    def test_a_branch_countersign_never_transfers_to_the_published_change(self):
+        from factonio import trail
+        from tests.test_land_gate_wiring import _review
+
+        self._rejected(pr=None, branch="feat/a")
+        trail.log_decision("publish_change", repo_slug="acme-sample", phase="publish", why="link", result="published",
+                           evidence={"branch": "feat/a", "change_id": _PR, "head_sha": _HEAD, "base_branch": "main"})
+        self.assertEqual(_review({"pr_number": _PR})["countersignable"], True)  # the linked local-first round
+        with mock_branch(_HEAD):
+            row = self._sign(change="feat/a")["countersign"]
+        self.assertEqual(row["evidence"]["change_id"], "feat/a")
+        self.assertEqual(_review({"branch": "feat/a"})["state"], "countersigned")
+        self.assertEqual(_review({"pr_number": _PR})["state"], "blocked")
+        self.assertEqual(self._sign()["countersign"]["evidence"]["change_id"], _PR)  # landing needs its own
+        self.assertEqual(_review({"pr_number": _PR})["state"], "countersigned")
+
+    def test_owner_only_before_any_read(self):
+        import os
+        from unittest import mock
+
+        from factonio.repos import countersign
+
+        with mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_worker"}), \
+                mock.patch.object(countersign, "get_repo") as lookup, \
+                mock.patch.object(countersign, "specialist_review") as review:
+            for call in (self._sign, lambda: countersign.revoke_countersign(_PR_REPO, _PR, "d_x", why="x",
+                                                                           actor="cli")):
+                with self.assertRaises(countersign.CountersignOwnerOnlyError):
+                    call()
+            lookup.assert_not_called()
+            review.assert_not_called()
+
+    def test_land_uses_and_records_the_countersign_which_then_cannot_be_revoked(self):
+        from unittest import mock
+
+        from factonio.repos import countersign, merge_pr
+        from tests._repo_fixtures import _complete
+        from tests.test_merge_method_and_ask_defaults import FakeGh, _merge_rows, _verify_card
+        from tests.test_land_gate_wiring import _review
+
+        code, behavior = _verify_card("code"), _verify_card("behavior")
+        _complete(code, "pass")
+        _complete(behavior, "pass")
+        self._rejected(verify_code_task_id=code, verify_behavior_task_id=behavior)
+        with mock.patch("factonio.repos._run_gh", FakeGh()):
+            refused = merge_pr(_PR_REPO, _PR, expected_head_sha=_HEAD)
+        self.assertEqual((refused["merged"], refused["check"]), (False, "specialist_review"), refused)
+        row = self._sign()["countersign"]
+        revoked = countersign.revoke_countersign(_PR_REPO, _PR, row["id"], why="not acceptable", actor="cli")
+        self.assertEqual((revoked["revoked"]["result"], revoked["revoked"]["supersedes_id"]), ("revoked", row["id"]))
+        self.assertEqual(_review({"pr_number": _PR})["state"], "blocked")
+        with self.assertRaises(countersign.CountersignConflictError):
+            countersign.revoke_countersign(_PR_REPO, _PR, row["id"], why="again", actor="cli")
+        row = self._sign()["countersign"]
+        with mock.patch("factonio.repos._run_gh", FakeGh()):
+            landed = merge_pr(_PR_REPO, _PR, expected_head_sha=_HEAD)
+        self.assertTrue(landed["merged"], landed)
+        evidence = _merge_rows()[-1]["evidence"]
+        self.assertEqual((evidence["specialist_review"]["state"], evidence["specialist_countersign_decision_id"]),
+                         ("countersigned", row["id"]))
+        self.assertNotIn("countersign_decision_id", evidence)  # never a built-in countersign
+        with self.assertRaisesRegex(countersign.CountersignConflictError, "already used"):
+            countersign.revoke_countersign(_PR_REPO, _PR, row["id"], why="late", actor="cli")
+
+    def test_an_unpublished_branch_is_read_from_the_checkout_and_must_be_unlanded(self):
+        from factonio.repos.countersign import CountersignConflictError, CountersignForgeError
+        from tests._repo_fixtures import _commit, _git, _git_env, _set_repo_field
+        from tests.test_land_gate_wiring import _review
+        from tests.test_local_and_ghes_repos import _local_git
+
+        with self.assertRaises(CountersignForgeError):  # no registered checkout to read the branch from
+            self._sign(change="feat/a")
+        repo = _local_git(self.home, name="sample-git", branch="main")  # type: ignore[attr-defined]
+        with _git_env():
+            _git(repo, "checkout", "-q", "-b", "feat/a")
+            sha = _commit(repo, {"sdk.py": "def close(): ...\n"}, "drop close")
+            _git(repo, "checkout", "-q", "main")
+            _git(repo, "branch", "release")
+        _set_repo_field("acme-sample", path=str(repo))
+        self._rejected(pr=None, branch="feat/a", head=sha)
+        with self.assertRaisesRegex(CountersignConflictError, "stale"):  # the round judged another base
+            self._sign(change="feat/a", expected_head_sha=sha, base_branch="release")
+        row = self._sign(change="feat/a", expected_head_sha=sha)["countersign"]
+        self.assertEqual((row["evidence"]["change_id"], row["evidence"]["forge"]), ("feat/a", "github"))
+        self.assertEqual(_review({"branch": "feat/a"}, head=sha)["state"], "countersigned")
+        with _git_env():
+            _git(repo, "merge", "-q", "--ff-only", "feat/a")
+        with self.assertRaisesRegex(CountersignConflictError, "unlanded branch"):
+            self._sign(change="feat/a", expected_head_sha=sha)
+
+
+class TestSpecialistCountersignCli(_SpecialistFixture):
+    """`hermes factonio countersign --specialist`: preflight, owner-only refusal, record, conflict and revoke."""
+
+    def _cli(self, *argv: str, env: Any = None) -> tuple[int, dict[str, Any]]:
+        import argparse
+        import contextlib
+        import io
+        import os
+        from unittest import mock
+
+        from factonio.entrypoints.commands import handle_cli, setup_parser
+        from factonio.repos import countersign
+        from tests._env import PLUGIN_ROOT
+
+        parser = argparse.ArgumentParser(prog="hermes factonio")
+        setup_parser(parser)
+        out, code = io.StringIO(), 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(countersign, "repo_forge", _FakeForge()), mock.patch.dict(os.environ, env or {}):
+            try:
+                handle_cli(parser.parse_args(["countersign", *argv, "--json"]), PLUGIN_ROOT)
+            except SystemExit as exc:
+                code = int(exc.code or 0)
+        return code, json.loads(out.getvalue())
+
+    def test_cli_records_refuses_and_revokes(self):
+        from tests.test_land_gate_wiring import POLICY, _review, _revision
+
+        rev = _revision(POLICY)
+        base = ("acme/sample", "21", "--expected-head-sha", _HEAD, "--why", "intentional SDK break", "--confirm")
+        self._rejected()
+        for extra, needle in (((), "--card"), (("--specialist", "sdk"), "--policy-revision"),
+                              (("--specialist", "sdk", "--policy-revision", rev, "--card", "t_x"), "excludes --card"),
+                              (("--policy-revision", rev), "--specialist")):
+            code, res = self._cli(*base, *extra)
+            self.assertEqual((code, res["ok"]), (1, False), extra)
+            self.assertIn(needle, res["error"], extra)
+        code, res = self._cli(*base, "--specialist", "sdk", "--policy-revision", rev,
+                              env={"HERMES_KANBAN_TASK": "t_worker"})
+        self.assertEqual(code, 1)
+        self.assertIn("owner-only", res["error"])
+        code, res = self._cli(*base, "--specialist", "maint", "--policy-revision", rev)
+        self.assertEqual(code, 1)
+        self.assertIn("expected specialist_reviewer_ids ['sdk']", res["error"])
+        self.assertEqual(TestCountersignLandFlow._rows("countersign_specialist"), [])
+        code, res = self._cli(*base, "--specialist", "sdk", "--policy-revision", rev)
+        self.assertEqual((code, res["countersign"]["decision"], res["countersign"]["actor"]),
+                         (0, "countersign_specialist", "cli"), res)
+        self.assertEqual(_review({"pr_number": _PR})["state"], "countersigned")
+        decision_id = res["countersign"]["id"]
+        code, res = self._cli("acme/sample", "21", "--revoke", decision_id, "--specialist", "sdk", "--why", "x",
+                              "--confirm")
+        self.assertEqual(code, 1)
+        code, res = self._cli("acme/sample", "21", "--revoke", decision_id, "--why", "risk changed", "--confirm")
+        self.assertEqual((code, res["revoked"]["supersedes_id"]), (0, decision_id), res)
+        self.assertEqual(_review({"pr_number": _PR})["state"], "blocked")
+
+
+def mock_branch(head: str) -> Any:
+    """`repos.countersign._live_branch` stand-in: ``feat/a`` open at ``head`` on ``main``."""
+    from unittest import mock
+
+    from factonio.foundation.ports import ChangeState
+
+    state = ChangeState(forge="local", change_id="feat/a", state="open", head_sha=head, head_branch="feat/a",
+                        base_branch="main")
+    return mock.patch("factonio.repos.countersign._live_branch", return_value=state)
 
 
 if __name__ == "__main__":

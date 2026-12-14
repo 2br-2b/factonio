@@ -52,7 +52,7 @@ from .pr_gate import (
     record_change_gate,
     record_gate_row,
 )
-from .specialist_gate import review_applies, specialist_review, specialist_summary
+from .specialist_gate import review_applies, specialist_review, specialist_row_evidence
 from .worktrees import WorktreeCleanup, guarded_cleanup, housekeep_branch, release_local_cleanup
 from ..verification.land_gate import VerifyOutcome as VerifyOutcome
 from ..verification.land_gate import (
@@ -155,8 +155,7 @@ def record_land(
            if countersign_decision_id else {}),
         **({"reconciled": True} if reconciled else {}),
         **({"worktree_cleanup": res["worktree_cleanup"]} if "worktree_cleanup" in res else {}),
-        **({"specialist_review": specialist_summary(res["specialist_review"])}
-           if isinstance(res.get("specialist_review"), dict) else {}),
+        **specialist_row_evidence(res.get("specialist_review")),
     }
     context: dict[str, Any] = {"result": result, "workstream": workstream, "card_id": card_id, "actor": actor}
     if reconciled:

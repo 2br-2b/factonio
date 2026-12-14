@@ -74,6 +74,7 @@ from .countersign import (
     CountersignOwnerOnlyError,
     CountersignUnavailableError,
     countersign_change,
+    countersign_specialists,
     revoke_countersign,
 )
 from .registry import RepoNotFoundError, add_repo, remove_repo, update_repo
@@ -94,6 +95,7 @@ __all__ = [
     "CountersignOwnerOnlyError",
     "CountersignUnavailableError",
     "countersign_change",
+    "countersign_specialists",
     "revoke_countersign",
     "AGENT_EDITABLE_REPO_FIELDS",
     "EDITABLE_REPO_FIELDS",

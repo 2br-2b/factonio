@@ -1,9 +1,11 @@
-"""Owner ``countersign_rejection`` rows: strict evidence builder, pure coverage predicate, read-only finder.
+"""Owner ``countersign_rejection`` / ``countersign_specialist`` rows: strict evidence builders, pure coverage
+predicates, read-only finders.
 
 A countersign accepts the risk of one rejected / inconclusive verification round, pinned to an exact (repo, Change,
 head SHA, failing Code / Behavior Check card ids and / or Verification Panel id). Only the owner surfaces (``cli`` /
 ``human``) write it, as a system decision: the name is in `RESERVED_SYSTEM_DECISIONS`, so no agent or
-``POST /trail/decisions`` can log or supersede one.
+``POST /trail/decisions`` can log or supersede one. A ``countersign_specialist`` accepts the failing required
+specialist reviewers of one round instead (`build_specialist_countersign_evidence`); neither kind covers the other.
 """
 
 from __future__ import annotations
@@ -198,6 +200,114 @@ def countersign_covers(
     )
 
 
+# --- Specialist countersign (`countersign_specialist`) ---------------------------------------------------------------
+
+SPECIALIST_COUNTERSIGN_DECISION = "countersign_specialist"
+SPECIALIST_COUNTERSIGN_SCHEMA_VERSION = 1
+_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_SPECIALIST_REVIEWER_KEYS = ("id", "card_id", "verdict", "brief_sha256")
+_SPECIALIST_EVIDENCE_FIELDS = ("repo", "forge", "change_id", "base_branch", "head_sha", "policy_revision", "round_id",
+                               "reviewers")
+
+
+def _sha256_hex(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not _SHA256_RE.fullmatch(value):
+        raise ValueError(f"{field} must be a lowercase 64-character SHA-256 hex digest")
+    return value
+
+
+def _typed_change_id(change_id: Any, forge: str) -> int | str:
+    """A numbered Change (``int``, never on the local forge) or a branch name (``str``, on any forge)."""
+    if isinstance(change_id, str):
+        return validate_change_id(change_id, forge="local")
+    if forge == "local":
+        raise ValueError("change_id must be a branch name on the local forge")
+    return validate_change_id(change_id, forge=forge)
+
+
+def _specialist_reviewers(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, (list, tuple)) or not value or len(value) > MAX_COUNTERSIGN_CARD_IDS:
+        raise ValueError(f"reviewers must list 1 to {MAX_COUNTERSIGN_CARD_IDS} failing required reviewers")
+    rows = []
+    for row in value:
+        if not isinstance(row, Mapping) or set(row) != set(_SPECIALIST_REVIEWER_KEYS):
+            raise ValueError(f"each reviewer must have exactly {', '.join(_SPECIALIST_REVIEWER_KEYS)}")
+        rows.append({"id": validate_countersign_id(row["id"], "reviewers[].id"), "card_id": validate_countersign_id(row["card_id"], "reviewers[].card_id"),
+                     "verdict": str(_choice(row["verdict"], COUNTERSIGN_VERDICTS, "reviewers[].verdict")),
+                     "brief_sha256": _sha256_hex(row["brief_sha256"], "reviewers[].brief_sha256")})
+    if len({r["id"] for r in rows}) != len(rows):
+        raise ValueError("reviewers must not repeat a reviewer id")
+    return sorted(rows, key=lambda r: r["id"])
+
+
+def build_specialist_countersign_evidence(
+    *, repo: Any, forge: Any, change_id: Any, base_branch: Any, head_sha: Any, policy_revision: Any, round_id: Any,
+    reviewers: Any,
+) -> dict[str, Any]:
+    """The ``countersign_specialist`` evidence object; ``ValueError`` on any wrong type or grammar (never coerced).
+
+    ``change_id`` is typed: an ``int`` names a numbered Change, a ``str`` a branch (so a branch countersign never
+    names the Change opened from it). ``reviewers`` are exactly the failing required reviewers
+    (``{id, card_id, verdict, brief_sha256}``, unique ids, ``reject`` / ``inconclusive``), stored sorted by id.
+    """
+    forge_name = str(_choice(forge, COUNTERSIGN_FORGES, "forge"))
+    return {
+        "schema_version": SPECIALIST_COUNTERSIGN_SCHEMA_VERSION,
+        "repo": validate_repo_path(repo),
+        "forge": forge_name,
+        "change_id": _typed_change_id(change_id, forge_name),
+        "base_branch": validate_default_branch(base_branch),
+        "head_sha": validate_full_sha(head_sha, "head_sha").lower(),
+        "policy_revision": _sha256_hex(policy_revision, "policy_revision"),
+        "round_id": validate_countersign_id(round_id, "round_id"),
+        "reviewers": _specialist_reviewers(reviewers),
+    }
+
+
+def _specialist_key(ev: Any) -> Optional[tuple[Any, ...]]:
+    """The exact identity of specialist countersign evidence (repo case-insensitive, reviewers as a set), or
+    ``None`` when it is not valid evidence of the current schema."""
+    if not isinstance(ev, Mapping) or set(ev) != {"schema_version", *_SPECIALIST_EVIDENCE_FIELDS} \
+            or type(ev["schema_version"]) is not int or ev["schema_version"] != SPECIALIST_COUNTERSIGN_SCHEMA_VERSION:
+        return None
+    try:
+        built = build_specialist_countersign_evidence(**{k: ev[k] for k in _SPECIALIST_EVIDENCE_FIELDS})
+    except (ValueError, TypeError):
+        return None
+    reviewers = frozenset(tuple(r[k] for k in _SPECIALIST_REVIEWER_KEYS) for r in built["reviewers"])
+    return (built["repo"].lower(), built["forge"], built["change_id"], built["base_branch"], built["head_sha"],
+            built["policy_revision"], built["round_id"], reviewers)
+
+
+def specialist_countersign_covers(countersign: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
+    """Whether one enriched trail row is an active owner ``countersign_specialist`` whose evidence equals
+    ``expected`` (`build_specialist_countersign_evidence` of the target's current failing set) on every field: the
+    same repo (case-insensitive), forge, typed Change or branch, base, head, required revision, round and exactly
+    the failing reviewers with their Card ids, Verdicts and brief digests. Pure and fail-closed."""
+    if not isinstance(countersign, Mapping) or countersign.get("decision") != SPECIALIST_COUNTERSIGN_DECISION \
+            or countersign.get("result") != "countersigned" or countersign.get("is_superseded") is not False \
+            or countersign.get("actor") not in COUNTERSIGN_ACTORS:
+        return False
+    stored, wanted = _specialist_key(countersign.get("evidence")), _specialist_key(expected)
+    return stored is not None and stored == wanted
+
+
+def covering_specialist_countersign_id(rows: Iterable[Mapping[str, Any]], expected: Mapping[str, Any]) -> Optional[str]:
+    """Id of the first (newest-first ``rows``) row that `specialist_countersign_covers` ``expected``."""
+    return next((str(r["id"]) for r in rows if specialist_countersign_covers(r, expected)), None)
+
+
+_SPECIALIST_USED_SQL = ("SELECT * FROM decisions WHERE (decision = 'land_change' AND result = 'merged') "
+                        "OR (decision = 'publish_change' AND result = 'published')")
+
+
+def specialist_countersign_used(conn: sqlite3.Connection, decision_id: str) -> bool:
+    """Whether an unsuperseded merged ``land_change`` or published ``publish_change`` row on the caller's ``conn``
+    cites ``decision_id`` as its ``specialist_countersign_decision_id``."""
+    return any(r.get("is_superseded") is False and r["evidence"].get("specialist_countersign_decision_id") == decision_id
+               for r in enrich(conn, conn.execute(_SPECIALIST_USED_SQL).fetchall()))
+
+
 _FIND_SQL = "SELECT * FROM decisions WHERE decision = ? ORDER BY ts DESC, rowid DESC"
 _MERGED_LANDINGS_SQL = (
     "SELECT * FROM decisions WHERE decision = 'land_change' AND result = 'merged' ORDER BY ts DESC, rowid DESC"
@@ -211,6 +321,12 @@ def _change_rows(
     rows = enrich(conn, conn.execute(sql, params).fetchall())
     return [r for r in rows
             if _same_repo(r["evidence"].get("repo"), repo) and _same_change(r["evidence"].get("change_id"), change_id)]
+
+
+def specialist_countersign_rows(conn: sqlite3.Connection, repo: Any, change_id: Any) -> list[dict[str, Any]]:
+    """Every enriched ``countersign_specialist`` row of (``repo``, typed ``change_id``) on the caller's ``conn`` (e.g.
+    inside the write transaction that would otherwise append one), newest first."""
+    return _change_rows(conn, _FIND_SQL, (SPECIALIST_COUNTERSIGN_DECISION,), repo, change_id)
 
 
 def covering_countersign_id(
@@ -232,10 +348,12 @@ def merged_landing(conn: sqlite3.Connection, repo: Any, change_id: Any) -> Optio
     return next((r for r in rows if r.get("is_superseded") is False), None)
 
 
-def countersign_row(conn: sqlite3.Connection, decision_id: str) -> Optional[dict[str, Any]]:
-    """The enriched ``countersign_rejection`` row ``decision_id`` (active or not) on the caller's ``conn``."""
+def countersign_row(conn: sqlite3.Connection, decision_id: str,
+                    decision: str = COUNTERSIGN_DECISION) -> Optional[dict[str, Any]]:
+    """The enriched ``decision`` (default ``countersign_rejection``) row ``decision_id`` (active or not) on the
+    caller's ``conn``."""
     rows = conn.execute("SELECT * FROM decisions WHERE id = ? AND decision = ?",
-                        (decision_id, COUNTERSIGN_DECISION)).fetchall()
+                        (decision_id, decision)).fetchall()
     return enrich(conn, rows)[0] if rows else None
 
 
@@ -245,9 +363,10 @@ def countersign_landed(conn: sqlite3.Connection, repo: Any, change_id: Any, deci
                for r in _change_rows(conn, _MERGED_LANDINGS_SQL, (), repo, change_id))
 
 
-def find_countersigns(repo: Any, change_id: Any, *, db_path: Optional[Path] = None) -> Optional[list[dict[str, Any]]]:
-    """Every ``countersign_rejection`` row (active, revoked or superseded) whose evidence names ``repo``
-    (case-insensitive) and ``change_id``, enriched with ``is_superseded`` and newest first; never windowed.
+def find_countersigns(repo: Any, change_id: Any, *, db_path: Optional[Path] = None,
+                      decision: str = COUNTERSIGN_DECISION) -> Optional[list[dict[str, Any]]]:
+    """Every ``decision`` (default ``countersign_rejection``) row (active, revoked or superseded) whose evidence names
+    ``repo`` (case-insensitive) and ``change_id``, enriched with ``is_superseded`` and newest first; never windowed.
 
     Strictly read-only (``mode=ro``): an absent `trail.db` yields ``[]`` and is never created; an unreadable,
     non-regular or corrupt one yields ``None`` (unknown: callers fail closed). ``ValueError`` on a malformed repo
@@ -260,7 +379,7 @@ def find_countersigns(repo: Any, change_id: Any, *, db_path: Optional[Path] = No
         if not trail_db_exists(path):
             return []
         with closing(query_trail_ro(path)) as conn, read_trail_snapshot(conn):
-            return _change_rows(conn, _FIND_SQL, (COUNTERSIGN_DECISION,), wanted_repo, wanted_change)
+            return _change_rows(conn, _FIND_SQL, (decision,), wanted_repo, wanted_change)
     except (sqlite3.Error, OSError):
         return None
 

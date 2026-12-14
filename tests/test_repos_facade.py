@@ -34,7 +34,7 @@ PUBLIC = {
     "seed_stacked_branch", "ensure_worktrees_excluded", "inspect_pr_patch_id", "restack_pr", "restack_stack", "audit_worktrees",
     "prune_safe_worktrees", "strip_regenerable_worktrees", "close_pr", "archive_workstream", "refresh_change_gate", "kick_gate_refresh_if_due",
     "COUNTERSIGN_OWNER_ONLY_ERROR", "CountersignConflictError", "CountersignForgeError", "CountersignOwnerOnlyError",
-    "CountersignUnavailableError", "countersign_change", "revoke_countersign",
+    "CountersignUnavailableError", "countersign_change", "countersign_specialists", "revoke_countersign",
 }
 # Names the former ``repos.py`` imported from other factonio modules; still importable from the facade.
 LEGACY_REEXPORTS = {

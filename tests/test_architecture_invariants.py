@@ -415,16 +415,20 @@ class TestSingleSources(unittest.TestCase):
 
     def test_one_specialist_decision_through_one_evidence_reader(self):
         # #471: `land_gate.specialist_gate` decides the required specialist review; only `repos.specialist_gate`
-        # calls it, and publication, every landing path and `specialists status` call that one reader.
+        # calls it, and publication, every landing path, the owner countersign and `specialists status` call that
+        # one reader. The specialist countersign coverage predicate is read only there too.
         def callers(name: str) -> list[str]:
             return sorted(m for m in MODULES if m != "verification.land_gate"
                           and any(n.rsplit(".", 1)[-1] == name for _, n in _resolved_calls(_source(m))))
 
         self.assertEqual(callers("specialist_gate"), ["repos.specialist_gate"])
         self.assertEqual(callers("specialist_reviewer_state"), ["repos.specialist_gate"])
-        self.assertEqual(callers("specialist_review"), ["repos.publish_change", "repos.publish_merge",
-                                                         "repos.specialist_gate"])
+        self.assertEqual(callers("specialist_review"), ["repos.countersign", "repos.publish_change",
+                                                         "repos.publish_merge", "repos.specialist_gate"])
         self.assertEqual(callers("specialist_status"), ["entrypoints.commands_specialists"])
+        self.assertEqual(callers("countersign_expectation"), ["repos.countersign", "repos.specialist_gate"])
+        self.assertEqual(callers("covering_specialist_countersign_id"), ["repos.countersign",
+                                                                          "repos.specialist_gate"])
         merge = _source("repos.publish_merge")
         for shell in ("_merge_pr", "_authorization_refusal"):
             body = next(n for n in ast.walk(ast.parse(merge)) if isinstance(n, ast.FunctionDef) and n.name == shell)

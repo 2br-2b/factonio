@@ -208,6 +208,18 @@ class TestWorkerContextRefusal(unittest.TestCase):
                                   capture_output=True, text=True, timeout=CLI_TIMEOUT, check=True)
             self.assertEqual(proc.stdout.strip(), "True")
 
+    def test_a_worker_marker_refuses_a_specialist_countersign_and_its_revoke_with_zero_mutations(self) -> None:
+        with _hermes() as h:
+            before = (_tree(h.data), _tree(h.repo))
+            sign = ("countersign", h.slug, "feat/x", "--expected-head-sha", "a" * 40, "--specialist", "sdk",
+                    "--policy-revision", "b" * 64, "--why", "accept", "--confirm")
+            for argv in (sign, ("countersign", h.slug, "feat/x", "--revoke", "d_0123456789ab", "--why", "no",
+                                "--confirm")):
+                code, res = h.run(*argv, HERMES_KANBAN_TASK="t_probe")
+                self.assertEqual((code, res["ok"]), (1, False), (argv, res))
+                self.assertIn("owner-only", res["error"], argv)
+            self.assertEqual((_tree(h.data), _tree(h.repo)), before)
+            self.assertFalse((h.data / "trail.db").exists())
 
     def test_ci_never_skips_the_owner_context_flows(self) -> None:
         ci = (PLUGIN_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
