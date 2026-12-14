@@ -22,3 +22,6 @@ node_modules/
 /architecture-map*.json
 /docs/architecture-map*.md
 /docs/architecture-map*.json
+
+# Local Hermes agent state (plans, scratch).
+.hermes/*
