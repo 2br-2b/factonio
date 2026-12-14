@@ -743,6 +743,31 @@ A hook that cannot share the machine runs alone first ([Manual](https://factonio
 - With parallel hooks (`--parallel-hooks`, `FACTONIO_PARALLEL_HOOKS=1` or Mechanical Verification), each exclusive hook runs alone first, in manifest order, then the others share the bounded pool. Without parallel hooks nothing changes.
 - The report keeps manifest order. `exclusive` never changes the owner approval digest, and toggling it is not gate loosening.
 
+### Shared resource slots
+
+Hooks that need a scarce host resource (a browser, a fixed port, a test database or device) take turns across every Workstream on the host.
+
+- **Capacity (host owner only):** `settings.resources` in the root `config.yaml`. A positive integer `n` gives slots named `0` to `n-1`, and a list names each slot, e.g. ports. There is no cap on resources or slots. Names match `[a-z][a-z0-9_]*`. Slot names are unique and hold no comma or whitespace. A Repository can never raise capacity.
+
+  ```yaml
+  plugins:
+    entries:
+      factonio:
+        settings:
+          resources:
+            browser: 1
+            port: ["10001", "10002"]
+  ```
+
+- **Claims (Repository):** `"resources": {"browser": 1, "port": 1}` on a schema-v3+ hook: a non-empty mapping of names to positive slot counts. Any other value is a schema error, and v2 / verify.md hooks may not declare it.
+- **Hand-off:** the hook runs with `FACTONIO_RESOURCE_<NAME>` set to the comma-separated slot names it holds (`FACTONIO_RESOURCE_PORT=10002`), so it can pick its port or database itself.
+- **Queue:** first in, first out per resource. The head waits until enough slots are free, even when that leaves some idle, so a large claim is never starved by smaller ones. Hooks claiming unrelated resources never wait on each other. A hook claiming several takes them in name order.
+- **Waiting is not a result:** a queued hook stays pending (no pass, no fail, no wait timeout), and its `timeout` starts only once it holds its slots. Its result records `resources` and `resource_wait_s`. The dashboard shows why it waits, e.g. `Waiting for browser resource: 1 ahead in the queue`, and the watchdog does not flag its Card as stale (a dead worker or `max_runtime_seconds` still is).
+- **Claims the host can't meet:** an unconfigured resource, a claim above capacity or an invalid `settings.resources` leaves the hook waiting with a message naming the setting to change. It is never skipped or run without its slots, never blocks the requests behind it, and starts once the owner fixes the setting (capacity is re-read while waiting).
+- **Recovery:** slots and the queue live in `plugin-data/factonio/resources.db`. Each entry records its process, and the next run deletes the entries of a process that is gone, so a crashed, cancelled or killed holder frees its slots at once.
+- **Gate loosening:** a claim stays outside the owner approval digest. Adding or raising a claim is free. Removing or lowering a committed claim is gate loosening.
+- **Covered paths:** Mechanical Verification, `harness check --run-hooks` and `harness run-hooks` (what Build uses). Anything else runs outside the slots: a command typed in a shell, `prove-red --cmd`, `prove-sensitivity`, Doctor commands, read-only probes and setup steps. For example, while `hermes factonio harness run-hooks . --hook e2e` holds the only `browser` slot, running `bunx playwright test` directly in another shell starts at once. `hermes factonio harness resources .` lists capacity, holders, the queue and the checkout's claims.
+
 ### Changed-files hand-off
 
 Hooks learn which paths changed since the base ([Manual](https://factonio.omnim.ai/docs/guides/fast-builds/#changed-files-hand-off)).
