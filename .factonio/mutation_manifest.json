@@ -45,6 +45,7 @@
     {"path": "src/factonio/harness/arch_starter.py", "tests": ["tests.test_python_architecture_rules"]},
     {"path": "src/factonio/harness/structure_starter.py", "tests": ["tests.test_starter_helpers"]},
     {"path": "src/factonio/metrics/otlp.py", "tests": ["tests.test_otlp_core"]},
-    {"path": "src/factonio/verification/land_gate.py", "tests": ["tests.test_mutation_hardening_land_gate"]}
+    {"path": "src/factonio/verification/land_gate.py", "tests": ["tests.test_mutation_hardening_land_gate"]},
+    {"path": "src/factonio/metrics/build_progress.py", "tests": ["tests.test_build_progress.TestBuildProgressCore"]}
   ]
 }

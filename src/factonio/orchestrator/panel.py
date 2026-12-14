@@ -12,6 +12,7 @@ from ..config.config import (
     resolve_default_publish_policy,
 )
 from ..metrics import capture_metrics_snapshot, thread_cards
+from ..metrics.build_progress_evidence import build_progress_for_cards
 from ..metrics.card_activity import default_runs_root
 from ..foundation.store_kanban import resolve_kanban_db_path
 from ..runtime.watchdog import status_findings
@@ -233,8 +234,10 @@ def workstream_status(
     db_path = resolve_kanban_db_path(board)
     data = thread_cards(db_path, session_id=session_id, workstream=workstream)
     findings = status_findings(db_path, runs_root=default_runs_root())
+    progress = build_progress_for_cards(db_path, data.get("cards", []))
     for card in data.get("cards", []):
         card["watchdog_finding"] = findings.get(str(card.get("id")))
+        card["build_progress"] = progress.get(str(card.get("id")))
     panel_ids = sorted({str(c["panel_id"]) for c in data.get("cards", []) if c.get("panel_id")})
     panels: list[dict[str, Any]] = []
     if panel_ids:

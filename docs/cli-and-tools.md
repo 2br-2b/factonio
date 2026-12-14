@@ -57,6 +57,20 @@ Owner and Orchestrator sessions register all 18 tools below. A `factonio` worker
 - `factonio_spawn_arena` — opt-in Arena for contested Specifications or Designs: isolated cross-vendor candidates per vendor family plus a dependent hand-grafting judge
 - `factonio_evaluate_arena` — read-only Arena progress (`ready_for_synthesis`, `synthesized`)
 - `factonio_status` — inspect active Workstream Cards, registered Repositories, and resolved phase models
+  - Build progress: every Card carries `build_progress`, `null` except on a `running` Build Card. `hermes factonio status --json` returns the same object, and the text output appends ` [<label>]` to the Card's line. Fields: `state`, `label`, `caveat`, `run_id`, `reasons`, `evidence` (counts and the start reference only), `milestone` and a clock-free `key`. The object is read-only: local git reads in the Card's worktree, no fetch, no model call. It is not a stall detector. It has no time or budget trigger and starts no automatic action. Heartbeats are not an input. It names no path, file, comment or note text.
+  - States:
+    - `no_changes`: clean worktree, no commits beyond the base.
+    - `inherited_changes_only`: commits exist, but the branch's own diff is unchanged since the run started.
+    - `changes_this_run`: the branch's own diff changed since the run started, or a worktree the run created has uncommitted changes.
+    - `changes_unattributed`: changes exist, but no reliable start reference shows whether this run made them.
+    - `unknown`: evidence is unreadable, with one reason (`run_unresolved`, `workspace_unavailable`, `repository_unregistered`, `base_unresolved` or `git_failed`).
+  - Not detected:
+    - Reproduction, benchmarking or reading on an untouched checkout versus aimless exploration (same state).
+    - Whether a change is the requested deliverable (any change counts).
+    - Work outside the Card's worktree (scratch directories, `/dev/shm`, other branches).
+    - Who made uncommitted changes in a worktree that existed before the run.
+    - Anything when the worktree's HEAD history does not reach back to the run start.
+    - Workers whose worktree is not on this host.
 - `factonio_change_gate` — Merge Gate check: verify a Change's live HEAD SHA, review threads and CI status on its forge (`gh` for GitHub, `glab` for GitLab, git for a `local` branch). `stack_change_ids` gates a stack.
 - `factonio_land_change` — verify exact HEAD SHA and land a verified Change (PR / MR number, or a `local` branch as `change_id`) with the Repository's `merge_method` (default `squash`), and log `land_change`. Under `merge_policy: ask` the `pre_tool_call` gate requires one-shot human approval of that exact Change, SHA, method and merge flags.
 - `factonio_publish_change` — after explicit human approval, push the exact locally verified `expected_head_sha` of an unpublished branch and open its GitHub PR or GitLab MR. Fails closed on HEAD drift, invalid input or an unregistered Repository, and logs `publish_change` to `trail.db`.

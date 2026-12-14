@@ -81,6 +81,7 @@ for _runner in (_runners.HostEnvRunner(), _runners.MiseEnvRunner(), _runners.Dev
 _load("adapters.reports").register_builtin_report_parsers()
 ports = _load("foundation.ports")
 git_cli = _load("foundation.git_cli")
+build_progress = _load("metrics.build_progress")
 template = _load_template()
 crap_check = _load_template("crap_check")
 baseline_ratchet = _load_template("baseline_ratchet")
@@ -3294,6 +3295,41 @@ class TestColdReadFastPathProperties(unittest.TestCase):
             category = ledger.classify_row(decision, actor, trail_store.decode_evidence(evidence_json))[1].category
             base[ws] += not superseded and category == "human"
         self.assertEqual(ledger.human_counts_on(conn, ["w1", "w2", "w3"]), base)
+
+class TestBuildProgressProperties(unittest.TestCase):
+    """`metrics.build_progress`: the state table is total and fail-closed, and ``key`` is deterministic."""
+
+    _COUNT = st.one_of(st.none(), st.integers(min_value=0, max_value=5))
+
+    @BOUNDED
+    @given(run_id=st.one_of(st.none(), st.integers(min_value=1, max_value=9)),
+           unreadable=st.one_of(st.none(), st.sampled_from(sorted(build_progress.UNKNOWN_REASONS)), SAFE_TEXT),
+           commits=_COUNT, uncommitted=_COUNT,
+           start=st.sampled_from([None, "worktree_created", "reflog", "bogus"]),
+           changed=st.one_of(st.none(), st.booleans()), diff_id=st.one_of(st.none(), SAFE_TEXT),
+           milestone=st.one_of(st.none(), st.integers(min_value=0, max_value=2**40)))
+    def test_exactly_one_state_and_unreadable_is_unknown(self, run_id: Any, unreadable: Any, commits: Any,
+                                                         uncommitted: Any, start: Any, changed: Any, diff_id: Any,
+                                                         milestone: Any) -> None:
+        ev = build_progress.BuildEvidence(card_id="t_p", run_id=run_id, unreadable=unreadable, head="ab" * 20,
+                                          base="main", commits_beyond_base=commits, uncommitted_paths=uncommitted,
+                                          start_reference=start, branch_changed_since_start=changed,
+                                          diff_id=diff_id, milestone_at=milestone)
+        out = build_progress.build_progress(ev)
+        self.assertIn(out["state"], build_progress.LABELS)
+        self.assertEqual((out["label"], out["caveat"]), build_progress.LABELS[out["state"]])
+        self.assertEqual(out["reasons"], sorted(out["reasons"]))
+        unread = run_id is None or unreadable is not None or commits is None or uncommitted is None or (
+            start is not None and changed is None)
+        self.assertEqual(out["state"] == "unknown", unread)
+        if unread:
+            self.assertEqual(len(out["reasons"]), 1)
+            self.assertIn(out["reasons"][0], build_progress.UNKNOWN_REASONS)
+        else:
+            self.assertFalse(set(out["reasons"]) & build_progress.UNKNOWN_REASONS)
+        self.assertEqual(build_progress.build_progress(ev), out)
+        self.assertRegex(out["key"], r"^bp_[0-9a-f]{16}$")
+
 
 # `/v2` workstream read model: list/detail agreement, 5-state status and keyset paging properties live beside the
 # route tests they mirror; importing the class here makes the required `property-tests` hook run them.

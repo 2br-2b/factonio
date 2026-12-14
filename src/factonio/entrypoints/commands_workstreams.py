@@ -203,6 +203,8 @@ def _print_status(res: dict[str, Any]) -> None:
     for card in res["cards"][:20]:
         badge = target_badge(card)
         target = f" [{badge}]" if badge else ""
+        if card.get("build_progress"):
+            target += f" [{card['build_progress']['label']}]"
         finding = card.get("watchdog_finding")
         if finding:
             target += f" [watchdog: {finding['kind']}]"
