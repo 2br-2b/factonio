@@ -65,7 +65,7 @@ def _land_decision() -> Any:
     """The real land-gate decision for the synthetic Change: green gate, verified exact head, ``auto`` policy."""
     decision = _load("verification.land_gate").land_authorization(
         ci_status="green", conflict=False, head_status="exact", verify_state="pass", rigor="standard",
-        panel_consensus="none", merge_policy="auto", approval="none")
+        panel_consensus="none", specialist_state="not_applicable", merge_policy="auto", approval="none")
     if not decision.allowed:
         raise RuntimeError(f"synthetic landing refused by the land gate: {decision.check}")
     return decision

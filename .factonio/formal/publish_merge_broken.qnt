@@ -4,7 +4,8 @@
 // Verify verdict pass / countersigned / untracked / missing / pending / reject / inconclusive / stale_head; rigor
 // standard /
 // high / bogus (unknown); Panel consensus pass / reject / inconclusive / pending / none; merge / publish policy
-// auto / ask / bogus (unknown); human approval none / exact_head / stale_head; local verification. Checked with
+// auto / ask / bogus (unknown); human approval none / exact_head / stale_head; local verification; required
+// specialist review not_applicable / pass / countersigned / blocked / bogus (unknown). Checked with
 // `npx --yes @informalsystems/quint@0.35.0 run --backend typescript --invariant safety_inv`.
 module publish_merge_broken {
   pure val CI_STATUSES = Set("green", "pending", "failing", "error")
@@ -15,9 +16,13 @@ module publish_merge_broken {
   pure val PANEL_CONSENSUS = Set("pass", "reject", "inconclusive", "pending", "none")
   pure val POLICIES = Set("auto", "ask", "bogus")
   pure val APPROVALS = Set("none", "exact_head", "stale_head")
+  pure val SPECIALIST_STATES = Set("not_applicable", "pass", "countersigned", "blocked", "bogus")
+  // Only these clear a gate; `blocked` and any unknown value refuse.
+  pure val SPECIALIST_CLEAR = Set("not_applicable", "pass", "countersigned")
   pure val LAND_CHECKS = Set("merge_gate", "conflict", "head_mismatch", "verify_state", "panel_consensus",
-                             "merge_policy", "ok")
-  pure val PUBLISH_CHECKS = Set("head_drift", "local_verification", "publish_policy", "ok")
+                             "specialist_review", "merge_policy", "ok")
+  pure val PUBLISH_CHECKS = Set("head_drift", "local_verification", "specialist_review", "publish_policy",
+                                "ok")
 
   // Inputs (as the trace emitter feeds them to the real code).
   var ci_status: str
@@ -31,6 +36,7 @@ module publish_merge_broken {
   var local_verified: bool
   var publish_policy: str
   var publish_approval: str
+  var specialist_state: str
   // Outputs of `land_authorization` / `publish_authorization`.
   var land_allowed: bool
   var land_check: str
@@ -43,26 +49,28 @@ module publish_merge_broken {
   // The first refusing rule in code order: head, Merge Gate, conflict, Verify verdict, Panel, merge policy. An
   // exact-head owner countersign (`countersigned`) covers a failing verdict or Panel consensus; an `untracked` legacy
   // Change (no Verify cards, no active round: nothing verified) lands only at `standard` rigor.
-  pure def land_check_of(ci: str, cf: bool, hs: str, vs: str, rg: str, pc: str, mp: str, la: str): str =
+  pure def land_check_of(ci: str, cf: bool, hs: str, vs: str, rg: str, pc: str, sp: str, mp: str, la: str): str =
     if (hs != "exact") "head_mismatch"
     else if (ci != "green") "merge_gate"
     else if (cf) "conflict"
     else if (not(Set("pass", "countersigned", "untracked").contains(vs))) "verify_state"
     else if (rg != "standard" and vs == "untracked") "panel_consensus"
     else if (rg != "standard" and pc != "pass" and vs != "countersigned") "panel_consensus"
+    else if (not(SPECIALIST_CLEAR.contains(sp))) "specialist_review"
     else if (not(approved(mp, la))) "merge_policy"
     else "ok"
 
-  pure def publish_check_of(hs: str, lv: bool, pp: str, pa: str): str =
+  pure def publish_check_of(hs: str, lv: bool, sp: str, pp: str, pa: str): str =
     if (hs != "exact") "head_drift"
     else if (not(lv)) "local_verification"
+    else if (not(SPECIALIST_CLEAR.contains(sp))) "specialist_review"
     else if (not(approved(pp, pa))) "publish_policy"
     else "ok"
 
   action settle(ci: str, cf: bool, hs: str, vs: str, rg: str, pc: str, mp: str, la: str, lv: bool, pp: str,
-                pa: str): bool = {
-    val lc = land_check_of(ci, cf, hs, vs, rg, pc, mp, la)
-    val pk = publish_check_of(hs, lv, pp, pa)
+                pa: str, sp: str): bool = {
+    val lc = land_check_of(ci, cf, hs, vs, rg, pc, sp, mp, la)
+    val pk = publish_check_of(hs, lv, sp, pp, pa)
     all {
       ci_status' = ci,
       conflict' = cf,
@@ -75,6 +83,7 @@ module publish_merge_broken {
       local_verified' = lv,
       publish_policy' = pp,
       publish_approval' = pa,
+      specialist_state' = sp,
       land_allowed' = lc == "ok",
       land_check' = lc,
       publish_allowed' = pk == "ok",
@@ -82,46 +91,55 @@ module publish_merge_broken {
     }
   }
 
-  // The emitter's starting facts: a pending gate, no verdict, no approvals and both policies `ask` (the defaults).
-  action init = settle("pending", false, "exact", "missing", "standard", "none", "ask", "none", false, "ask", "none")
+  // The emitter's starting facts: a pending gate, no verdict, no approvals, both policies `ask` (the defaults) and no
+  // required specialist reviewer (`not_applicable`, the default with no policy).
+  action init = settle("pending", false, "exact", "missing", "standard", "none", "ask", "none", false, "ask", "none",
+                       "not_applicable")
 
   action set_gate(ci: str, has_conflict: bool): bool = all {
     CI_STATUSES.contains(ci),
     settle(ci, has_conflict, head_status, verify_state, rigor, panel_consensus, merge_policy, land_approval,
-           local_verified, publish_policy, publish_approval),
+           local_verified, publish_policy, publish_approval, specialist_state),
   }
 
   action set_head(status: str): bool = all {
     HEAD_STATUSES.contains(status),
     settle(ci_status, conflict, status, verify_state, rigor, panel_consensus, merge_policy, land_approval,
-           local_verified, publish_policy, publish_approval),
+           local_verified, publish_policy, publish_approval, specialist_state),
   }
 
   action set_verify(state: str, verified: bool): bool = all {
     VERIFY_STATES.contains(state),
     settle(ci_status, conflict, head_status, state, rigor, panel_consensus, merge_policy, land_approval, verified,
-           publish_policy, publish_approval),
+           publish_policy, publish_approval, specialist_state),
   }
 
   action set_rigor(level: str, consensus: str): bool = all {
     RIGORS.contains(level),
     PANEL_CONSENSUS.contains(consensus),
     settle(ci_status, conflict, head_status, verify_state, level, consensus, merge_policy, land_approval,
-           local_verified, publish_policy, publish_approval),
+           local_verified, publish_policy, publish_approval, specialist_state),
   }
 
   action set_policies(merge: str, publish: str): bool = all {
     POLICIES.contains(merge),
     POLICIES.contains(publish),
     settle(ci_status, conflict, head_status, verify_state, rigor, panel_consensus, merge, land_approval,
-           local_verified, publish, publish_approval),
+           local_verified, publish, publish_approval, specialist_state),
   }
 
   action approve(land: str, publish: str): bool = all {
     APPROVALS.contains(land),
     APPROVALS.contains(publish),
     settle(ci_status, conflict, head_status, verify_state, rigor, panel_consensus, merge_policy, land, local_verified,
-           publish_policy, publish),
+           publish_policy, publish, specialist_state),
+  }
+
+  // The one `specialist_state` fact both tables take (`land_gate.specialist_gate`).
+  action set_specialist(state: str): bool = all {
+    SPECIALIST_STATES.contains(state),
+    settle(ci_status, conflict, head_status, verify_state, rigor, panel_consensus, merge_policy, land_approval,
+           local_verified, publish_policy, publish_approval, state),
   }
 
   action stutter = all {
@@ -136,6 +154,7 @@ module publish_merge_broken {
     local_verified' = local_verified,
     publish_policy' = publish_policy,
     publish_approval' = publish_approval,
+    specialist_state' = specialist_state,
     land_allowed' = land_allowed,
     land_check' = land_check,
     publish_allowed' = publish_allowed,
@@ -149,6 +168,8 @@ module publish_merge_broken {
     nondet vs = Set("pass", "countersigned", "untracked").oneOf()
     set_verify(vs, true),
     set_rigor("high", "pass"),
+    nondet sp = SPECIALIST_CLEAR.oneOf()
+    set_specialist(sp),
   }
 
   action fault_step = {
@@ -163,6 +184,7 @@ module publish_merge_broken {
     nondet pp = POLICIES.oneOf()
     nondet la = APPROVALS.oneOf()
     nondet pa = APPROVALS.oneOf()
+    nondet sp = SPECIALIST_STATES.oneOf()
     any {
       set_gate(ci, cf),
       set_head(hs),
@@ -170,6 +192,7 @@ module publish_merge_broken {
       set_rigor(rg, pc),
       set_policies(mp, pp),
       approve(la, pa),
+      set_specialist(sp),
     }
   }
 
@@ -192,6 +215,9 @@ module publish_merge_broken {
   val inv_publish_needs_verified_exact_head = publish_allowed implies (local_verified and head_status == "exact")
   val inv_publish_ask_needs_exact_head_approval = (publish_allowed and publish_policy != "auto") implies
     publish_approval == "exact_head"
+  // A blocked or unknown specialist review never lands or publishes, whatever the other facts are.
+  val inv_land_needs_clear_specialist_review = land_allowed implies SPECIALIST_CLEAR.contains(specialist_state)
+  val inv_publish_needs_clear_specialist_review = publish_allowed implies SPECIALIST_CLEAR.contains(specialist_state)
 
   val safety_inv = and {
     inv_valid_checks,
@@ -205,10 +231,13 @@ module publish_merge_broken {
     inv_high_rigor_needs_panel_pass,
     inv_publish_needs_verified_exact_head,
     inv_publish_ask_needs_exact_head_approval,
+    inv_land_needs_clear_specialist_review,
+    inv_publish_needs_clear_specialist_review,
   }
 
   // Non-vacuity probes (expected to be violated): the simulation really reaches allowed landings and publishes.
   val never_lands = not(land_allowed)
   val never_publishes = not(publish_allowed)
   val never_lands_untracked = not(land_allowed and verify_state == "untracked")
+  val never_lands_with_specialist_pass = not(land_allowed and specialist_state == "pass")
 }

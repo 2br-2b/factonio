@@ -1,4 +1,4 @@
-"""`hermes factonio specialists` (read-only): the stored specialist reviewer policy of one Repository."""
+"""`hermes factonio specialists` (read-only): a Repository's specialist reviewer policy and a target's review."""
 
 from __future__ import annotations
 
@@ -8,14 +8,24 @@ from typing import Any
 
 from ..config.config import get_repo, list_repos, resolve_phase_model
 from ..config.config.specialists import specialist_policy_view, stored_policy
+from ..repos.specialist_gate import specialist_status
 from .commands_common import emit_error_and_exit, emit_json, exit_unless
 
-SPECIALISTS_ACTIONS: tuple[str, ...] = ("list",)
+SPECIALISTS_ACTIONS: tuple[str, ...] = ("list", "status")
 
 
 def build_specialists_parser(p: Any) -> Any:
-    p.add_argument("action", choices=SPECIALISTS_ACTIONS, help="list: show the stored policy (read-only).")
+    p.add_argument("action", choices=SPECIALISTS_ACTIONS,
+                   help="list: show the stored policy; status: show one target's required specialist review "
+                        "(both read-only).")
     p.add_argument("repo", help="Registered Repository (slug or owner/name).")
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("--change", type=int, default=None, help="status: the Change number.")
+    target.add_argument("--branch", default=None, help="status: the local branch.")
+    p.add_argument("--head-sha", default=None,
+                   help="status: the head to judge (default: the branch tip or the last Merge Gate snapshot).")
+    p.add_argument("--base-branch", default=None,
+                   help="status: the target base (default: the default branch or the last Merge Gate snapshot).")
     return p
 
 
@@ -47,13 +57,30 @@ def _print_policy(res: dict[str, Any]) -> None:
               f"brief {r['brief_sha256'][:12]}]")
 
 
+def _print_status(res: dict[str, Any]) -> None:
+    review = res["specialist_review"]
+    print(f"Specialist review for {res['repo']} {res['target']}: {review['state']}")
+    print(f"  {review['reason']}")
+    for r in review["reviewers"]:
+        action = f" -> {r['action']}" if r["action"] else ""
+        print(f"  - {r['id']} ({r['role']}): {r['state']}{action}")
+
+
 def handle_specialists(args: Any, as_json: bool, plugin_dir: Path) -> None:
     try:
-        res = specialist_policy_for_repo(args.repo)
+        if args.action == "status":
+            res = specialist_status(args.repo, change=args.change, branch=args.branch, head_sha=args.head_sha,
+                                    base_branch=args.base_branch)
+        else:
+            if args.change is not None or args.branch is not None or args.head_sha or args.base_branch:
+                raise ValueError("list takes no target flags")
+            res = specialist_policy_for_repo(args.repo)
     except ValueError as exc:
         emit_error_and_exit(exc, as_json)
     if as_json:
         emit_json(res)
+    elif args.action == "status":
+        _print_status(res)
     else:
         _print_policy(res)
     exit_unless(res["ok"])
