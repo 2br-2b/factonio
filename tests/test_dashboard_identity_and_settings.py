@@ -163,6 +163,29 @@ class TestDashboardPackageIdentity(unittest.TestCase):
                                   timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_a_cold_sidebar_read_imports_no_hermes_kanban_or_profile_module(self):
+        """Loading the router imports the Hermes modules every sidebar read resolves, so the first (concurrent)
+        requests of a fresh process never import them under the interpreter's import lock."""
+        child = (
+            "import importlib.util, json, sys\n"
+            "from fastapi import FastAPI\nfrom fastapi.testclient import TestClient\n"
+            f"spec = importlib.util.spec_from_file_location('api_cold', {str(PLUGIN_ROOT / 'dashboard' / 'plugin_api.py')!r})\n"
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+            "app = FastAPI(); app.include_router(mod.router, prefix='/api'); client = TestClient(app)\n"
+            "before = set(sys.modules)\n"
+            "codes = [client.get('/api' + p).status_code for p in ('/status', '/v2/workstreams?scope=global', "
+            "'/v2/inbox?scope=global')]\n"
+            "print(json.dumps({'codes': codes, 'imported': sorted(set(sys.modules) - before)}))\n"
+        )
+        with isolated_hermes_home():
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+            proc = subprocess.run([sys.executable, "-c", child], env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(out["codes"], [200, 200, 200])
+        late = [m for m in out["imported"] if m.startswith(("hermes_cli.kanban_db", "hermes_cli.profiles"))]
+        self.assertEqual(late, [])
+
 
 class TestDashboardKanbanDb(unittest.TestCase):
     def test_kanban_db_matches_store_resolver_and_honors_env(self):
@@ -935,7 +958,7 @@ class TestStatusCapabilitiesAndSchemas(unittest.TestCase):
     CAPABILITIES = ("arena_evaluate", "countersign", "harness_approve", "harness_audit", "land_change",
                     "metrics_history", "panel_evaluate", "publish_change", "record_decision", "refresh_gate",
                     "repo_settings", "trail_audit", "v2_events", "v2_evidence_draft", "v2_inbox", "v2_insights",
-                    "v2_meta_taxonomy",
+                    "v2_interventions", "v2_meta_taxonomy",
                     "v2_policy", "v2_refresh", "v2_repos", "v2_trail", "v2_trail_decisions", "v2_workstreams",
                     "workstream_archive", "workstream_report")
 

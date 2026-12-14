@@ -48,6 +48,8 @@ _metrics = importlib.import_module(f"{_PKG_NAME}.metrics")
 _profile_setup = importlib.import_module(f"{_PKG_NAME}.setup.profile_setup")
 _projection_events = importlib.import_module(f"{_PKG_NAME}.projections.events")
 _projection_inbox = importlib.import_module(f"{_PKG_NAME}.projections.inbox")
+_projection_intervention_reads = importlib.import_module(f"{_PKG_NAME}.projections.intervention_reads")
+_projection_interventions = importlib.import_module(f"{_PKG_NAME}.projections.interventions")
 _projection_ledger = importlib.import_module(f"{_PKG_NAME}.projections.ledger")
 _projection_repos = importlib.import_module(f"{_PKG_NAME}.projections.repos")
 _projection_insights = importlib.import_module(f"{_PKG_NAME}.projections.insights")
@@ -67,6 +69,13 @@ _control_actions = importlib.import_module(f"{_DASHBOARD}.dashboard.control_acti
 _change_actions = importlib.import_module(f"{_DASHBOARD}.dashboard.change_actions")
 _v2_writes = importlib.import_module(f"{_DASHBOARD}.dashboard.v2_writes")
 _evidence_drafter = importlib.import_module(f"{_DASHBOARD}.dashboard.evidence_drafter")
+
+# The Hermes core modules every sidebar read resolves lazily (`resolve_kanban_db_path`, the worker-profile check),
+# imported once with the router so a cold first request never imports (or compiles) them under the import lock that
+# serializes concurrent readers; absent Hermes keeps the readers' own fallbacks.
+for _hermes_module in ("hermes_cli.kanban_db", "hermes_cli.profiles"):
+    with contextlib.suppress(ImportError):
+        importlib.import_module(_hermes_module)
 
 # Names tests (and older callers) reach on this module.
 _orchestrator = importlib.import_module(f"{_PKG_NAME}.orchestrator")
@@ -111,6 +120,7 @@ _CAPABILITY_ROUTES: dict[str, tuple[str, str]] = {
     "v2_evidence_draft": ("POST", "/v2/trail/evidence-draft"),
     "v2_inbox": ("GET", "/v2/inbox"),
     "v2_insights": ("GET", "/v2/insights"),
+    "v2_interventions": ("GET", "/v2/inbox/{item_id}"),
     "v2_meta_taxonomy": ("GET", "/v2/meta/taxonomy"),
     "v2_policy": ("GET", "/v2/policy"),
     "v2_refresh": ("POST", "/v2/refresh"),
@@ -816,6 +826,36 @@ def _load_inbox(session_id: Optional[str], focus_session: Optional[str] = None) 
     read = _projection_workstreams.load_scope(None, focus_session=session_id or focus_session)
     roots = _projection_workstreams.host_roots(_projection_repos.read_registry())
     return _projection_inbox.scope_inbox(read, session_id is not None, _projection_repos.load_repos(), roots)
+
+
+@router.get("/v2/inbox/{item_id}")
+def v2_inbox_item(item_id: str, request: Request):
+    """One served inbox item plus its full worker message (with ``truncated`` / ``withheld_lines``), the bound
+    request's attempts and evidence, the card's runs, the current block's comments, earlier blocks and ``meta``,
+    read on demand (never by `GET /v2/inbox`). ``prior`` is a page of the newest 20 earlier blocks with
+    ``prior_total`` and ``prior_next``; ``?prior_before=<prior_next>`` serves the next older page. Each served block has
+    its newest 20 decisions, ``decisions_total`` and ``decisions_next``; ``?decisions_before=<decisions_next>`` (with
+    the same ``prior_before``) pages that block to older ones. ``404`` for an unknown or closed item, ``422`` for a
+    malformed id, an unknown query parameter or a cursor off a current page boundary, ``503`` when a store is
+    unreadable."""
+    query = _v2_query(request, ("decisions_before", "prior_before"))
+    before, after = query.get("decisions_before"), query.get("prior_before")
+    if not _projection_inbox.is_item_id(item_id):
+        raise _v2_error(422, "invalid_request", "item_id must be an inbox item id returned by GET /v2/inbox.")
+    registry = _v2_store(_projection_repos.read_registry)
+    roots = _projection_workstreams.host_roots(registry)
+    try:
+        if before is not None:
+            _projection_interventions.decode_decisions_cursor(before)
+        if after is not None:
+            _projection_interventions.decode_prior_cursor(after)
+        body = _v2_store(lambda: _projection_intervention_reads.load_detail(
+            item_id, lambda: _load_inbox(None)["items"], registry, roots, before, after))
+    except _projection_interventions.CursorError as exc:
+        raise _v2_error(422, "invalid_request", f"{exc}.") from None
+    if body is None:
+        raise _v2_error(404, "not_found", "No open inbox item has that id.")
+    return _v2_public(_schemas.InterventionDetailResponse, body)
 
 
 @router.get("/v2/workstreams/{workstream}")

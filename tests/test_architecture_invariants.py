@@ -971,7 +971,8 @@ class TestV2ReadModelsHaveNoSideEffects(unittest.TestCase):
     def test_v2_get_routes_reach_no_write_or_kick_helper(self):
         violations = _v2_route_violations(_source("dashboard.plugin_api"))
         self.assertTrue({"v2_events", "v2_meta_taxonomy", "v2_repos", "v2_repo", "v2_repo_harness", "v2_policy",
-                         "v2_trail", "v2_workstreams", "v2_workstream_detail", "v2_inbox"} <= set(violations), violations)
+                         "v2_trail", "v2_workstreams", "v2_workstream_detail", "v2_inbox", "v2_inbox_item"}
+                        <= set(violations), violations)
         self.assertEqual({k: v for k, v in violations.items() if v}, {})
 
     def test_the_v2_scanners_flag_direct_and_transitive_side_effects(self):

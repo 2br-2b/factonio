@@ -34,7 +34,7 @@ from ..foundation.store_kanban import (
     resolve_kanban_db_path,
 )
 from ..foundation.validators import validate_workstream_slug
-from ..foundation.vocabulary import BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY, scrub_public
+from ..foundation.vocabulary import BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY
 from ..metrics.workstream_summary import (
     change_lifecycle,
     chrono_key,
@@ -47,9 +47,9 @@ from ..metrics.workstream_summary import (
     workstream_projection,
 )
 from ..repos.forge import change_url, repo_forge_id
-from . import actions as actions, framing, ledger, memo, taxonomy
+from . import actions as actions, framing, interventions, ledger, memo, taxonomy
 from .intervention_reads import load_blocks
-from .served import TITLE_MAX_CHARS, served_text
+from .served import TITLE_MAX_CHARS, ServedLines, safe_lines, served_text
 from .watermark import (
     STORE_UNAVAILABLE,
     StoreChangedError,
@@ -305,21 +305,24 @@ def _unit_detail(unit: Mapping[str, Any], facts: WorkstreamFacts, panels: Any) -
     return {**detail, "status_line": status_line(detail)}
 
 
-def block_message(card: Card, blocks: Mapping[str, Any], roots: Sequence[str] = ()) -> Optional[str]:
+def block_message(card: Card, blocks: Mapping[str, Any], roots: Sequence[str] = ()) -> Optional[ServedLines]:
     """The whole worker message of a card's current block: its latest `blocked` event reason (what `kanban block
-    --reason` records; ``blocks``: `intervention_reads.load_blocks`), else the card's own reason field;
-    barrier-scrubbed (`scrub_public`) with host paths redacted."""
+    --reason` records; ``blocks``: `intervention_reads.load_blocks`), else the card's own reason field; served by
+    the detail's line policy (`interventions.message_lines`), so list and detail withhold the same lines."""
     raw = (blocks.get(str(card.get("id"))) or {}).get("reason")
     raw = raw if isinstance(raw, str) and raw.strip() else card.get("block_reason")
-    return ledger.redactor(roots)(scrub_public(raw)) if isinstance(raw, str) else None
+    return interventions.message_lines(raw, roots)
 
 
 def reply_fact(card: Card, blocks: Mapping[str, Any], roots: Sequence[str], unit_key: Optional[str] = None
                ) -> dict[str, Any]:
-    """One ``reply`` fact: `card_fact`, the served block ``reason`` (one clipped line), the whole ``message``, the
-    card ``status`` and its current ``block`` facts (`interventions.reply_brief` reads them)."""
-    message = block_message(card, blocks, roots)
-    return {**card_fact(card, roots, unit_key), "reason": served_text(message, roots=roots), "message": message,
+    """One ``reply`` fact: `card_fact`, the served block ``reason`` (one clipped line of the message lines no policy
+    withheld), the whole served ``message`` (withheld lines as placeholders), the card ``status`` and its current
+    ``block`` facts (`interventions.reply_brief` reads them)."""
+    served = block_message(card, blocks, roots)
+    message = served.text if served is not None else None
+    reason = served_text(safe_lines(served), roots=roots) if served is not None else None
+    return {**card_fact(card, roots, unit_key), "reason": reason, "message": message,
             "status": card.get("status"), "block": blocks.get(str(card.get("id")))}
 
 

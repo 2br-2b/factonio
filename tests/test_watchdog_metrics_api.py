@@ -1992,8 +1992,8 @@ class TestInvestigationReportApi(unittest.TestCase):
             big = "x" * (256 * 1024 + 10)
             (run / "investigation.md").write_text(big, encoding="utf-8")
             capped = client.get(f"{_CP}/workstreams/ws-inv/report").json()
-            self.assertEqual((len(capped["content"]), capped["truncated"], capped["size_bytes"]),
-                             (256 * 1024, True, len(big)))
+            self.assertEqual((capped["content"], capped["truncated"], capped["redacted"], capped["size_bytes"]),
+                             ("[redacted]", True, True, len(big)))
             for resp in (r, scrubbed, client.get(f"{_CP}/workstreams/ws-inv/report")):
                 self.assertNotIn(str(home), resp.text)
             (run / "investigation.md").write_bytes(b"PK\x00\x01binary")
@@ -2088,16 +2088,15 @@ class TestInvestigationReportApi(unittest.TestCase):
             for ch in ("\u00e9", "\u65e5", "\U0001F680"):
                 for pad in range(1, len(ch.encode("utf-8"))):
                     with self.subTest(ch=ch, pad=pad):
-                        report.write_text("a" * (cap - pad) + ch * 3, encoding="utf-8")
+                        report.write_text("a" * (cap - pad) + "\n" + ch * 3, encoding="utf-8")  # read cuts line 2
                         body = client.get(f"{_CP}/workstreams/ws-u/report").json()
                         self.assertTrue(body["truncated"])
                         self.assertLessEqual(len(body["content"].encode("utf-8")), cap)
                         self.assertNotIn("\ufffd", body["content"])
-                        self.assertEqual(body["content"], "a" * (cap - pad))
+                        self.assertEqual((body["content"], body["redacted"]), ("a" * (cap - pad) + "\n", False))
             report.write_text("\u65e5\u672c" * 60000, encoding="utf-8")
             body = client.get(f"{_CP}/workstreams/ws-u/report").json()
-            self.assertEqual((body["truncated"], len(body["content"].encode("utf-8"))), (True, cap - 1))
-            self.assertNotIn("\ufffd", body["content"])
+            self.assertEqual((body["truncated"], body["content"]), (True, "[redacted]"))
 
             report.write_text("holdout\n" * 45000, encoding="utf-8")
             body = client.get(f"{_CP}/workstreams/ws-u/report").json()

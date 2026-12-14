@@ -860,6 +860,7 @@
       "GET /trail/{decision_id}",
       "GET /v2/events",
       "GET /v2/inbox",
+      "GET /v2/inbox/{item_id}",
       "GET /v2/insights",
       "GET /v2/meta/taxonomy",
       "GET /v2/policy",

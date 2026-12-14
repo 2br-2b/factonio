@@ -196,6 +196,10 @@ contract: every label, state, eligibility and change notification a `/v2` client
   The producer side is `entrypoints/agent_tools_intervention.py`: the worker tool `factonio_request_intervention`
   appends a validated, run-bound `intervention_request` row, and the `pre_tool_call` handoff check refuses a
   `needs_input` `kanban_block` without one (at most twice per process). Both decide in `interventions.py`.
+  Only `GET /v2/inbox/{item_id}` calls `intervention_reads.load_detail`. It reads one Card's events, comments, runs
+  and Trail rows with a fixed number of card-id-indexed queries, inside one snapshot per store. The read is redone
+  unless the watermark is unchanged since the inbox item was read. `interventions.detail` serves the whole worker
+  message through `served.served_lines`, the line policy the investigation report viewer also uses.
 - `/v2` routes in `dashboard/plugin_api.py` parse the raw query (errors are `{"detail": {"code", "message"}}`, never
   FastAPI's list-shaped 422), validate through `dashboard/schemas.py` (the source of `api.generated.ts`) and scrub.
 - `repos.py` serves `GET /v2/repos*` and `GET /v2/policy`. It computes pure Repository > global > default inheritance

@@ -53,6 +53,20 @@ def item_id(kind: str, ident: Sequence[Any]) -> str:
     return f"{kind}-{digest}"
 
 
+ITEM_ID_MAX = 64  # the longest `KINDS` code (16 chars) + "-" + 16 hex digits is 33; anything longer is malformed
+_KIND_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz_")
+_HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def is_item_id(text: str) -> bool:
+    """Whether ``text`` has the `item_id` shape (``[a-z_]+-`` then 16 lowercase hex digits), checked without a regex
+    and bounded by `ITEM_ID_MAX` first, so an arbitrarily long request path costs constant time."""
+    if len(text) > ITEM_ID_MAX:
+        return False
+    kind, _, digest = text.rpartition("-")
+    return bool(kind) and set(kind) <= _KIND_CHARS and len(digest) == 16 and set(digest) <= _HEX_CHARS
+
+
 def make_item(kind: str, ident: Sequence[Any], *, title: Any, deep_link: str, lane: str = "needs_you",
               lane_reason: Optional[str] = None, roots: Sequence[str] = (), context: Any = None,
               actions_: Iterable[Mapping[str, Any]] = (), intervention: Optional[Mapping[str, Any]] = None,

@@ -749,7 +749,7 @@ class TestV2InboxRoutes(unittest.TestCase):
             body = self._get(client).json()
             context = {i["card_id"]: i["context"] for i in body["items"] if i["kind"] == "reply_blocked"}
             self.assertEqual(context["t_k1"], reasons["t_k1"])
-            self.assertEqual(context["t_k2"], "See [path] first")
+            self.assertIsNone(context["t_k2"])  # a line naming a host path is withheld whole, as in the detail
             self.assertIsNone(context["t_k3"])
             self.assertNotIn(str(home), json.dumps(body))
             self.assertNotIn("holdout", json.dumps(body).lower())

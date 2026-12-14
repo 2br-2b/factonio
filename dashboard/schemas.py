@@ -916,9 +916,10 @@ class InterventionRunV2(_Wire): index: int; outcome: Optional[str]; started_ms: 
 class InterventionCommentV2(_Wire): author: Optional[str]; created_ms: Optional[int]; text: str; truncated: bool; by_worker: bool
 class InterventionClosedV2(_Wire): at_ms: Optional[int]; how: str
 class InterventionPriorDecisionV2(_Wire): id: str; label: str; why: Optional[str]; result: Optional[str]; ts_ms: Optional[int]
-class InterventionPriorV2(_Wire):
-    asked_ms: Optional[int]; type: str; headline: Optional[str]; message: Optional[str]
-    closed: Optional[InterventionClosedV2]; replies: list[InterventionCommentV2]; decisions: list[InterventionPriorDecisionV2]
+class InterventionPriorV2(_Wire):  # ``decisions``: newest first, a page of at most 20; ``decisions_next`` pages older
+    asked_ms: Optional[int]; type: str; headline: Optional[str]; message: Optional[str]; closed: Optional[InterventionClosedV2]
+    replies: list[InterventionCommentV2] = Field(max_length=50); replies_total: int = Field(ge=0)  # oldest first
+    decisions: list[InterventionPriorDecisionV2] = Field(max_length=20); decisions_total: int = Field(ge=0); decisions_next: Optional[str]
 class InterventionMetaV2(_Wire): card_id: Optional[str]; run_id: Optional[int]; request_id: Optional[str]; workstream: Optional[str]; unit_key: Optional[str]; repo: Optional[str]
 class InterventionRecheckResponse(_Wire): ok: bool; check: str; checked_ms: Optional[int]; throttled: bool
 
@@ -983,12 +984,12 @@ class InboxResponse(_Wire):
 
 class InterventionDetailResponse(_Wire):
     """`GET /v2/inbox/{item_id}`: the item, its full worker message, attempts, evidence, runs, the current block's
-    comments (oldest first, at most 50 of ``comments_total``) and earlier blocks (newest first, at most 20)."""
+    comments (oldest 50 of ``comments_total``), every run and a page of earlier blocks (newest 20 of ``prior_total``)."""
 
     item: InboxItemV2; message: Optional[InterventionMessageV2]; attempts: list[InterventionAttemptV2]
     evidence: list[InterventionEvidenceV2]; runs: list[InterventionRunV2]; meta: InterventionMetaV2; version: str
     comments: list[InterventionCommentV2] = Field(max_length=50); comments_total: int = Field(ge=0)
-    prior: list[InterventionPriorV2] = Field(max_length=20); prior_total: int = Field(ge=0)
+    prior: list[InterventionPriorV2] = Field(max_length=20); prior_total: int = Field(ge=0); prior_next: Optional[str]
 
 
 class V2RefreshResponse(_Wire):

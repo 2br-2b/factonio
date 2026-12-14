@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import codecs
 import importlib
 import os
 import stat
@@ -14,7 +13,7 @@ from fastapi import HTTPException
 from . import bootstrap, validation
 
 _config = importlib.import_module(f"{bootstrap.PKG_NAME}.config.config")
-_trail = importlib.import_module(f"{bootstrap.PKG_NAME}.trail")
+_served = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.served")
 _validators = importlib.import_module(f"{bootstrap.PKG_NAME}.foundation.validators")
 
 
@@ -24,61 +23,15 @@ _REPORT_NAME = "investigation.md"
 _REPORT_MAX_BYTES = 256 * 1024
 
 
-# Fail-closed line policy (decision d_fc009afdf6ad): prose is never parsed for paths. A line is
-# withheld whole when it names holdout, carries a raw terminal control character (which could
-# disguise anything), or echoes this Hermes home / the Factonio runs root.
-_RUNS_MARKER = "plugin-data/factonio/runs"
-
-
-def _has_terminal_ctrl(line: str) -> bool:
-    return any((ord(c) < 0x20 and c not in ("\t", "\r")) or 0x7F <= ord(c) <= 0x9F for c in line)
-
-
 def _hermes_path_markers() -> tuple[str, ...]:
     home = _config.get_root_hermes_home_path()
-    markers = {str(home), str(home.resolve()), _RUNS_MARKER}
-    return tuple(m.replace("\\", "/").casefold() for m in markers if m.strip(" /\\."))
-
-
-def _contains_hermes_path(line: str, markers: tuple[str, ...]) -> bool:
-    folded = line.replace("\\", "/").casefold()
-    return any(marker in folded for marker in markers)
+    return _served.path_markers((str(home), str(home.resolve()), _served.RUNS_MARKER))
 
 
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
 
 _FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-
-
-def _trim_utf8_bytes(value: str | bytes, max_bytes: int = _REPORT_MAX_BYTES) -> tuple[str, bool]:
-    """Cut to at most ``max_bytes`` of UTF-8 on a character boundary; returns ``(text, trimmed)``.
-
-    A multi-byte sequence split by the cut is dropped, never turned into U+FFFD.
-    """
-    raw = value.encode("utf-8") if isinstance(value, str) else value
-    trimmed = len(raw) > max_bytes
-    text = codecs.getincrementaldecoder("utf-8")("replace").decode(raw[:max_bytes], final=not trimmed)
-    return text, trimmed
-
-
-def _redact_report(text: str) -> tuple[str, bool]:
-    """Withhold every line naming holdout, a terminal control char, or the Hermes home / runs root.
-
-    The whole report is withheld if a holdout reference survives across line joins.
-    """
-    markers = _hermes_path_markers()
-    lines = text.split("\n")
-    kept = [
-        "[redacted]"
-        if _trail.contains_holdout_reference(line) or _has_terminal_ctrl(line) or _contains_hermes_path(line, markers)
-        else line
-        for line in lines
-    ]
-    out = "\n".join(kept)
-    if _trail.contains_holdout_reference(out):
-        return "[redacted]", True
-    return out, kept != lines
 
 
 def _read_confined_report(workstream_dir: str) -> Optional[tuple[bytes, os.stat_result]]:
@@ -131,17 +84,16 @@ def workstream_report(workstream: str) -> Any:
     data, st = read
     if b"\x00" in data:
         raise validation.unprocessable("The investigation report contains binary (NUL) data.")
-    text, truncated = _trim_utf8_bytes(data)
-    content, redacted = _redact_report(text)
-    content, trimmed = _trim_utf8_bytes(content)
-    if trimmed and _trail.contains_holdout_reference(content):
-        content = "[redacted]"
+    # Fail-closed line policy (decision d_fc009afdf6ad): prose is never parsed for paths (`served.served_lines`).
+    # A read past the limit is a bounded prefix: its final line was never seen whole, so it is withheld too.
+    served = _served.served_lines(data, _hermes_path_markers(), max_bytes=_REPORT_MAX_BYTES,
+                                  complete=len(data) <= _REPORT_MAX_BYTES)
     result.update(
         exists=True,
-        content=content,
+        content=served.text,
         updated_at=datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat().replace("+00:00", "Z"),
         size_bytes=int(st.st_size),
-        truncated=truncated or trimmed,
-        redacted=redacted,
+        truncated=served.truncated,  # an incomplete read is truncated even when withholding shortened the excerpt
+        redacted=served.withheld_lines > 0,
     )
     return result
