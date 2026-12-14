@@ -53,6 +53,7 @@ A rejected **Verdict** starts a bounded Retry, and a Change lands only at its ex
 - `POST /v2/refresh {}` re-checks, in the background, each countersign Change whose snapshot is missing or due.
 - An unapproved Harness needs you only while an active Workstream (a running, ready, todo, blocked or triage Card) uses it.
 - Every item of a closed Workstream is `maintenance`.
+- Each item serves an `intervention`: a worker `decision` with its options, a guard `blocker` (nobody waits for a reply), a `gate`, or a `message` when no request is bound to the current block. Its `responses[]` are drafts only: nothing is sent or changed until you send one.
 - **Refused Define handoff:** a Define Card carrying the `factonio:define` skill gets its `kanban_complete` refused, naming each failed check, until its declared outputs pass. The Card stays `running` meanwhile. The [Manual](https://factonio.omnim.ai/docs/learn/safety-gates-and-threat-model/#the-handoff-gate) explains the gate.
   - `spec_missing`, `spec_task_dag_missing`, `spec_references_hidden_scenarios`: `spec.md` with a `## Task DAG` Unit line naming no hidden scenario path or file.
   - `acceptance_missing`: a non-empty `acceptance.md`.

@@ -48,6 +48,7 @@ from ..metrics.workstream_summary import (
 )
 from ..repos.forge import change_url, repo_forge_id
 from . import actions as actions, framing, ledger, memo, taxonomy
+from .intervention_reads import load_blocks
 from .served import TITLE_MAX_CHARS, served_text
 from .watermark import (
     STORE_UNAVAILABLE,
@@ -56,6 +57,7 @@ from .watermark import (
     Watermark,
     format_version,
     has_table,
+    host_roots as host_roots,
     kanban_anchors,
     open_kanban,
     open_trail,
@@ -303,12 +305,22 @@ def _unit_detail(unit: Mapping[str, Any], facts: WorkstreamFacts, panels: Any) -
     return {**detail, "status_line": status_line(detail)}
 
 
-def block_reason(card: Card, reasons: Mapping[str, Any], roots: Sequence[str] = ()) -> Optional[str]:
-    """The served block reason of a card: its latest `blocked` event reason (what `kanban block --reason` records),
-    else the card's own reason field; barrier-scrubbed (`scrub_public`, then dropped) with host paths redacted."""
-    raw = reasons.get(str(card.get("id")))
+def block_message(card: Card, blocks: Mapping[str, Any], roots: Sequence[str] = ()) -> Optional[str]:
+    """The whole worker message of a card's current block: its latest `blocked` event reason (what `kanban block
+    --reason` records; ``blocks``: `intervention_reads.load_blocks`), else the card's own reason field;
+    barrier-scrubbed (`scrub_public`) with host paths redacted."""
+    raw = (blocks.get(str(card.get("id"))) or {}).get("reason")
     raw = raw if isinstance(raw, str) and raw.strip() else card.get("block_reason")
-    return served_text(ledger.redactor(roots)(scrub_public(raw)), roots=roots) if isinstance(raw, str) else None
+    return ledger.redactor(roots)(scrub_public(raw)) if isinstance(raw, str) else None
+
+
+def reply_fact(card: Card, blocks: Mapping[str, Any], roots: Sequence[str], unit_key: Optional[str] = None
+               ) -> dict[str, Any]:
+    """One ``reply`` fact: `card_fact`, the served block ``reason`` (one clipped line), the whole ``message``, the
+    card ``status`` and its current ``block`` facts (`interventions.reply_brief` reads them)."""
+    message = block_message(card, blocks, roots)
+    return {**card_fact(card, roots, unit_key), "reason": served_text(message, roots=roots), "message": message,
+            "status": card.get("status"), "block": blocks.get(str(card.get("id")))}
 
 
 def attention_facts(facts: WorkstreamFacts, unit_rows: Sequence[Mapping[str, Any]], trail_rows: Any
@@ -325,7 +337,7 @@ def attention_facts(facts: WorkstreamFacts, unit_rows: Sequence[Mapping[str, Any
         return card_fact(card, roots, _unit_key(owner.get(id(card)), roots))
 
     ordered = sorted(facts.cards, key=chrono_key)
-    return {"reply": [{**view(c), "reason": block_reason(c, facts.block_reasons, roots)}
+    return {"reply": [reply_fact(c, facts.block_reasons, roots, _unit_key(owner.get(id(c)), roots))
                       for c in ordered if awaits_reply(c) and id(c) not in settled],
             "designs": [view(c) for c in ordered if design_awaiting(c, facts.cards, trail_rows)],
             "audit": [dict(row) for row in facts.audit], "gate_targets": [dict(t) for t in facts.gate_targets]}
@@ -337,11 +349,10 @@ def card_fact(card: Card, roots: Sequence[str], unit_key: Optional[str] = None) 
             "title": served_text(strip_tags(card.get("title")), TITLE_MAX_CHARS, roots), "unit_key": unit_key}
 
 
-def loose_replies(cards: Sequence[Card], reasons: Mapping[str, Any], roots: Sequence[str] = ()
+def loose_replies(cards: Sequence[Card], blocks: Mapping[str, Any], roots: Sequence[str] = ()
                   ) -> list[dict[str, Any]]:
     """The ``reply`` facts (`attention_facts` shape, ``unit_key`` ``None``) of workstream-less cards, oldest first."""
-    return [{**card_fact(c, roots), "reason": block_reason(c, reasons, roots)}
-            for c in sorted(cards, key=chrono_key) if awaits_reply(c)]
+    return [reply_fact(c, blocks, roots) for c in sorted(cards, key=chrono_key) if awaits_reply(c)]
 
 
 def _unit_key(key: Any, roots: Sequence[str]) -> Optional[str]:
@@ -644,39 +655,6 @@ def _card_repos(cards: Sequence[Card]) -> set[str]:
     return out
 
 
-def host_roots(registry: Mapping[str, Any]) -> tuple[str, ...]:
-    """Absolute host prefixes no served text may contain: the active and root `HERMES_HOME` and every registered
-    checkout ``path``, each as given (``~`` expanded) and resolved, without a trailing separator."""
-    raw: list[Any] = [os.environ.get("HERMES_HOME"), str(config.get_root_hermes_home_path())]
-    raw += [entry.get("path") for entry in registry.values() if isinstance(entry, Mapping)]
-    roots: set[str] = set()
-    for value in raw:
-        if isinstance(value, str) and value.strip():
-            path = os.path.expanduser(value.strip())
-            roots.update(r for p in (path, os.path.realpath(path)) if len(r := p.rstrip("/\\")) > 1)
-    return tuple(sorted(roots))
-
-
-def _block_reasons(conn: sqlite3.Connection, cards: Sequence[Card]) -> dict[str, Any]:
-    """``{card id: reason}`` of the latest ``blocked`` / ``block_loop_detected`` event of every blocked or triaged
-    card: where `kanban block --reason` records the reason (``tasks.result`` stays empty)."""
-    ids = sorted({str(c.get("id")) for c in cards if c.get("status") in ("blocked", "triage")})
-    if not ids or not has_table(conn, "task_events"):
-        return {}
-    rows = chunked_in_query(conn, "SELECT task_id, payload FROM task_events WHERE id IN (SELECT MAX(id) FROM "
-                            "task_events WHERE kind IN ('blocked', 'block_loop_detected') AND task_id IN "
-                            "({placeholders}) GROUP BY task_id)", ids)
-    out = {}
-    for row in rows:
-        try:
-            payload = json.loads(row[1]) if isinstance(row[1], (str, bytes)) else None
-        except ValueError:
-            payload = None
-        if isinstance(payload, dict):
-            out[str(row[0])] = payload.get("reason")
-    return out
-
-
 def audit_by_workstream(flagged: Sequence[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
     """The `ledger.flagged_on` rows grouped by their valid workstream slug (rows without one are global-only)."""
     out: dict[str, list[Mapping[str, Any]]] = {}
@@ -723,7 +701,7 @@ def _project_batch(names: list[str], registry: Mapping[str, Any], versions: Mapp
     by_ws: dict[Any, list[dict[str, Any]]] = {}
     for card in cards:
         by_ws.setdefault(card.get("workstream"), []).append(card)
-    reasons, policies = _block_reasons(kconn, cards), dict[str, Policy]()
+    reasons, policies = load_blocks(kconn, tconn, cards, registry), dict[str, Policy]()
     humans = ledger.human_counts_on(tconn, names)
     out = {}
     for ws in names:
@@ -885,13 +863,14 @@ def _scope_names(kconn: Optional[sqlite3.Connection], session_id: Optional[str],
     return [n for n in names if only is None or n == only]
 
 
-def _scope_extras(kconn: Optional[sqlite3.Connection], session_id: Optional[str], only: Optional[str],
-                  roots: tuple[str, ...]) -> tuple[int, list[dict[str, Any]]]:
+def _scope_extras(kconn: Optional[sqlite3.Connection], tconn: Optional[sqlite3.Connection], session_id: Optional[str],
+                  only: Optional[str], roots: tuple[str, ...], registry: Mapping[str, Any]
+                  ) -> tuple[int, list[dict[str, Any]]]:
     """``(running card count, workstream-less reply facts)`` of one scope (no replies with ``only``)."""
     if kconn is None:
         return 0, []
     held = metrics.scope_loose_held_cards(kconn, session_id) if only is None else []
-    loose = loose_replies(held, _block_reasons(kconn, held), roots) if held else []
+    loose = loose_replies(held, load_blocks(kconn, tconn, held, registry), roots) if held else []
     return metrics.scope_running_count(kconn, session_id), loose
 
 
@@ -967,8 +946,8 @@ def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Op
             batch.claim({**{n: (("v2_workstream", n), grained[n]) for n in names_all},
                          _STATUS_SHARES: (status_shares_key(paths), status_version(mark))}, compute)
             (running, loose), focus_extras = copy.deepcopy(memo.coalesce(("v2_scope_extras", *scope_key), lambda: (
-                _scope_extras(kconn, session_id, only, roots),
-                _scope_extras(kconn, focus_session, only, roots) if focused is not None else None)))
+                _scope_extras(kconn, tconn, session_id, only, roots, registry),
+                _scope_extras(kconn, tconn, focus_session, only, roots, registry) if focused is not None else None)))
     except StoreChangedError:
         raise
     except (sqlite3.Error, OSError) as exc:

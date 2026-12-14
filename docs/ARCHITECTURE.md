@@ -189,6 +189,10 @@ contract: every label, state, eligibility and change notification a `/v2` client
 - `inbox.py` (`GET /v2/inbox`, `GET /status` `attention`) turns those same memoized Workstream views, the `repos.py`
   harness snapshot and the `trail --audit` flagged rows into attention items. A Workstream's `needs_you_count` is its
   needs-you item count and `/status.attention` is the global inbox `summary`.
+- `interventions.py` (pure) gives every inbox item its `intervention`. It binds an `intervention_request` or
+  `role_drift` Trail row to a needs-input Card's newest block event only when both carry the same run id, so a request
+  from an earlier run never resurfaces. `intervention_reads.py` loads those facts with three card-id-indexed queries
+  per read, whatever the number of Cards, and replaces every reported checkout path with its registered slug.
 - `/v2` routes in `dashboard/plugin_api.py` parse the raw query (errors are `{"detail": {"code", "message"}}`, never
   FastAPI's list-shaped 422), validate through `dashboard/schemas.py` (the source of `api.generated.ts`) and scrub.
 - `repos.py` serves `GET /v2/repos*` and `GET /v2/policy`. It computes pure Repository > global > default inheritance

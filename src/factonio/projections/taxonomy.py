@@ -73,6 +73,8 @@ DECISION_TYPES: tuple[DecisionType, ...] = (
     DecisionType("escaped_regression", "Escaped regression", "audit", "attention"),
     DecisionType("harness_audit", "Harness audit", "audit", "routine"),
     DecisionType("harness_migrate", "Harness migrated", "system", "routine"),
+    DecisionType("intervention_request", "Intervention requested", "system", "routine"),
+    DecisionType("blocker_recheck", "Blocker re-checked", "system", "routine"),
 )
 
 RESULTS: tuple[tuple[str, str], ...] = (
@@ -105,11 +107,14 @@ _CARD_PHASE_WORDS = {"define": "Define", "design": "Design", "build": "Build", "
 CARD_PHASES_LABELS: tuple[tuple[str, str], ...] = tuple((code, _CARD_PHASE_WORDS[code]) for code in CARD_PHASES)
 INBOX_KINDS: tuple[tuple[str, str], ...] = (
     ("land_change", "Land change"), ("approve_design", "Approve design"), ("approve_harness", "Approve harness"),
-    ("reply_blocked", "Reply to blocked card"), ("review_rejection", "Review rejection"),
+    ("reply_blocked", "Blocked card"), ("review_rejection", "Review rejection"),
     ("publish_change", "Publish change"), ("audit_finding", "Audit finding"),
 )
 INBOX_LANES: tuple[tuple[str, str], ...] = (  # `GET /v2/inbox` item ``lane``, in inbox order
     ("needs_you", "Needs you"), ("handled", "Being handled"), ("maintenance", "Maintenance"),
+)
+INTERVENTION_TYPES: tuple[tuple[str, str], ...] = (  # `GET /v2/inbox` item ``intervention.type``
+    ("decision", "Decision"), ("blocker", "Blocker"), ("gate", "Gate"), ("message", "Message"),
 )
 
 
@@ -204,6 +209,7 @@ def _payload_body() -> dict[str, Any]:
         "workstream_statuses": _labelled(WORKSTREAM_STATUSES),
         "inbox_kinds": _labelled(INBOX_KINDS),
         "inbox_lanes": _labelled(INBOX_LANES),
+        "intervention_types": _labelled(INTERVENTION_TYPES),
         "phases": _labelled(PHASES),
         "card_phases": _labelled(CARD_PHASES_LABELS),
         "evidence_keys": list(ARTIFACT_KEYS),  # the evidence keys that name a verifiable artifact (close a finding)

@@ -3300,6 +3300,8 @@ class TestColdReadFastPathProperties(unittest.TestCase):
 from tests.test_v2_workstreams import TestV2WorkstreamProperties  # noqa: E402,F401  (collected by unittest)
 # `/v2` inbox: summary / preview / workstream needs-you parity over generated workstreams, flags and harness trust.
 from tests.test_v2_inbox import TestLaneProperties, TestV2InboxProperties  # noqa: E402,F401  (collected by unittest)
+# `/v2` inbox interventions: a Trail request never binds to a block of another run.
+from tests.test_v2_interventions import TestInterventionProperties  # noqa: E402,F401  (collected by unittest)
 
 
 if __name__ == "__main__":

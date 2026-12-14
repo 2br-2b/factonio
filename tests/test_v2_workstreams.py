@@ -868,7 +868,7 @@ class TestUnitEnrichments(unittest.TestCase):
         cases = [
             (unit("done", change=pr), item("land_change"), "Land #352"),
             (unit("done", change={**pr, "change_id": "feat-x"}), item("land_change"), "Land change"),
-            (unit("needs_input"), item("reply_blocked", context="Which queue?"), "Reply to blocked card"),
+            (unit("needs_input"), item("reply_blocked", context="Which queue?"), "Blocked card"),
             (unit("gate_wait", checks=ci), item("publish_change"), "Publish change"),
             (unit("attention"), item("review_rejection", False, "Retry 2 of 3 is running"), "Retry 2 of 3 is running"),
             (unit("attention"), item("review_rejection", False), "Review rejection"),

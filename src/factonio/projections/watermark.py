@@ -20,7 +20,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Hashable, Iterable, Iterator
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -159,6 +159,19 @@ def open_trail() -> contextlib.AbstractContextManager[Optional[sqlite3.Connectio
     unusable or changed under the read)."""
     return _guarded_ro(trail.trail_db_path(),
                        lambda p, immutable: query_trail_ro(p, immutable=immutable) if trail_db_exists(p) else None)
+
+
+def host_roots(registry: Mapping[str, Any]) -> tuple[str, ...]:
+    """Absolute host prefixes no served text may contain: the active and root `HERMES_HOME` and every registered
+    checkout ``path``, each as given (``~`` expanded) and resolved, without a trailing separator."""
+    raw: list[Any] = [os.environ.get("HERMES_HOME"), str(get_root_hermes_home_path())]
+    raw += [entry.get("path") for entry in registry.values() if isinstance(entry, Mapping)]
+    roots: set[str] = set()
+    for value in raw:
+        if isinstance(value, str) and value.strip():
+            path = os.path.expanduser(value.strip())
+            roots.update(r for p in (path, os.path.realpath(path)) if len(r := p.rstrip("/\\")) > 1)
+    return tuple(sorted(roots))
 
 
 def has_table(conn: sqlite3.Connection, table: str) -> bool:

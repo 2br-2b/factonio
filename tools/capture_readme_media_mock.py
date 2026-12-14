@@ -50,9 +50,10 @@ export const V2_TAXONOMY = {
   categories: [{ code: 'gate', label: 'Gate' }, { code: 'human', label: 'Human' }],
   stages: [{ code: 'build', label: 'Build' }, { code: 'mechanical_verification', label: 'Mechanical Verification' }, { code: 'ai_verification', label: 'AI Verification' }, { code: 'merge_gate', label: 'Merge Gate' }],
   workstream_statuses: [{ code: 'needs_you', label: 'Needs you' }, { code: 'attention', label: 'Attention' }, { code: 'in_progress', label: 'In progress' }, { code: 'waiting', label: 'Waiting' }, { code: 'done', label: 'Done' }],
-  inbox_kinds: [['land_change', 'Land change'], ['approve_design', 'Approve design'], ['approve_harness', 'Approve harness'], ['reply_blocked', 'Reply to blocked card'],
+  inbox_kinds: [['land_change', 'Land change'], ['approve_design', 'Approve design'], ['approve_harness', 'Approve harness'], ['reply_blocked', 'Blocked card'],
     ['review_rejection', 'Review rejection'], ['publish_change', 'Publish change'], ['audit_finding', 'Audit finding']].map(([code, label]) => ({ code, label })),
   inbox_lanes: [['needs_you', 'Needs you'], ['handled', 'Being handled'], ['maintenance', 'Maintenance']].map(([code, label]) => ({ code, label })),
+  intervention_types: [['decision', 'Decision'], ['blocker', 'Blocker'], ['gate', 'Gate'], ['message', 'Message']].map(([code, label]) => ({ code, label })),
   phases: [{ code: 'build', label: 'Build' }, { code: 'merge', label: 'Merge' }, { code: 'verify', label: 'Verify' }],
   card_phases: [['define', 'Define'], ['design', 'Design'], ['build', 'Build'], ['verify-code', 'Code Check'], ['verify-behavior', 'Behavior Check'],
     ['verify-formal', 'Formal Check']].map(([code, label]) => ({ code, label })),
@@ -77,7 +78,7 @@ export const V2_INBOX = {
     unit_key: 'pr:352', repo: V2_REPO, card_id: 't_9c9cc2a2', created_ms: V2_NOW - 600000, deep_link: `/v2/workstreams/${V2_WS}`, actions: [LAND], in_session: null,
   }, {
     id: V2_REPLY_ID, kind: 'reply_blocked', needs_you: true, title: 'Choose where the sidebar keeps open units',
-    sentence: 'A Design card is blocked on a question only you can answer.', context: 'Per session, or one set shared by every session?', workstream: V2_WS,
+    sentence: 'A worker needs your decision to continue.', context: 'Per session, or one set shared by every session?', workstream: V2_WS,
     unit_key: null, repo: V2_REPO, card_id: 't_1c246b01', created_ms: V2_NOW - 900000, deep_link: `/v2/workstreams/${V2_WS}`, actions: [], in_session: null,
   }, {
     id: V2_DESIGN_ID, kind: 'approve_design', needs_you: true, title: 'Quota badge design',
@@ -469,7 +470,7 @@ export const RAIL_WORKSTREAMS = railList('session', [
     railUnit('pr:68', 'Retry declined card captures', 'attention', [P, P, 'fail', 'pending'], { badge: 'Retry 2 of 4', tone: 'bad',
       status_line: RAIL_RETRY_LINE, change: { forge: 'github', change_id: 68, url: null, head_sha: V2_HEAD, state: 'open' } }),
     railUnit('branch:idem', 'Idempotency keys for capture retries', 'needs_input', ['warn', 'pending', 'pending', 'pending'], {
-      status_line: 'Reply to blocked card', need: { item_id: RAIL_REPLY_ID, kind: 'reply_blocked' } }),
+      status_line: 'Blocked card', need: { item_id: RAIL_REPLY_ID, kind: 'reply_blocked' } }),
   ], { needs_you_count: 1, needs: [{ item_id: RAIL_REPLY_ID, kind: 'reply_blocked', title: 'Choose where idempotency keys are stored',
     unit_key: 'branch:idem' }] }),
   railWs(RW_TRAIL, 'Trail keyset pagination', 'in_progress', [
@@ -487,7 +488,7 @@ export const RAIL_INBOX = railInbox('session', [
   { ...railItem(RAIL_DESIGN_ID, 'approve_design', true, 'Status-bar pill design', { workstream: RW_PILL, context: 'Status-bar pill redesign', ago: 25,
     sentence: 'A design waits for your approval before Build starts.' }), actions: railDesignActions(RW_PILL) },
   railItem(RAIL_REPLY_ID, 'reply_blocked', true, 'Choose where idempotency keys are stored', { workstream: RW_CHK, unit_key: 'branch:idem', ago: 40,
-    context: 'Per payment intent, or one key per capture attempt?', sentence: 'A Build card is blocked on a question only you can answer.' }),
+    context: 'Per payment intent, or one key per capture attempt?', sentence: 'A worker needs your decision to continue.' }),
   railItem(`review_rejection:${V2_REPO}:68`, 'review_rejection', false, 'Code Check rejected PR #68', { workstream: RW_CHK, unit_key: 'pr:68', ago: 50,
     context: RAIL_RETRY_LINE, sentence: RAIL_RETRY_LINE }),
 ], 1);

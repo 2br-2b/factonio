@@ -120,7 +120,7 @@ class WorkstreamFacts:
     version: str = "k0"
     repo_policies: Mapping[str, Policy] = field(default_factory=dict)  # lowercase unit repo -> its `Policy`
     host_roots: tuple[str, ...] = ()  # absolute host prefixes no served text may contain
-    block_reasons: Mapping[str, Any] = field(default_factory=dict)  # card id -> latest `blocked` event reason
+    block_reasons: Mapping[str, Any] = field(default_factory=dict)  # card id -> `intervention_reads.load_blocks` fact
     audit: Sequence[Mapping[str, Any]] = ()  # this workstream's open `trail --audit` rows (`ledger.flagged_on`)
     gate_targets: Sequence[Mapping[str, Any]] = ()  # `metrics.open_gate_targets` of the workstream's remote Changes
     human_decisions: Optional[int] = None  # `ledger.human_counts_on` of the workstream (``None``: no trail store)

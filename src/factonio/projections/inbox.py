@@ -18,7 +18,7 @@ import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, Optional
 
-from . import taxonomy
+from . import interventions, taxonomy
 from .served import TITLE_MAX_CHARS, served_text
 
 KINDS: tuple[str, ...] = tuple(code for code, _ in taxonomy.INBOX_KINDS)
@@ -29,7 +29,7 @@ PREVIEW_MAX = 5
 NEEDS_MAX = 3  # `GET /v2/workstreams` ``needs``: a bounded preview; ``needs_you_count`` is the total
 LOOSE_LINK = "/cards"  # shortcut: a workstream-less card has no /v2 detail; link a /v2 card view once one exists
 SENTENCES: dict[str, str] = {
-    "reply_blocked": "A worker is blocked and waits for your reply.",
+    "reply_blocked": interventions.SENTENCES["message"],  # by intervention type: `interventions.sentence`
     "approve_design": "A design waits for your approval before Build starts.",
     "publish_change": "A verified local branch waits for you to publish it as a Change.",
     "land_change": "A verified Change with a green Merge Gate waits for you to land it.",
@@ -55,18 +55,23 @@ def item_id(kind: str, ident: Sequence[Any]) -> str:
 
 def make_item(kind: str, ident: Sequence[Any], *, title: Any, deep_link: str, lane: str = "needs_you",
               lane_reason: Optional[str] = None, roots: Sequence[str] = (), context: Any = None,
-              actions_: Iterable[Mapping[str, Any]] = (), **refs: Any) -> Item:
+              actions_: Iterable[Mapping[str, Any]] = (), intervention: Optional[Mapping[str, Any]] = None,
+              **refs: Any) -> Item:
     """One inbox item in ``lane`` (`LANES`; ``needs_you`` iff the lane is ``needs_you``, ``lane_reason`` says why it
     is not); served text is clipped and host-path / barrier-checked (`served.served_text`), and ``refs`` sets
-    ``workstream``, ``unit_key``, ``repo``, ``card_id`` and ``created_ms`` (``None`` when absent)."""
+    ``workstream``, ``unit_key``, ``repo``, ``card_id`` and ``created_ms`` (``None`` when absent). ``intervention``
+    defaults to the gate brief (`interventions.gate_brief`) of the served title and Repository."""
     if lane not in LANES:
         raise ValueError(f"unknown inbox lane {lane!r}")
+    title = served_text(title, TITLE_MAX_CHARS, roots) or KIND_LABELS[kind]
     out = {"id": item_id(kind, ident), "kind": kind, "needs_you": lane == "needs_you", "lane": lane,
-           "lane_reason": served_text(lane_reason, roots=roots),
-           "title": served_text(title, TITLE_MAX_CHARS, roots) or KIND_LABELS[kind],
+           "lane_reason": served_text(lane_reason, roots=roots), "title": title,
            "sentence": SENTENCES[kind], "context": served_text(context, roots=roots)}
     out.update({key: refs.get(key) for key in ("workstream", "unit_key", "repo", "card_id", "created_ms")})
-    return {**out, "deep_link": deep_link, "actions": [dict(a) for a in actions_], "in_session": None}
+    brief = dict(intervention) if intervention is not None else \
+        interventions.gate_brief(kind, title, served_text(refs.get("repo"), roots=roots))
+    return {**out, "deep_link": deep_link, "actions": [dict(a) for a in actions_], "in_session": None,
+            "intervention": brief}
 
 
 def _of_kind(unit: Mapping[str, Any], kind: str) -> list[Mapping[str, Any]]:
@@ -122,11 +127,18 @@ def unit_items(unit: Mapping[str, Any], detail: Mapping[str, Any], base: Mapping
 
 
 def reply_items(replies: Iterable[Mapping[str, Any]], roots: Sequence[str] = (), **base: Any) -> list[Item]:
-    """One ``reply_blocked`` item per `attention_facts` ``reply`` fact: ``actions: []``, the block reason as context;
-    ``base`` sets ``workstream``, ``repo`` and ``deep_link``."""
-    return [make_item("reply_blocked", (base.get("workstream"), card["card_id"]), title=card["title"] or card["card_id"],
-                      context=card["reason"], unit_key=card["unit_key"], card_id=card["card_id"],
-                      created_ms=card["created_ms"], roots=roots, **base) for card in replies]
+    """One ``reply_blocked`` item per `attention_facts` ``reply`` fact: ``actions: []``, the block reason as context,
+    its `interventions.reply_brief` and the sentence of that brief's type; ``base`` sets ``workstream``, ``repo`` and
+    ``deep_link``."""
+    out = []
+    for card in replies:
+        item = make_item("reply_blocked", (base.get("workstream"), card["card_id"]),
+                         title=card["title"] or card["card_id"], context=card["reason"], unit_key=card["unit_key"],
+                         card_id=card["card_id"], created_ms=card["created_ms"], roots=roots, **base)
+        brief = interventions.reply_brief(card.get("status"), card["card_id"], card["title"], card.get("block"),
+                                          card.get("message"), item["context"], roots)
+        out.append({**item, "sentence": interventions.sentence(brief), "intervention": brief})
+    return out
 
 
 def workstream_items(view: WorkstreamView, roots: Sequence[str] = ()) -> list[Item]:

@@ -932,7 +932,7 @@ class TestV2InboxRoutes(unittest.TestCase):
             [in_unit] = [u for w in listing["workstreams"] for u in w["units"]
                          if w["workstream"] == "ws-in" and u["need"] is not None]
             self.assertEqual((in_unit["need"], in_unit["status_line"]),
-                             ({"item_id": reply["id"], "kind": "reply_blocked"}, "Reply to blocked card"))
+                             ({"item_id": reply["id"], "kind": "reply_blocked"}, "Blocked card"))
             framing = {w["workstream"]: w["framing_need"] for w in listing["workstreams"]}
             design = next(i for i in body["items"] if i["kind"] == "approve_design")
             self.assertEqual(framing, {"ws-in": {"item_id": design["id"], "kind": "approve_design"}, "ws-run": None,

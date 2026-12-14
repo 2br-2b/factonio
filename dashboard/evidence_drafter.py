@@ -20,7 +20,6 @@ _config = importlib.import_module(f"{bootstrap.PKG_NAME}.config.config")
 _core = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.evidence")
 _ledger = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.ledger")
 _watermark = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.watermark")
-_workstreams = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.workstreams")
 _store_kanban = importlib.import_module(f"{bootstrap.PKG_NAME}.foundation.store_kanban")
 _vocabulary = importlib.import_module(f"{bootstrap.PKG_NAME}.foundation.vocabulary")
 _summaries = importlib.import_module(f"{bootstrap.PKG_NAME}.summaries")
@@ -229,4 +228,4 @@ def _draft(decision_id: str, registered: Mapping[str, Mapping[str, Any]]) -> dic
         model = {"slot": _core.EVIDENCE_SLOT, "model_short": _config.bare_model_name(str(model_info["model"]))}
     return _core.assemble(item=item, rows=_core.merge_rows(_core.deterministic_rows(records), model_rows),
                           unverified=unverified, sources=sources, model=model, model_failed=failure is not None,
-                          why=why, roots=_workstreams.host_roots(registered))
+                          why=why, roots=_watermark.host_roots(registered))

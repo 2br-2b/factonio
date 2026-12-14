@@ -87,6 +87,9 @@ RESERVED_SYSTEM_DECISIONS: frozenset[str] = frozenset({
     JOURNEY_ACCEPTANCE_DECISION,
     # Written only by the role-drift guard in the worker's `pre_tool_call` hook (`entrypoints.agent_tools`).
     "role_drift",
+    # Bound to a Card's current block by run id (`projections.interventions`): only Factonio's own request tool and
+    # the read-only blocker re-check write them, so no note can forge or supersede an owner-facing intervention.
+    "intervention_request", "blocker_recheck",
 })
 
 

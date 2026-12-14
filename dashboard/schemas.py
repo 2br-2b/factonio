@@ -21,7 +21,11 @@ __all__ = [
     "CountersignV2", "RetryV2", "UnitDetailV2", "ArenaV2", "WorkstreamDetailResponse", "AttentionPreviewV2",
     "AttentionSummaryV2", "InboxItemV2", "InboxResponse", "V2RefreshResponse", "EvidenceDraftFlagV2",
     "EvidenceDraftRequest", "EvidenceDraftRowV2", "UnverifiedClaimV2", "DraftSourceV2", "EvidenceDraftV2",
-    "DraftModelV2", "EvidenceDraftResponse",
+    "DraftModelV2", "EvidenceDraftResponse", "InterventionOptionV2", "InterventionRecommendationV2",
+    "InterventionConditionV2", "InterventionParkedV2", "InterventionResponseV2", "InterventionV2",
+    "InterventionMessageV2", "InterventionAttemptV2", "InterventionEvidenceV2", "InterventionRunV2",
+    "InterventionCommentV2", "InterventionClosedV2", "InterventionPriorDecisionV2", "InterventionPriorV2",
+    "InterventionMetaV2", "InterventionDetailResponse", "InterventionRecheckResponse",
 ]
 
 # Bumped only on an authorized breaking change; additive fields and capabilities keep it.
@@ -214,6 +218,7 @@ class TaxonomyResponse(_Wire):
     workstream_statuses: list[TaxonomyEntry]
     inbox_kinds: list[TaxonomyEntry]
     inbox_lanes: list[TaxonomyEntry]  # `InboxLaneV2` codes in inbox order and their labels
+    intervention_types: list[TaxonomyEntry] = []  # `InterventionV2.type` codes and labels (absent: older backend)
     phases: list[TaxonomyPhase]  # exactly the phases `POST /v2/trail/decisions` accepts
     card_phases: list[TaxonomyEntry]  # every card phase code (`define` .. `verify-formal`) and its label
     evidence_keys: list[str]  # the evidence keys that name a verifiable artifact (one closes a finding)
@@ -879,6 +884,45 @@ class WorkstreamDetailResponse(_WorkstreamFieldsV2):
     actions: list[ActionV2]
 
 
+# `InboxItemV2.intervention` (text served whole; open enums: an unknown ``type`` renders as a ``message``).
+class InterventionOptionV2(_Wire): id: str; label: str; consequence: str; recommended: bool
+class InterventionRecommendationV2(_Wire): option_id: Optional[str]; why: str
+class InterventionConditionV2(_Wire): code: str; reported_ms: Optional[int]; check: str; checked_ms: Optional[int]; repo: Optional[str]; facts: list[str]
+class InterventionParkedV2(_Wire): code: str; recurrences: int = Field(ge=0); limit: Optional[int] = Field(ge=0)
+class InterventionResponseV2(_Wire): id: str; label: str; effect: str; draft: str = Field(min_length=1)  # never sent
+
+class InterventionV2(_Wire):
+    type: str; provenance: str; unavailable_reason: Optional[str]; headline: Optional[str]; why: Optional[str]
+    who_can_act: str; options: list[InterventionOptionV2]; recommendation: Optional[InterventionRecommendationV2]
+    condition: Optional[InterventionConditionV2]; parked: Optional[InterventionParkedV2]
+    replies_since: int = Field(ge=0); message_clipped: bool; responses: list[InterventionResponseV2]
+
+    _text = field_validator("type", "provenance", "who_can_act")(staticmethod(_non_blank_text))
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "InterventionV2":
+        ids, rec = [o.id for o in self.options], self.recommendation
+        if (self.provenance == "unavailable") != (self.unavailable_reason is not None) or len(ids) != len(set(ids)) \
+                or sum(o.recommended for o in self.options) > 1 or len({r.id for r in self.responses}) != len(self.responses) \
+                or (rec is not None and rec.option_id is not None and rec.option_id not in ids):
+            raise ValueError("unavailable_reason iff unavailable; unique option and response ids; one recommended option")
+        return self
+
+# `GET /v2/inbox/{item_id}` detail parts and the `POST /v2/inbox/{item_id}/recheck` result.
+class InterventionMessageV2(_Wire): text: str; truncated: bool; withheld_lines: int = Field(ge=0); author: Optional[str]; created_ms: Optional[int]
+class InterventionAttemptV2(_Wire): what: str; result: str
+class InterventionEvidenceV2(_Wire): label: str; detail: str
+class InterventionRunV2(_Wire): index: int; outcome: Optional[str]; started_ms: Optional[int]; ended_ms: Optional[int]; summary: Optional[str]
+class InterventionCommentV2(_Wire): author: Optional[str]; created_ms: Optional[int]; text: str; truncated: bool; by_worker: bool
+class InterventionClosedV2(_Wire): at_ms: Optional[int]; how: str
+class InterventionPriorDecisionV2(_Wire): id: str; label: str; why: Optional[str]; result: Optional[str]; ts_ms: Optional[int]
+class InterventionPriorV2(_Wire):
+    asked_ms: Optional[int]; type: str; headline: Optional[str]; message: Optional[str]
+    closed: Optional[InterventionClosedV2]; replies: list[InterventionCommentV2]; decisions: list[InterventionPriorDecisionV2]
+class InterventionMetaV2(_Wire): card_id: Optional[str]; run_id: Optional[int]; request_id: Optional[str]; workstream: Optional[str]; unit_key: Optional[str]; repo: Optional[str]
+class InterventionRecheckResponse(_Wire): ok: bool; check: str; checked_ms: Optional[int]; throttled: bool
+
+
 class InboxItemV2(_Wire):
     """One `GET /v2/inbox` item: something that needs (or soon needs) the owner, with its server-decided actions."""
 
@@ -898,6 +942,7 @@ class InboxItemV2(_Wire):
     deep_link: str  # relative to /api/plugins/factonio
     actions: list[ActionV2]
     in_session: Optional[bool]  # with `focus_session` only: the item is in that chat session's inbox
+    intervention: Optional[InterventionV2] = None  # absent from an older backend
 
     _text = field_validator("id", "title", "sentence")(staticmethod(_non_blank_text))
     _relative_link = field_validator("deep_link")(staticmethod(_check_endpoint))
@@ -934,6 +979,16 @@ class InboxResponse(_Wire):
             raise ValueError("summary.outside_need_you_count is set in session scope only")
         _check_focus(self.scope, [i.in_session for i in self.items])
         return self
+
+
+class InterventionDetailResponse(_Wire):
+    """`GET /v2/inbox/{item_id}`: the item, its full worker message, attempts, evidence, runs, the current block's
+    comments (oldest first, at most 50 of ``comments_total``) and earlier blocks (newest first, at most 20)."""
+
+    item: InboxItemV2; message: Optional[InterventionMessageV2]; attempts: list[InterventionAttemptV2]
+    evidence: list[InterventionEvidenceV2]; runs: list[InterventionRunV2]; meta: InterventionMetaV2; version: str
+    comments: list[InterventionCommentV2] = Field(max_length=50); comments_total: int = Field(ge=0)
+    prior: list[InterventionPriorV2] = Field(max_length=20); prior_total: int = Field(ge=0)
 
 
 class V2RefreshResponse(_Wire):
