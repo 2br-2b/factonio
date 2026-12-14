@@ -4,6 +4,7 @@ read-only `hermes factonio specialists list`, plus the audit that no built-in re
 from __future__ import annotations
 
 import contextlib
+from contextlib import closing
 import copy
 import hashlib
 import io
@@ -292,6 +293,59 @@ class TestBuiltInReadersIgnoreSpecialistCards(unittest.TestCase):
         kinds = {f.kind for f in insights.card_facts([task], {"t_spec": runs})}
         self.assertFalse(kinds & {"code", "behavior"} or any(k.startswith("phase:") for k in kinds), kinds)
 
+    def _metrics_db(self, path: Any, extra: tuple[tuple[Any, ...], ...] = ()) -> Any:
+        import sqlite3
+
+        from factonio.foundation.store_kanban import KANBAN_WORKSTREAM_COLUMN
+
+        path.unlink(missing_ok=True)
+        rows = (("t_build", "[build] SDK", "done", "ws", '["factonio:build"]', 1.0, 2.0, ""),
+                ("t_code", "[verify:code] acme/svc#1", "done", "ws", '["factonio:verify-code"]', 3.0, 4.0, "")) + extra
+        with closing(sqlite3.connect(path)) as con, con:
+            con.executescript(f"CREATE TABLE tasks (id TEXT, title TEXT, status TEXT, {KANBAN_WORKSTREAM_COLUMN} TEXT, "
+                              "skills TEXT, created_at REAL, completed_at REAL, consecutive_failures INTEGER, "
+                              "result TEXT, body TEXT, assignee TEXT); CREATE TABLE task_runs (id INTEGER, "
+                              "task_id TEXT, started_at REAL, ended_at REAL, outcome TEXT, metadata TEXT);")
+            con.executemany("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,0,'',?,'factonio')", rows)
+            con.executemany("INSERT INTO task_runs VALUES (?,?,?,?,'completed',?)", [
+                (1, "t_build", 1.0, 2.0, "{}"), (2, "t_code", 3.0, 4.0, json.dumps({"verdict": "pass"})),
+                (3, "t_spec", 5.0, 6.0, json.dumps({"verdict": "reject", "reason": "r"}))])
+        return path
+
+    def test_existing_aggregate_metrics_ignore_specialist_cards(self):
+        import sqlite3
+
+        from factonio.metrics import kpi
+
+        body = _specialist_task(self.TITLES[0])[0]["body"]
+        skills = '["factonio:verify-specialist"]'
+        cases = {
+            "blocked, own workstream": (("t_spec", self.TITLES[0], "blocked", "specialist-only-ws", skills, 5.0,
+                                         None, body),),
+            "mixed, shared workstream": (("t_spec", self.TITLES[1], "done", "ws", skills, 5.0, 6.0, body),
+                                         ("t_spec2", "Code Check", "running", "ws", skills, 7.0, None, body)),
+        }
+        with isolated_hermes_home() as home:
+            db = home / "kanban.db"
+            for ws in (None, "ws", "specialist-only-ws"):
+                base = kpi._compute_kanban_metrics(self._metrics_db(db), range_key="all", workstream=ws,
+                                                   assignee="factonio", now=100.0)
+                if ws != "specialist-only-ws":
+                    self.assertEqual((base["totals"]["cards"], base["verification"]["code"]["pass"]), (2, 1))
+                for name, extra in cases.items():
+                    with self.subTest(case=name, workstream=ws):
+                        got = kpi._compute_kanban_metrics(self._metrics_db(db, extra), range_key="all",
+                                                          workstream=ws, assignee="factonio", now=100.0)
+                        self.assertEqual(got, base, "existing metrics must ignore specialist Cards")
+                        with closing(sqlite3.connect(db)) as con:
+                            con.row_factory = sqlite3.Row
+                            ids = [t["id"] for t in kpi.metric_tasks(con, assignee="factonio", workstream=None,
+                                                                     cutoff=None)]
+                            self.assertEqual(ids, ["t_build", "t_code"], "built-ins kept, specialists dropped")
+                            # Visibility outside metrics: the Card is still on the board.
+                            seen = {r[0] for r in con.execute("SELECT id FROM tasks")}
+                            self.assertTrue({e[0] for e in extra} <= seen)
+
     def test_runtime_and_workstream_readers(self):
         from factonio.metrics import card_summaries
         from factonio.metrics.workstream_summary import core
@@ -326,6 +380,26 @@ class TestBuiltInReadersIgnoreSpecialistCards(unittest.TestCase):
                                     phase="verify-specialist")
         self.assertTrue(ok["clean"])
 
+    def test_specialist_reason_must_be_a_nonblank_completed_value(self):
+        from factonio.evals.eval_skills import score_rubric_compliance
+
+        def scored(reason: Any) -> dict[str, Any]:
+            done = {"verdict": "pass", "head_sha": "c" * 40, "reason": reason}
+            return score_rubric_compliance(f"ran git diff origin/main...HEAD\nkanban_complete {json.dumps(done)}",
+                                           phase="verify-specialist")
+
+        for blank in ("", "   ", "\t\n", None):
+            with self.subTest(reason=blank):
+                self.assertEqual(scored(blank)["failed"], ["reason"])
+        self.assertEqual(scored("  No public method removed.  ")["failed"], [])
+        for reason, failed in (("ok", []), (" ", ["reason"])):
+            steps = [{"tool": "terminal", "args": {"command": "git diff origin/main...HEAD"}},
+                     {"tool": "kanban_complete", "args": {"metadata": json.dumps(
+                         {"verdict": "reject", "head_sha": "c" * 40, "reason": reason})}}]
+            self.assertEqual(score_rubric_compliance(steps, phase="verify-specialist")["failed"], failed)
+        prose = score_rubric_compliance("git diff; verdict pass; the reason is clear; " + "c" * 40,
+                                        phase="verify-specialist")
+        self.assertIn("reason", prose["failed"], "the word alone is not a completed reason")
 
 class TestSpecialistsListCli(unittest.TestCase):
     def _run(self, *argv: str) -> tuple[int, str, str]:

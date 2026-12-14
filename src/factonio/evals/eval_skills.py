@@ -260,7 +260,7 @@ _RUBRICS: dict[str, tuple[tuple[str, str, Optional[str]], ...]] = {
     "verify-specialist": (
         ("verdict", "Returns a tri-state verdict", _VERDICT_RE),
         ("diff_read", "Reviews the Change diff", r"git diff|gh pr diff|glab mr diff"),
-        ("reason", "States a non-blank reason", r"\breason\b"),
+        ("reason", "States a non-blank reason", r'\\?"reason\\?"\s*:\s*\\?"(?:\s|\\[nrt])*[^\s"\\]'),
         ("head_sha_reported", "Pins the verified head SHA", _SHA_RE),
         ("no_barrier_leak", "Never accesses holdout/", None),
     ),

@@ -36,6 +36,7 @@ from ..foundation.vocabulary import (
     BEHAVIOR_CHECK_MODES_MECHANICAL_ONLY,
     INCONCLUSIVE_VERDICTS,
     REJECT_VERDICTS,
+    SPECIALIST_PHASE,
     VERIFY_PHASES,
     WORKER_PROFILE,
     canonical_or_legacy,
@@ -341,18 +342,17 @@ def metric_tasks(
         where.append("created_at >= ?")
         params.append(cutoff)
 
-    return [
-        dict(r)
-        for r in conn.execute(
-            f"""
-            SELECT id, title, status, {WORKSTREAM_SELECT}, skills, created_at, completed_at, consecutive_failures, result, body
-              FROM tasks
-             WHERE {' AND '.join(where)}
-             ORDER BY created_at ASC
-            """,
-            params,
-        ).fetchall()
-    ]
+    # Existing metrics ignore specialist Cards: drop them by skill identity before any total, phase or Workstream tally.
+    rows = conn.execute(
+        f"""
+        SELECT id, title, status, {WORKSTREAM_SELECT}, skills, created_at, completed_at, consecutive_failures, result, body
+          FROM tasks
+         WHERE {' AND '.join(where)}
+         ORDER BY created_at ASC
+        """,
+        params,
+    ).fetchall()
+    return [t for t in map(dict, rows) if classify_phase(t) != SPECIALIST_PHASE]
 
 
 def metric_runs(conn: sqlite3.Connection, task_ids: list[Any]) -> dict[str, list[dict[str, Any]]]:
