@@ -1,0 +1,375 @@
+{
+  "name": "journeys-sidebar-history",
+  "kind": "custom",
+  "command": "python3 tools/journeys/sidebar_history_probe.py measure --scale contract --out build/factonio/journeys/sidebar-history.json",
+  "optional": false,
+  "description": "Inactive representative history proposal; excludes Desktop render.",
+  "exclusive": true,
+  "timeout": 1800,
+  "report": {
+    "parser": "journey_perf",
+    "path": "build/factonio/journeys/sidebar-history.json",
+    "journeys": [
+      {
+        "trigger": "the owner opens the Factonio Desktop sidebar on a freshly started dashboard API",
+        "scope": "proxy",
+        "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)",
+        "provider": "none",
+        "cache": "warm",
+        "metric": "latency",
+        "statistic": "max",
+        "unit": "ms",
+        "target": 2000,
+        "target_comparison": "lt",
+        "workload": {
+          "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
+          "scale": {
+            "workstreams": 203,
+            "listed": 189,
+            "cards": 4546,
+            "trail_rows": 12420
+          }
+        },
+        "environment": "Linux, fresh CPython interpreter per sample; restart reuses the fully read home; rebuild copies a never-read home and uses an empty cache; router import untimed",
+        "samples": {
+          "min": 10,
+          "warmup": 1,
+          "max_failures": 0,
+          "timeout_ms": 30000
+        },
+        "probe": "tools/journeys/sidebar_history_probe.py",
+        "fixtures": [
+          "tools/journeys/cold_sidebar_probe.py",
+          "tools/journeys/history_workload.py"
+        ],
+        "id": "factonio.sidebar.history.restart-1x.first-useful",
+        "phase": "first_useful_result",
+        "concurrency": 1,
+        "end_boundary": {
+          "description": "GET /status and the first GET /v2/workstreams page both 200 with at least one workstream row",
+          "signal": "sidebar.workstreams"
+        }
+      },
+      {
+        "trigger": "the owner opens the Factonio Desktop sidebar on a freshly started dashboard API",
+        "scope": "proxy",
+        "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)",
+        "provider": "none",
+        "cache": "warm",
+        "metric": "latency",
+        "statistic": "max",
+        "unit": "ms",
+        "target": 2000,
+        "target_comparison": "lt",
+        "workload": {
+          "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
+          "scale": {
+            "workstreams": 203,
+            "listed": 189,
+            "cards": 4546,
+            "trail_rows": 12420
+          }
+        },
+        "environment": "Linux, fresh CPython interpreter per sample; restart reuses the fully read home; rebuild copies a never-read home and uses an empty cache; router import untimed",
+        "samples": {
+          "min": 10,
+          "warmup": 1,
+          "max_failures": 0,
+          "timeout_ms": 30000
+        },
+        "probe": "tools/journeys/sidebar_history_probe.py",
+        "fixtures": [
+          "tools/journeys/cold_sidebar_probe.py",
+          "tools/journeys/history_workload.py"
+        ],
+        "id": "factonio.sidebar.history.restart-1x.complete",
+        "phase": "completion",
+        "concurrency": 1,
+        "end_boundary": {
+          "description": "GET /status, every GET /v2/workstreams page listing every seeded workstream and GET /v2/inbox holding every seeded needs-you item, all 200",
+          "signal": "sidebar.inbox"
+        }
+      },
+      {
+        "trigger": "8 sidebar clients open at once on a freshly started dashboard API",
+        "scope": "proxy",
+        "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)",
+        "provider": "none",
+        "cache": "warm",
+        "metric": "latency",
+        "statistic": "max",
+        "unit": "ms",
+        "target": 2000,
+        "target_comparison": "lt",
+        "workload": {
+          "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
+          "scale": {
+            "workstreams": 203,
+            "listed": 189,
+            "cards": 4546,
+            "trail_rows": 12420
+          }
+        },
+        "environment": "Linux, fresh CPython interpreter per sample; restart reuses the fully read home; rebuild copies a never-read home and uses an empty cache; router import untimed",
+        "samples": {
+          "min": 10,
+          "warmup": 1,
+          "max_failures": 0,
+          "timeout_ms": 30000
+        },
+        "probe": "tools/journeys/sidebar_history_probe.py",
+        "fixtures": [
+          "tools/journeys/cold_sidebar_probe.py",
+          "tools/journeys/history_workload.py"
+        ],
+        "id": "factonio.sidebar.history.restart-1x.concurrent-batch",
+        "phase": "completion",
+        "concurrency": 8,
+        "end_boundary": {
+          "description": "whole batch: every client's complete sidebar read set parsed, from the first request start to the last response; any failed response fails the batch",
+          "signal": "sidebar.batch"
+        }
+      },
+      {
+        "trigger": "the owner opens the Factonio Desktop sidebar on a freshly started dashboard API",
+        "scope": "proxy",
+        "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)",
+        "provider": "none",
+        "cache": "warm",
+        "metric": "latency",
+        "statistic": "max",
+        "unit": "ms",
+        "target": 2000,
+        "target_comparison": "lt",
+        "workload": {
+          "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
+          "scale": {
+            "workstreams": 406,
+            "listed": 378,
+            "cards": 9092,
+            "trail_rows": 24840
+          }
+        },
+        "environment": "Linux, fresh CPython interpreter per sample; restart reuses the fully read home; rebuild copies a never-read home and uses an empty cache; router import untimed",
+        "samples": {
+          "min": 10,
+          "warmup": 1,
+          "max_failures": 0,
+          "timeout_ms": 30000
+        },
+        "probe": "tools/journeys/sidebar_history_probe.py",
+        "fixtures": [
+          "tools/journeys/cold_sidebar_probe.py",
+          "tools/journeys/history_workload.py"
+        ],
+        "id": "factonio.sidebar.history.restart-2x.first-useful",
+        "phase": "first_useful_result",
+        "concurrency": 1,
+        "end_boundary": {
+          "description": "GET /status and the first GET /v2/workstreams page both 200 with at least one workstream row",
+          "signal": "sidebar.workstreams"
+        }
+      },
+      {
+        "trigger": "the owner opens the Factonio Desktop sidebar on a freshly started dashboard API",
+        "scope": "proxy",
+        "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)",
+        "provider": "none",
+        "cache": "warm",
+        "metric": "latency",
+        "statistic": "max",
+        "unit": "ms",
+        "target": 2000,
+        "target_comparison": "lt",
+        "workload": {
+          "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
+          "scale": {
+            "workstreams": 406,
+            "listed": 378,
+            "cards": 9092,
+            "trail_rows": 24840
+          }
+        },
+        "environment": "Linux, fresh CPython interpreter per sample; restart reuses the fully read home; rebuild copies a never-read home and uses an empty cache; router import untimed",
+        "samples": {
+          "min": 10,
+          "warmup": 1,
+          "max_failures": 0,
+          "timeout_ms": 30000
+        },
+        "probe": "tools/journeys/sidebar_history_probe.py",
+        "fixtures": [
+          "tools/journeys/cold_sidebar_probe.py",
+          "tools/journeys/history_workload.py"
+        ],
+        "id": "factonio.sidebar.history.restart-2x.complete",
+        "phase": "completion",
+        "concurrency": 1,
+        "end_boundary": {
+          "description": "GET /status, every GET /v2/workstreams page listing every seeded workstream and GET /v2/inbox holding every seeded needs-you item, all 200",
+          "signal": "sidebar.inbox"
+        }
+      },
+      {
+        "trigger": "8 sidebar clients open at once on a freshly started dashboard API",
+        "scope": "proxy",
+        "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)",
+        "provider": "none",
+        "cache": "warm",
+        "metric": "latency",
+        "statistic": "max",
+        "unit": "ms",
+        "target": 2000,
+        "target_comparison": "lt",
+        "workload": {
+          "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
+          "scale": {
+            "workstreams": 406,
+            "listed": 378,
+            "cards": 9092,
+            "trail_rows": 24840
+          }
+        },
+        "environment": "Linux, fresh CPython interpreter per sample; restart reuses the fully read home; rebuild copies a never-read home and uses an empty cache; router import untimed",
+        "samples": {
+          "min": 10,
+          "warmup": 1,
+          "max_failures": 0,
+          "timeout_ms": 30000
+        },
+        "probe": "tools/journeys/sidebar_history_probe.py",
+        "fixtures": [
+          "tools/journeys/cold_sidebar_probe.py",
+          "tools/journeys/history_workload.py"
+        ],
+        "id": "factonio.sidebar.history.restart-2x.concurrent-batch",
+        "phase": "completion",
+        "concurrency": 8,
+        "end_boundary": {
+          "description": "whole batch: every client's complete sidebar read set parsed, from the first request start to the last response; any failed response fails the batch",
+          "signal": "sidebar.batch"
+        }
+      },
+      {
+        "trigger": "the owner opens the Factonio Desktop sidebar on a freshly started dashboard API",
+        "scope": "proxy",
+        "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)",
+        "provider": "none",
+        "cache": "cold",
+        "metric": "latency",
+        "statistic": "max",
+        "unit": "ms",
+        "target": 2000,
+        "target_comparison": "lt",
+        "workload": {
+          "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
+          "scale": {
+            "workstreams": 203,
+            "listed": 189,
+            "cards": 4546,
+            "trail_rows": 12420
+          }
+        },
+        "environment": "Linux, fresh CPython interpreter per sample; restart reuses the fully read home; rebuild copies a never-read home and uses an empty cache; router import untimed",
+        "samples": {
+          "min": 10,
+          "warmup": 1,
+          "max_failures": 0,
+          "timeout_ms": 30000
+        },
+        "probe": "tools/journeys/sidebar_history_probe.py",
+        "fixtures": [
+          "tools/journeys/cold_sidebar_probe.py",
+          "tools/journeys/history_workload.py"
+        ],
+        "id": "factonio.sidebar.history.rebuild-1x.first-useful",
+        "phase": "first_useful_result",
+        "concurrency": 1,
+        "end_boundary": {
+          "description": "GET /status and the first GET /v2/workstreams page both 200 with at least one workstream row",
+          "signal": "sidebar.workstreams"
+        }
+      },
+      {
+        "trigger": "the owner opens the Factonio Desktop sidebar on a freshly started dashboard API",
+        "scope": "proxy",
+        "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)",
+        "provider": "none",
+        "cache": "cold",
+        "metric": "latency",
+        "statistic": "max",
+        "unit": "ms",
+        "target": 2000,
+        "target_comparison": "lt",
+        "workload": {
+          "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
+          "scale": {
+            "workstreams": 203,
+            "listed": 189,
+            "cards": 4546,
+            "trail_rows": 12420
+          }
+        },
+        "environment": "Linux, fresh CPython interpreter per sample; restart reuses the fully read home; rebuild copies a never-read home and uses an empty cache; router import untimed",
+        "samples": {
+          "min": 10,
+          "warmup": 1,
+          "max_failures": 0,
+          "timeout_ms": 30000
+        },
+        "probe": "tools/journeys/sidebar_history_probe.py",
+        "fixtures": [
+          "tools/journeys/cold_sidebar_probe.py",
+          "tools/journeys/history_workload.py"
+        ],
+        "id": "factonio.sidebar.history.rebuild-1x.complete",
+        "phase": "completion",
+        "concurrency": 1,
+        "end_boundary": {
+          "description": "GET /status, every GET /v2/workstreams page listing every seeded workstream and GET /v2/inbox holding every seeded needs-you item, all 200",
+          "signal": "sidebar.inbox"
+        }
+      },
+      {
+        "trigger": "8 sidebar clients open at once on a freshly started dashboard API",
+        "scope": "proxy",
+        "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)",
+        "provider": "none",
+        "cache": "cold",
+        "metric": "latency",
+        "statistic": "max",
+        "unit": "ms",
+        "target": 2000,
+        "target_comparison": "lt",
+        "workload": {
+          "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
+          "scale": {
+            "workstreams": 203,
+            "listed": 189,
+            "cards": 4546,
+            "trail_rows": 12420
+          }
+        },
+        "environment": "Linux, fresh CPython interpreter per sample; restart reuses the fully read home; rebuild copies a never-read home and uses an empty cache; router import untimed",
+        "samples": {
+          "min": 10,
+          "warmup": 1,
+          "max_failures": 0,
+          "timeout_ms": 30000
+        },
+        "probe": "tools/journeys/sidebar_history_probe.py",
+        "fixtures": [
+          "tools/journeys/cold_sidebar_probe.py",
+          "tools/journeys/history_workload.py"
+        ],
+        "id": "factonio.sidebar.history.rebuild-1x.concurrent-batch",
+        "phase": "completion",
+        "concurrency": 8,
+        "end_boundary": {
+          "description": "whole batch: every client's complete sidebar read set parsed, from the first request start to the last response; any failed response fails the batch",
+          "signal": "sidebar.batch"
+        }
+      }
+    ]
+  }
+}

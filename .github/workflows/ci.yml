@@ -7,12 +7,17 @@ on:
     # Draft PRs stay lightweight; CI runs automatically once marked ready for review.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      sidebar_history_pilot:
+        description: Run the synthetic contract-scale sidebar history baseline
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.sidebar_history_pilot && format('-history-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -164,6 +169,56 @@ jobs:
           name: coverage-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/factonio-coverage/coverage.shard-${{ matrix.shard }}
           retention-days: 1
+
+  sidebar-history-pilot:
+    name: Sidebar history contract pilot
+    if: github.event_name == 'workflow_dispatch' && inputs.sidebar_history_pilot == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          path: factonio
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ env.HERMES_REF }}
+          path: hermes-agent
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Sync Hermes Agent runtime
+        working-directory: hermes-agent
+        run: uv sync --locked --python 3.14 --group dev
+      - name: Measure all twelve synthetic history journeys
+        working-directory: factonio
+        env:
+          PYTHONPATH: ${{ github.workspace }}/factonio/src:${{ github.workspace }}:${{ github.workspace }}/hermes-agent
+          XDG_CACHE_HOME: ${{ runner.temp }}/history-cache
+          HISTORY_OUT: ${{ runner.temp }}/sidebar-history.json
+        run: |
+          py="${{ github.workspace }}/hermes-agent/.venv/bin/python"
+          "$py" tools/journeys/sidebar_history_probe.py measure --scale contract --out "$HISTORY_OUT"
+          "$py" - <<'PY'
+          import json, os, pathlib
+          raw = json.loads(pathlib.Path(os.environ["HISTORY_OUT"]).read_text())
+          assert raw["head_sha"] == os.environ["GITHUB_SHA"]
+          assert raw["probe"]["scale"] == "contract" and not raw["probe"]["external_home"]
+          assert len(raw["journeys"]) == 12
+          for j in raw["journeys"]:
+              assert j["warmup"] == 1 and len(j["samples"]) == 10
+              assert all(s["outcome"] == "success" for s in j["samples"]), j["id"]
+          with pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:
+              out.write("## Sidebar history baseline\n\n```json\n" + json.dumps(raw, indent=2) + "\n```\n")
+          PY
+      - name: Upload raw synthetic pilot results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sidebar-history-${{ github.run_id }}
+          path: ${{ runner.temp }}/sidebar-history.json
+          if-no-files-found: error
+          retention-days: 30
 
   harness:
     name: Verify .factonio/ harness
