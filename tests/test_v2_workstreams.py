@@ -510,6 +510,17 @@ class TestRepoScopedUnits(unittest.TestCase):
                 self.assertEqual([(c["name"], c["state"]) for c in zeta["checks"]], [("eslint", "fail")])
                 self.assertEqual((acme["spine"][1], zeta["spine"][1]), ("pass", "fail"))
 
+    def test_a_waiting_harness_check_serves_its_wait_message(self):
+        msg = "Waiting for browser resource: needs 2 slots but this host has 1; raise settings.resources.browser"
+        receipt = _receipt("acme-api", "e2e", "pending")
+        receipt["hooks"] = [{"name": "e2e", "status": "pending", "waiting_message": msg},
+                            {"name": "lint", "status": "pass", "waiting_message": "rm -rf /"}]
+        units = _by_key(ws.project_workstream(_facts(self._two_repo_cards(),
+                                                     meta={"mechanical_verifications": [receipt]})))
+        rows = {c["name"]: c for c in units["pr:acme/api#7"]["checks"]}
+        self.assertEqual((rows["e2e"]["state"], rows["e2e"]["status_text"]), ("pending", msg))
+        self.assertIsNone(rows["lint"]["status_text"])
+
     def test_local_units_never_read_another_repos_same_name_branch(self):
         local = {"repo": "acme/api", "branch": "feat", "head_sha": SHA, "base_branch": "main"}
         cards = [_card("t_b1", "build", "done", T0, local_target=local)]

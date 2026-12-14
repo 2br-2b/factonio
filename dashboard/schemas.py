@@ -788,6 +788,7 @@ class CheckV2(_Wire):
     url: Optional[str]  # a forge-reported https: link (CI rows only)
     repro_command: Optional[str]
     duration_seconds: Optional[float] = Field(ge=0)
+    status_text: Optional[str] = None  # why a pending harness check has not started (a resource wait)
 
     @field_validator("url")
     @classmethod

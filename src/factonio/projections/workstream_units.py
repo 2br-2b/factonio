@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any, Optional, Sequence
 
 from ..foundation.vocabulary import duration_or_none
+from ..trail.live_progress import waiting_message_or_none
 from ..metrics.workstream_summary import (
     PANEL_SEVERITY,
     change_lifecycle,
@@ -299,6 +300,12 @@ def _formal_rows(receipt: Mapping[str, Any]) -> list[Mapping[str, Any]]:
              "duration_s": _mapping(receipt.get("check_group_durations")).get("formal")}]
 
 
+def _status_text(group: str, item: Mapping[str, Any], roots: Sequence[str]) -> Optional[str]:
+    """A harness hook's resource wait message (`waiting_message_or_none`), the only per-check status line served."""
+    message = waiting_message_or_none(item.get("waiting_message")) if group == "harness" else None
+    return served_text(message, roots=roots) if message else None
+
+
 def checks_view(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]] = None, roots: Sequence[str] = ()
                 ) -> list[dict[str, Any]]:
     """``harness`` rows (path-free hook names and statuses) of the one repo-scoped, retry-filtered Mechanical
@@ -317,7 +324,8 @@ def checks_view(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]] = Non
                 rows.append({"group": group, "name": name, "repro_command": None,
                              "url": _https_url(item.get("url"), roots) if group == "ci" else None,
                              "duration_seconds": duration_or_none(item.get("duration_s")),
-                             "state": _CHECK_STAGE.get(str(item.get("status")), "pending")})
+                             "state": _CHECK_STAGE.get(str(item.get("status")), "pending"),
+                             "status_text": _status_text(group, item, roots)})
     return rows
 
 
