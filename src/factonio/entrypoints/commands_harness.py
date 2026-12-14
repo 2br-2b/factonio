@@ -332,6 +332,29 @@ def _print_harness_setup(res: dict[str, Any]) -> None:
             print(f"  {stream}:\n{res[stream]}")
 
 
+def _print_harness_run_hooks(res: dict[str, Any]) -> None:
+    print(f"{'OK' if res['ok'] else 'FAIL'}: {res['repo']} hooks")
+    for r in res.get("results") or []:
+        held = ", ".join(f"{k}={','.join(v)}" for k, v in (r.get("resources") or {}).items())
+        extra = f"; held {held} after {r.get('resource_wait_s')}s wait" if held else ""
+        print(f"  [{'OK  ' if r['ok'] else 'FAIL'}] {r['name']} (exit {r['exit_code']}; {r['duration_s']}s{extra})")
+    for warn in res.get("warnings") or []:
+        print(f"  Warning: {warn}")
+
+
+def _print_harness_resources(res: dict[str, Any]) -> None:
+    if not res["ok"]:
+        print(f"FAIL: {res['repo']} resources: {res['error']}")
+    for name, info in (res.get("resources") or {}).items():
+        print(f"{name}: {len(info['held'])} of {info['capacity']} slots in use, {len(info['queued'])} queued")
+        for h in info["held"]:
+            print(f"  slot {h['label']}: {h['repo']} {h['hook']}" + (f" (card {h['card_id']})" if h["card_id"] else ""))
+        for q in info["queued"]:
+            print(f"  queued: {q['repo']} {q['hook']} needs {q['needed']}" + (f" (card {q['card_id']})" if q["card_id"] else ""))
+    for hook, claims in (res.get("claims") or {}).items():
+        print(f"claim: {hook} " + ", ".join(f"{k}={v}" for k, v in claims.items()))
+
+
 def _print_harness_formal_starter(res: dict[str, Any]) -> None:
     if res.get("refused"):
         print(f"REFUSED: {res['repo']} formal starter: {res.get('error')} (nothing written)")
@@ -428,6 +451,8 @@ _HARNESS_PRINTERS: dict[str, Callable[[dict[str, Any]], None]] = {
     "migrate": _print_harness_migrate,
     "env": _print_harness_env,
     "setup": _print_harness_setup,
+    "run-hooks": _print_harness_run_hooks,
+    "resources": _print_harness_resources,
     "formal-starter": _print_harness_formal_starter,
     "o11y-starter": _print_harness_o11y_starter,
     "flag-starter": _print_harness_flag_starter,
@@ -443,7 +468,7 @@ def print_harness(action: str, res: dict[str, Any]) -> None:
 def build_harness_parser(p: Any) -> Any:
     p.add_argument("action", choices=["init", "check", "show", "journeys", "audit", "prove-red", "prove-sensitivity",
                                       "verify-trace", "verify-model", "run-mechanical-checks", "approve", "migrate",
-                                      "env", "setup",
+                                      "env", "setup", "run-hooks", "resources",
                                       "formal-starter", "o11y-starter", "flag-starter", "arch-starter",
                                       "structure-starter"],
                    help="Harness action.")
@@ -459,6 +484,7 @@ def build_harness_parser(p: Any) -> Any:
         default=None,
         help="audit: git ref to compare against (default: harness base_commit); "
         "check / run-mechanical-checks: git ref whose committed harness gates must not be loosened (default: HEAD); "
+        "run-hooks: base ref handed to hooks as FACTONIO_BASE_REF; "
         "prove-red: required base ref at which --cmd must fail.",
     )
     p.add_argument(
@@ -468,8 +494,10 @@ def build_harness_parser(p: Any) -> Any:
     )
     p.add_argument("--run-doctor", action="store_true", help="check: also run the Doctor commands.")
     p.add_argument("--run-hooks", action="store_true", help="check: also run declared hooks.")
+    p.add_argument("--hook", dest="hook_names", action="append", default=None,
+                   help="run-hooks: run only this declared hook (repeatable; default: every hook).")
     p.add_argument("--parallel-hooks", action="store_true",
-                   help="check: run hooks concurrently (bounded pool, manifest-ordered report); "
+                   help="check / run-hooks: run hooks concurrently (bounded pool, manifest-ordered report); "
                    "also FACTONIO_PARALLEL_HOOKS=1.")
     p.add_argument("--run-read-only-probes", action="store_true",
                    help="check: run every read_only feature command twice and fail on mutation or divergence.")
@@ -494,7 +522,7 @@ def build_harness_parser(p: Any) -> Any:
                    help="run-mechanical-checks: Unit slug; list only <holdout-dir>/<unit>/ (flat dirs whole; an unresolvable "
                    "scope leaves the inventory unclassified).")
     p.add_argument("--timeout", type=int, default=None,
-                   help=f"prove-red / prove-sensitivity / verify-trace / verify-model / run-mechanical-checks: per-run "
+                   help=f"prove-red / prove-sensitivity / verify-trace / verify-model / run-mechanical-checks / run-hooks: per-run "
                    f"timeout in seconds (default {DEFAULT_HOOK_TIMEOUT}); setup: wall budget (default: the manifest's "
                    "setup_timeout).")
     p.add_argument("--ref", default=None,

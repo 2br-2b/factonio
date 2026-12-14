@@ -82,6 +82,8 @@ from .markdown import (
 from .runtime import (
     discover_harness as discover_harness,
     harness_env as harness_env,
+    harness_resources as harness_resources,
+    harness_run_hooks as harness_run_hooks,
     harness_setup as harness_setup,
     resolve_cache_env as resolve_cache_env,
     resolve_parallel_hooks as resolve_parallel_hooks,
@@ -288,6 +290,8 @@ __all__ = [
     "evaluate_report",
     "glob_matches",
     "harness_env",
+    "harness_resources",
+    "harness_run_hooks",
     "harness_setup",
     "list_journeys",
     "migrate_harness",

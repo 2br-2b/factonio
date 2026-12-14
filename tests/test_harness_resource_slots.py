@@ -315,5 +315,49 @@ class TestRunnerHandOff(unittest.TestCase):
             self.assertFalse((home / "plugin-data" / "factonio" / "resources.db").exists())
 
 
+class TestCli(unittest.TestCase):
+    def test_parser_accepts_run_hooks_and_resources(self):
+        import argparse
+        from factonio.entrypoints.commands_harness import build_harness_parser
+
+        p = build_harness_parser(argparse.ArgumentParser())
+        self.assertEqual(p.parse_args(["run-hooks", ".", "--hook", "unit", "--hook", "e2e"]).hook_names,
+                         ["unit", "e2e"])
+        self.assertEqual(p.parse_args(["resources", "."]).action, "resources")
+
+    def test_run_hooks_filters_by_name_and_rejects_unknown_names(self):
+        from factonio.harness import run_harness_hooks
+        from tests.test_harness_exclusive_hooks import _harness_repo
+
+        with isolated_hermes_home() as home:
+            repo, _ = _harness_repo(home)
+            self.assertEqual([r["name"] for r in run_harness_hooks(repo, names=["props"])["results"]], ["props"])
+            with self.assertRaises(ValueError):
+                run_harness_hooks(repo, names=["nope"])
+
+    def test_resources_reports_capacity_claims_and_holders(self):
+        from factonio.harness import harness_resources
+        from tests.test_harness_exclusive_hooks import _harness_repo, _set_hooks
+
+        with isolated_hermes_home() as home:
+            _write_resources(home, "        resources:\n          browser: 1\n")
+            repo, _ = _harness_repo(home)
+            _set_hooks(repo, [{"name": "e2e", "kind": "custom", "command": "true", "resources": {"browser": 1}}])
+            with mock.patch("factonio.harness.runtime.owned_worktree",
+                            return_value={"root": repo, "approval_key": "k", "label": "svc"}), \
+                    mock.patch("factonio.harness.runtime.owned_label", return_value="svc"), \
+                    _slots().hold_resources({"browser": 1}, HOLDER, capacities_fn=lambda: {"browser": ("0",)}):
+                out = harness_resources(str(repo))
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["claims"], {"e2e": {"browser": 1}})
+            self.assertEqual([h["hook"] for h in out["resources"]["browser"]["held"]], ["e2e"])
+            _write_resources(home, "        resources: 3\n")
+            with mock.patch("factonio.harness.runtime.owned_worktree", return_value={"root": repo, "approval_key": "k"}), \
+                    mock.patch("factonio.harness.runtime.owned_label", return_value="svc"):
+                bad = harness_resources(str(repo))
+            self.assertFalse(bad["ok"])
+            self.assertIn("settings.resources", bad["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
