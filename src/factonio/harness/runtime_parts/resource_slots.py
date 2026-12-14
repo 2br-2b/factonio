@@ -11,12 +11,14 @@ from __future__ import annotations
 import contextlib
 import os
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
 from ...config.config import PLUGIN_ID, get_root_hermes_home_path, resolve_host_resources
+from ...foundation.sqlite_store import immediate, init_guard, open_ro
 
 DB_NAME = "resources.db"
 RESOURCE_ENV_PREFIX = "FACTONIO_RESOURCE_"
@@ -25,6 +27,8 @@ BUSY_TIMEOUT_MS = 10_000
 Capacities = dict[str, tuple[str, ...]]
 CapacityFn = Callable[[], Capacities]
 WaitCallback = Callable[[dict[str, Any]], None]
+_INIT_LOCK = threading.Lock()
+_INITIALIZED: set[str] = set()
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS requests (
@@ -92,30 +96,25 @@ def _alive(pid: int, token: Optional[str]) -> bool:
 
 
 def _connect(path: Path) -> sqlite3.Connection:
+    """Writable connection; the WAL switch and schema run once per process and file, under `init_guard`. An empty
+    file (just created, or deleted and recreated while this process runs) is set up again."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not path.exists():
         os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
     conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
     try:
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(SCHEMA_SQL)
-    except sqlite3.Error:
+        key = str(path.resolve())
+        if key not in _INITIALIZED or path.stat().st_size == 0:
+            with init_guard(path, _INIT_LOCK, time.monotonic() + BUSY_TIMEOUT_MS / 1000, sqlite3.OperationalError):
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.executescript(SCHEMA_SQL)
+            _INITIALIZED.add(key)
+    except (OSError, sqlite3.Error):
         conn.close()
         raise
     conn.row_factory = sqlite3.Row
     return conn
-
-
-@contextlib.contextmanager
-def _transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        yield conn
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    conn.execute("COMMIT")
 
 
 def _delete_requests(conn: sqlite3.Connection, ids: list[int]) -> None:
@@ -131,7 +130,7 @@ def _reap(conn: sqlite3.Connection) -> None:
 def _enqueue(conn: sqlite3.Connection, name: str, needed: int, holder: Mapping[str, Any]) -> int:
     pid = os.getpid()
     card = (os.environ.get("HERMES_KANBAN_TASK") or "").strip() or None
-    with _transaction(conn):
+    with immediate(conn):
         cur = conn.execute(
             "INSERT INTO requests (resource, needed, pid, proc_token, card_id, hook, repo, queued_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -144,7 +143,7 @@ def _try_take(conn: sqlite3.Connection, request_id: int, name: str, needed: int,
     """``(labels now held, 0, 0)`` when this request heads its resource's queue and enough slots are free, else
     ``(None, feasible requests ahead, free slots)``. Only a request that fits the current capacity holds a queue
     place, so an unmeetable claim never blocks the requests behind it."""
-    with _transaction(conn):
+    with immediate(conn):
         _reap(conn)
         if labels is None or needed > len(labels):
             return None, 0, 0
@@ -192,7 +191,7 @@ def hold_resources(claims: Mapping[str, int], holder: Mapping[str, Any], on_wait
                 held[name] = _wait_for(conn, ids[-1], name, needed, capacities_fn, on_wait)
             yield held
         finally:
-            with _transaction(conn):
+            with immediate(conn):
                 _delete_requests(conn, ids)
 
 
@@ -200,8 +199,7 @@ def _live_rows() -> list[sqlite3.Row]:
     path = resources_db_path()
     if not path.is_file():
         return []
-    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000)) as conn:
-        conn.row_factory = sqlite3.Row
+    with closing(open_ro(path, timeout_s=BUSY_TIMEOUT_MS / 1000)) as conn:
         rows = conn.execute("SELECT r.*, s.label FROM requests r LEFT JOIN slots s ON s.request_id = r.id "
                             "ORDER BY r.id, s.label").fetchall()
     return [r for r in rows if _alive(r["pid"], r["proc_token"])]

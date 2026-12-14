@@ -234,6 +234,7 @@ class TestImportGraph(unittest.TestCase):
             "foundation.git_cli": set(),
             "foundation.validators": {"foundation.vocabulary"},
             "foundation.store_kanban": {"foundation.vocabulary"},
+            "foundation.sqlite_store": set(),
             "foundation.journey_contract": set(),
             "foundation.ports": {"foundation.journey_contract"},
             "foundation.registries": {"foundation.journey_contract", "foundation.ports", "foundation.validators",
@@ -343,11 +344,10 @@ class TestImportGraph(unittest.TestCase):
 
 class TestSingleSources(unittest.TestCase):
     def test_single_kanban_read_only_opener(self):
-        # `trail/store.py` / `summaries/store.py` / `resource_slots.py` open their own `trail.db` / `summaries.db` /
-        # `resources.db` read-only; every `kanban.db` opener is `store_kanban.py`.
+        # `trail/store.py` / `summaries/store.py` open their own `trail.db` / `summaries.db` read-only and
+        # `sqlite_store.open_ro` serves `resources.db`; every `kanban.db` opener is `store_kanban.py`.
         holders = sorted(m for m in MODULES if "?mode=ro" in _source(m))
-        self.assertEqual(holders, ["foundation.store_kanban", "harness.runtime_parts.resource_slots", "summaries.store",
-                                   "trail.store"])
+        self.assertEqual(holders, ["foundation.sqlite_store", "foundation.store_kanban", "summaries.store", "trail.store"])
         self.assertIn('f"{path.resolve().as_uri()}?mode=ro"', _source("foundation.store_kanban"))
         raw_uri = [m for m in MODULES if re.search(r"""f["']file:""", _source(m))]
         self.assertEqual(raw_uri, [], "kanban.db URIs must come from Path.as_uri() in store_kanban")
@@ -1222,7 +1222,7 @@ TEST_SUITE_DOMAIN: dict[str, str] = {
     **_domain("desktop-ui", "desktop_plugin"),
     **_domain("eval", "eval_skills", "eval_portability"),
     **_domain("formal-verification", "formal_verification", "formal_backend_contracts", "formal_starters"),
-    **_domain("foundation", "architecture_invariants", "foundation_layer", "glossary_canonical_writers",
+    **_domain("foundation", "architecture_invariants", "foundation_layer", "glossary_canonical_writers", "sqlite_store",
               "glossary_read_compat", "mutation_hardening", "mutation_hardening_core",
               "mutation_hardening_profiles", "mutation_hardening_dep_cache", "mutation_hardening_reports",
               "mutation_hardening_arch_rules", "mutation_hardening_land_gate", "mutation_hardening_cold_read"),

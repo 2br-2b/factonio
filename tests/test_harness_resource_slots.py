@@ -269,6 +269,24 @@ class TestSlotStore(unittest.TestCase):
             self.assertTrue(waiter.held.wait(30))
             self.assertEqual(_slots().waiting_card_ids(), frozenset())
 
+    def test_a_fresh_store_is_set_up_once_under_the_shared_init_guard(self):
+        from factonio.foundation import sqlite_store
+        from factonio.harness.runtime_parts import resource_slots as rs
+
+        caps = {"browser": ("0",)}
+        with isolated_hermes_home(), mock.patch.object(rs, "init_guard", wraps=sqlite_store.init_guard) as guard:
+            for _ in range(2):
+                with rs.hold_resources({"browser": 1}, {"hook": "e2e", "repo": "svc"}, capacities_fn=lambda: caps):
+                    pass
+            self.assertEqual(guard.call_count, 1)
+            path = rs.resources_db_path()
+            self.assertTrue(path.with_name("resources.db.lock").is_file())
+            self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+            path.unlink()  # a store deleted while this process runs is set up again, not used schema-less
+            with rs.hold_resources({"browser": 1}, {"hook": "e2e", "repo": "svc"}, capacities_fn=lambda: caps):
+                pass
+            self.assertEqual(guard.call_count, 2)
+
     def test_resource_env(self):
         self.assertEqual(_slots().resource_env({"port": ("10001", "10002"), "browser": ("0",)}),
                          {"FACTONIO_RESOURCE_PORT": "10001,10002", "FACTONIO_RESOURCE_BROWSER": "0"})
