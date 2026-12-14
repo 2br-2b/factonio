@@ -529,7 +529,7 @@
       "command": "python3 tools/formal_trace_check.py --spec publish-merge --json",
       "optional": false,
       "timeout": 600,
-      "description": "Quint model of verification.land_gate.land_authorization / publish_authorization (pinned @informalsystems/quint@0.35.0, --backend typescript, no Java) model-checked for safety_inv, then real JSONL traces replayed: $FACTONIO_PUBLISH_MERGE_TRACE_JSONL when set, else 7 traces emitted from the real code (including the required specialist review fact: not_applicable/pass/countersigned/blocked/bogus).",
+      "description": "Quint model of verification.land_gate.land_authorization / publish_authorization (pinned @informalsystems/quint@0.35.0, --backend typescript, no Java) model-checked for safety_inv, then real JSONL traces replayed: $FACTONIO_PUBLISH_MERGE_TRACE_JSONL when set, else 6 traces emitted from the real code.",
       "covers": [
         "src/factonio/verification/land_gate.py"
       ],
