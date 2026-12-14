@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .profiles import (
-    ARCHITECTURE_TEST, STACK_STARTERS, python_source_paths, scaffold_hooks_for_profile, static_storage_advisories,
+    ARCHITECTURE_BASELINE, ARCHITECTURE_CHECK, ARCHITECTURE_TEST, STACK_STARTERS, classify_hook_references, plan_python_architecture, plan_starter,
+    python_source_paths, scaffold_hooks_for_profile, static_storage_advisories,
     validate_starter_name as validate_starter_template_name,
 )
 from ..config.config import registered_repo_for_path
@@ -112,6 +113,35 @@ def starter_texts_for(stacks: list[str]) -> dict[str, str]:
     return {name: read_starter_template(name) for name in names}
 
 
+def python_architecture_inputs(repo_path: Path) -> tuple[dict[str, str], str]:
+    """``(sources, checker template)`` for `plan_python_architecture`: the template's own filesystem walk defines
+    the scanned sources, so the baseline uses the same walk."""
+    walked = python_source_paths(walk_files(repo_path)[0])
+    sources = {rel: (repo_path / rel).read_text(encoding="utf-8", errors="replace") for rel in walked}
+    return sources, facade()._ARCHITECTURE_TEMPLATE.read_text(encoding="utf-8")
+
+
+def declared_starters(repo_path: Path, hooks: list[dict[str, Any]], *, missing_only: bool) -> dict[str, str]:
+    """The planned Stack Pack starter files (and the Python architecture checker + baseline) the declared ``hooks``
+    reference (`classify_hook_references`), only the absent ones when ``missing_only``. ``ValueError`` names every
+    other referenced `.factonio/` path missing from ``repo_path``, before anything is written."""
+    names, architecture, other = classify_hook_references(hooks, (ARCHITECTURE_CHECK, ARCHITECTURE_BASELINE))
+    dangling = [ref for ref in other if not os.path.exists(repo_path / ref)]
+    if dangling:
+        raise ValueError(f"declared hooks reference .factonio/ files that do not exist and no Stack Pack starter "
+                         f"provides (create them first, e.g. with their `harness *-starter` command): "
+                         f"{', '.join(dangling)}")
+    planned: dict[str, str] = {}
+    texts = {name: read_starter_template(name) for name in names}
+    for name in names:
+        plan_starter(planned, texts, name)
+    if architecture:
+        plan_python_architecture(planned, *python_architecture_inputs(repo_path))
+    if missing_only:
+        return {rel: text for rel, text in planned.items() if not os.path.lexists(repo_path / rel)}
+    return planned
+
+
 def scaffold_hooks(repo_path: Path, profile: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Ratcheted hooks + planned `.factonio/` files for a fresh repository (`harness_profiles`). No repo command
     runs here: external native hooks are scaffolded ``optional`` for the repo owner to promote."""
@@ -119,10 +149,7 @@ def scaffold_hooks(repo_path: Path, profile: dict[str, Any]) -> tuple[list[dict[
     sources: dict[str, str] = {}
     template: Optional[str] = None
     if "python" in profile["stack_profiles"] and ARCHITECTURE_TEST not in files:
-        # The template's own filesystem walk defines the scanned sources, so the baseline uses the same walk.
-        walked = python_source_paths(walk_files(repo_path)[0])
-        sources = {rel: (repo_path / rel).read_text(encoding="utf-8", errors="replace") for rel in walked}
-        template = facade()._ARCHITECTURE_TEMPLATE.read_text(encoding="utf-8")
+        sources, template = python_architecture_inputs(repo_path)
     hooks, planned = scaffold_hooks_for_profile(profile, files=files, python_sources=sources, template_text=template,
                                                 starter_texts=starter_texts_for(profile["stack_profiles"]))
     return validate_hooks(hooks), planned
@@ -159,12 +186,14 @@ def runnable_doctor(phases: dict[str, Any], runs: Callable[[list[str]], bool]) -
 def bootstrap_hooks(repo_path: Path, hooks: Optional[list[dict[str, Any]]], existing: list[str],
                      harness_json: Path, profile: dict[str, Any]) -> tuple[list[dict[str, Any]], bool, dict[str, str]]:
     """``(hooks, preserved_hooks, planned files)``: explicit hooks win, then the prior harness's hooks, and only a
-    fresh repository (no hooks either way) is scaffolded."""
+    fresh repository (no hooks either way) is scaffolded. Declared hooks plan the starter files they reference
+    (`declared_starters`): every one for explicit hooks, only the missing ones for preserved hooks."""
     if hooks is not None:
-        return validate_hooks(hooks), False, {}
+        declared = validate_hooks(hooks)
+        return declared, False, declared_starters(repo_path, declared, missing_only=False)
     prior = prior_hooks(repo_path, harness_json) if existing else []
     if prior:
-        return prior, True, {}
+        return prior, True, declared_starters(repo_path, prior, missing_only=True)
     scaffolded, planned = scaffold_hooks(repo_path, profile)
     return scaffolded, False, planned
 
@@ -190,7 +219,10 @@ def bootstrap_verify_harness(
 
     Explicit ``hooks`` and the prior harness's hooks are kept; a fresh repository (no hooks either way) gets
     ratcheted schema-v2 hooks from `harness_profiles` plus any planned `.factonio/` files (a Python repo without
-    `tests/test_architecture_invariants.py` gets `architecture_check.py` + `architecture_baseline.json`). With
+    `tests/test_architecture_invariants.py` gets `architecture_check.py` + `architecture_baseline.json`). Declared
+    hooks plan the Stack Pack starter files their commands reference: explicit hooks refuse an existing one unless
+    ``force``, preserved hooks restore only missing ones and never overwrite; any other referenced `.factonio/` path
+    that does not exist raises ``ValueError`` before anything is written. With
     ``prove`` the generated harness must pass Doctor, every required hook, and an evidence-survival probe
     (optional hooks are not run); otherwise it fails closed and restores the prior `.factonio/` state. External
     native hooks (`npm test`, `depcruise`, `go vet`, `cargo check`, ...) are always scaffolded ``optional``, so

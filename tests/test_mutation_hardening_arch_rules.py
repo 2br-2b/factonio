@@ -440,5 +440,27 @@ class TestFormalVerifierRowsHardening(unittest.TestCase):
                 self.assertNotIn("formal_spec", {h["kind"] for h in bare[0]})
 
 
+class TestClassifyHookReferencesHardening(unittest.TestCase):
+    """`classify_hook_references`: which `.factonio/` paths in declared hook commands `harness init` plans or refuses."""
+
+    ARCH = (".factonio/architecture_check.py", ".factonio/architecture_baseline.json")
+
+    def test_partitions_starters_architecture_and_other_references(self) -> None:
+        hooks: list[dict[str, Any]] = [
+            {"command": "golangci-lint -c .factonio/golangci.yml && python3 .factonio/architecture_check.py "
+                        "--config=.factonio/x.cjs src/.factonio/y .dependency-cruiser.json .factonio/harness.json"},
+            {"command": ["python3", ".factonio/crap_check.py", 7, ".factonio/verify.md", "--in=.factonio/z.py"]},
+            {"name": "no-command"},
+        ]
+        self.assertEqual(hp.classify_hook_references(hooks, self.ARCH),
+                         (["crap_check.py", "golangci.yml"], True, [".factonio/x.cjs", ".factonio/z.py"]))
+
+    def test_no_architecture_reference_and_baseline_alone(self) -> None:
+        self.assertEqual(hp.classify_hook_references([{"command": "python3 .factonio/clippy.toml"}], self.ARCH),
+                         (["clippy.toml"], False, []))
+        self.assertEqual(hp.classify_hook_references([{"command": "cat .factonio/architecture_baseline.json"}],
+                                                     self.ARCH), ([], True, []))
+
+
 if __name__ == "__main__":
     unittest.main()

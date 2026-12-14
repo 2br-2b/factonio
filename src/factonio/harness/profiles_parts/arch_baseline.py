@@ -5,6 +5,7 @@ scaffolded architecture-check paths.
 from __future__ import annotations
 
 import ast
+import json
 from typing import Any, Iterable, Mapping, Optional
 
 
@@ -167,3 +168,11 @@ def compute_python_architecture_baseline(
         "enforce_sdp": bool(enforce_sdp),
         "sdp_violations": sdp_violations(graph),
     }
+
+
+def plan_python_architecture(planned: dict[str, str], sources: Mapping[str, str], template: str) -> None:
+    """Plan the stdlib checker ``template`` as `ARCHITECTURE_CHECK` and the ratchet baseline of ``sources``
+    (`compute_python_architecture_baseline`) as `ARCHITECTURE_BASELINE`."""
+    planned[ARCHITECTURE_CHECK] = template
+    baseline = compute_python_architecture_baseline(sources)
+    planned[ARCHITECTURE_BASELINE] = json.dumps(baseline, indent=2, sort_keys=True) + "\n"

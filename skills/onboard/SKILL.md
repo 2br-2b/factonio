@@ -6,13 +6,13 @@ license: MIT
 
 # Factonio Onboard
 
-Give a Repository a thin, owner-approved `.factonio/` Harness running the commands it already trusts.
+Give a Repository a thin, owner-approved `.factonio/` Harness running its trusted commands.
 
 ## When to Use
 
-- The owner asks to onboard a Repository, `hermes factonio harness show <repo>` finds no Harness, or it is too thin to gate real Changes.
-- Interactive sessions only: every decision goes through `clarify`; a headless worker Card blocks with `needs_input`.
-- Existing schema v2 or v3 Harness: the owner runs `hermes factonio harness migrate <repo>` (`--dry-run` first) instead of a rewrite; continue from step 2.
+- The owner asks to onboard a Repository, `hermes factonio harness show <repo>` finds no Harness, or it is too thin to gate Changes.
+- Interactive sessions only: every decision goes through `clarify`; a headless Card blocks with `needs_input`.
+- Existing schema v2 or v3 Harness: the owner runs `hermes factonio harness migrate <repo>` (`--dry-run` first); continue from step 2.
 - Details: [references/onboard-reference.md](references/onboard-reference.md) (`skill_view(name="factonio:onboard", file_path="references/onboard-reference.md")`).
 
 ## Information Barrier
@@ -23,7 +23,7 @@ Give a Repository a thin, owner-approved `.factonio/` Harness running the comman
 
 - **Adopt first:** wrap the Repository's own commands (task runner targets, CI job steps, environment manager tasks) as hooks verbatim; never write new parsers, override its workflows, or invent commands it does not already run.
 - **Owner approval before execution:** never run Doctor, hooks or read-only probes before the owner runs `hermes factonio harness approve <repo>`; an agent never approves on the owner's behalf.
-- **Thin over clever:** one hook per existing command; no output-grepping pipelines or wrapper scripts.
+- **Thin over clever:** one hook per existing command; no grep pipelines or wrapper scripts.
 - **No gate loosening:** keep every required hook, baseline, `formal_spec`, `gap_waivers`, `sensitivity_probes` and journey of an existing Harness.
 - **Journey contracts:** find existing latency expectations and probes, ask the owner in the 3b batch, never invent a target or budget (reference §8).
 
@@ -47,7 +47,7 @@ Record each candidate's command, `file:line`, hook kind and network/secret/servi
 
 ### 3. Confirm the Plan with `clarify`
 
-Ask independent questions in one `clarify` call, recommended choice first:
+Ask in one `clarify` call, recommended choice first:
 
 1. `setup_steps`: argv install steps with `cwd` (e.g. `["npm", "ci"]`).
 2. Required (CI-gating) vs optional (slow, flaky, networked) hooks.
@@ -60,14 +60,14 @@ Commands that deploy, publish or need secrets never become hooks.
 
 ### 3b. Upgrade Gaps with `clarify`
 
-Present each `gap` / `optional_only` category and each toolkit opportunity in `gap_report` through one batched `clarify` call whose choices follow its `actions` order (recommended first): adopt the existing Repository tool, scaffold the Factonio default starter, migrate to the recommended Top-4 toolkit, or record a schema-v4 `gap_waiver` with the owner's rationale; nothing in the Repository is edited without that answer. Also ask both init `opt_in_opportunities`, O11y Tracing (`o11y_check`) and Feature Flags (`flag_audit`); the owner enables one via `hermes factonio update <repo> --o11y-check on` / `--flag-audit on` or the `Dashboard Repo Policy Settings`; leaving it `off` keeps the audit quiet. Details: reference §6-7.
+Present each `gap` / `optional_only` category and each toolkit opportunity in `gap_report` through one batched `clarify` call whose choices follow its `actions` order (recommended first): adopt the existing Repository tool, scaffold the Factonio default starter, migrate to the recommended Top-4 toolkit, or record a schema-v4 `gap_waiver` with the owner's rationale; nothing in the Repository is edited without that answer. Ask both init `opt_in_opportunities`, O11y Tracing (`o11y_check`) and Feature Flags (`flag_audit`); the owner enables one via `hermes factonio update <repo> --o11y-check on` / `--flag-audit on` or the `Dashboard Repo Policy Settings`; leaving it `off` keeps the audit quiet. Details: reference §6-7.
 
 ### 4. Write the Thin v4 Harness
 
-- `factonio_bootstrap_verify(action="init", repo=<repo>, hooks=[...])` with the confirmed hooks writes `.factonio/harness.json` and the `.factonio/verify.md` playbook.
-- Add the confirmed fields to `harness.json` (`schema_version: 4`): `runtime`, `setup_steps`, `watched_files`, `cache_env`, `regenerable_dirs`, `gap_waivers` (shapes in the reference).
+- `factonio_bootstrap_verify(action="init", repo=<repo>, hooks=[...])` writes `.factonio/harness.json`, `.factonio/verify.md` and the Stack Pack starter files the hooks reference (`scaffolded_files`); other referenced `.factonio/` files must exist first (`harness *-starter`) or init refuses.
+- Add the confirmed fields (`schema_version: 4`): `runtime`, `setup_steps`, `watched_files`, `cache_env`, `regenerable_dirs`, `gap_waivers` (shapes: reference).
 - `setup_steps` are argv lists, never shell strings; opt-in `report` gates: reference §2.
-- Validate without running anything: `factonio_bootstrap_verify(action="check", repo=<repo>)`; fix every schema error.
+- Validate (runs nothing): `factonio_bootstrap_verify(action="check", repo=<repo>)`; fix every schema error.
 
 ### 5. Hand Off Owner Approval and Check
 
@@ -78,8 +78,8 @@ hermes factonio harness approve <repo>
 hermes factonio harness check <repo> --run-doctor --run-hooks --json
 ```
 
-- Triage failing hooks with reference §4; make a hook optional only when the owner confirms via `clarify` that the default branch already fails it.
-- Any edit to executable fields invalidates approval; the owner re-runs `approve`.
+- Triage failing hooks with reference §4; make a hook optional only if the owner confirms via `clarify` the default branch already fails it.
+- Editing executable fields invalidates approval; the owner re-runs `approve`.
 - Done when `check` is `ok`, every required hook passes and the audit is clean. Report adopted hooks, gaps, waivers and pending owner steps.
 
 ## Error Handling

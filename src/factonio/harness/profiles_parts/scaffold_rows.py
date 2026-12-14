@@ -264,6 +264,37 @@ def plan_starter(planned: dict[str, str], starter_texts: Mapping[str, str], name
     return path
 
 
+# A `.factonio/` path in a hook command: no path character before it, extended over path characters.
+FACTONIO_REF_RE = re.compile(r"(?<![A-Za-z0-9_./-])\.factonio/[A-Za-z0-9_./-]+")
+
+
+HARNESS_FILE_REFS: frozenset[str] = frozenset({".factonio/harness.json", ".factonio/verify.md"})
+
+
+def classify_hook_references(hooks: Iterable[Mapping[str, Any]],
+                             architecture_paths: Iterable[str]) -> tuple[list[str], bool, list[str]]:
+    """``(starter names, python architecture, other refs)`` for the `.factonio/` paths (`FACTONIO_REF_RE`) in the
+    ``command`` of ``hooks``: the referenced `STACK_STARTERS` names of any stack, whether one of the Python
+    architecture checker / baseline ``architecture_paths`` is referenced, and every remaining reference except the
+    harness files themselves."""
+    architecture_refs = frozenset(architecture_paths)
+    known = {f".factonio/{name}": name for names in STACK_STARTERS.values() for name in names}
+    starters: set[str] = set()
+    other: set[str] = set()
+    architecture = False
+    for hook in hooks:
+        command = hook.get("command")
+        for part in [command] if isinstance(command, str) else command if isinstance(command, list) else []:
+            for ref in FACTONIO_REF_RE.findall(part if isinstance(part, str) else ""):
+                if ref in known:
+                    starters.add(known[ref])
+                elif ref in architecture_refs:
+                    architecture = True
+                elif ref not in HARNESS_FILE_REFS:
+                    other.add(ref)
+    return sorted(starters), architecture, sorted(other)
+
+
 # Starter report directory; every starter command that writes a report creates it first (`mkdir -p`).
 REPORT_DIR = "build/factonio"
 
