@@ -1160,6 +1160,36 @@ class TestReportAndFormalPorts(unittest.TestCase):
         self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "3"), proc.stderr)
 
 
+class TestResourceValidators(unittest.TestCase):
+    def test_host_resources_accept_counts_and_named_slots_without_caps(self):
+        from factonio.foundation.validators import validate_host_resources
+
+        self.assertEqual(validate_host_resources(None), {})
+        self.assertEqual(validate_host_resources({"browser": 1, "port": ["10001", "10002"]}),
+                         {"browser": ("0",), "port": ("10001", "10002")})
+        self.assertEqual(validate_host_resources({"db": 3})["db"], ("0", "1", "2"))
+        self.assertEqual(len(validate_host_resources({"cpu": 512})["cpu"]), 512)
+        self.assertEqual(len(validate_host_resources({f"r{i}": 1 for i in range(100)})), 100)
+
+    def test_host_resources_reject_bad_values(self):
+        from factonio.foundation.validators import validate_host_resources
+
+        for bad in ({"browser": 0}, {"browser": -1}, {"browser": True}, {"browser": "1"}, {"Browser": 1},
+                    {"port": []}, {"port": ["a", "a"]}, {"port": ["a,b"]}, {"port": ["a b"]}, {"port": [""]},
+                    {"port": [1]}, [], "x"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_host_resources(bad)
+
+    def test_claims_are_sorted_strict_and_uncapped(self):
+        from factonio.foundation.validators import validate_resource_claims
+
+        self.assertEqual(list(validate_resource_claims({"port": 1, "browser": 2}, "h")), ["browser", "port"])
+        self.assertEqual(validate_resource_claims({"cpu": 512}, "h"), {"cpu": 512})
+        for bad in ({}, {"browser": 0}, {"browser": True}, {"bad-name": 1}, ["browser"], None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_resource_claims(bad, "h")
+
+
 class TestPlatformSupport(unittest.TestCase):
     def test_posix_support_error_accepts_only_non_win32_posix_hosts(self):
         from factonio.foundation.platform_support import posix_support_error

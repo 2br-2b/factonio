@@ -51,6 +51,10 @@ ARENA_ID_RE = re.compile(r"\Aar_[0-9a-f]{6,32}\Z")
 UNIT_SLUG_RE = re.compile(r"\A[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\Z")
 # A toolkit tool id (`fullmatch`): a Stack Pack `toolkit` entry's `tool` and a harness.json `toolkit` list item.
 TOOLKIT_TOOL_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}", re.ASCII)
+# A host resource name becomes part of the env var `FACTONIO_RESOURCE_<NAME>`; a slot label goes into that var's
+# comma-separated value, so it may hold neither a comma nor whitespace.
+RESOURCE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*", re.ASCII)
+RESOURCE_LABEL_RE = re.compile(r"[^,\s]+")
 
 _GITHUB_URL_RE = re.compile(
     r"\A(?:https?://github\.com/|git@github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\Z"
@@ -748,4 +752,45 @@ def validate_dep_cache(value: Any) -> Optional[dict[str, Any]]:
                for b in dirs[i + 1:]):
             raise ValueError("dep_cache.trees must not declare overlapping dirs")
         out["trees"] = trees
+    return out
+
+
+def _resource_name(name: Any, label: str) -> str:
+    if not isinstance(name, str) or not RESOURCE_NAME_RE.fullmatch(name):
+        raise ValueError(f"{label}: resource name must match {RESOURCE_NAME_RE.pattern}; got {_safe_repr(name)}")
+    return name
+
+
+def validate_host_resources(raw: Any) -> dict[str, tuple[str, ...]]:
+    """The owner's ``settings.resources`` as ``{name: slot labels}``: an int ``n >= 1`` is labels ``"0".."n-1"``, a
+    list is unique `RESOURCE_LABEL_RE` labels. ``None`` (absent) is ``{}``; anything else raises."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError("settings.resources must be a mapping of resource names to slot counts or slot names")
+    out: dict[str, tuple[str, ...]] = {}
+    for name, spec in raw.items():
+        _resource_name(name, "settings.resources")
+        if type(spec) is int and spec >= 1:
+            out[name] = tuple(str(i) for i in range(spec))
+        elif (isinstance(spec, list) and spec and len(set(map(str, spec))) == len(spec)
+              and all(isinstance(s, str) and RESOURCE_LABEL_RE.fullmatch(s) for s in spec)):
+            out[name] = tuple(spec)
+        else:
+            raise ValueError(f"settings.resources.{name} must be a positive integer or a list of unique slot names "
+                             f"without commas or whitespace; got {_safe_repr(spec)}")
+    return out
+
+
+def validate_resource_claims(raw: Any, label: str) -> dict[str, int]:
+    """A hook's ``resources`` claim ``{name: slots >= 1}``, key-sorted: the acquisition order that rules out deadlock
+    between hooks claiming several resources."""
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError(f"{label} must be a non-empty mapping of resource names to slot counts")
+    out: dict[str, int] = {}
+    for name in sorted(raw, key=str):
+        count = raw[name]
+        if type(count) is not int or count < 1:
+            raise ValueError(f"{label}.{_resource_name(name, label)} must be a positive integer; got {_safe_repr(count)}")
+        out[_resource_name(name, label)] = count
     return out
