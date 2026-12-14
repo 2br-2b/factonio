@@ -67,7 +67,8 @@ def resolve_package_name() -> str:
     return name
 
 
-SCHEMAS_PATH = Path(__file__).with_name("schemas.py").resolve()
+SCHEMAS_PACKAGE = Path(__file__).with_name("schemas").resolve()
+SCHEMAS_PATH = SCHEMAS_PACKAGE / "__init__.py"
 
 
 def same_file(file: Any, target: Path) -> bool:
@@ -78,7 +79,7 @@ def same_file(file: Any, target: Path) -> bool:
 
 
 def load_schemas() -> Any:
-    """`dashboard/schemas.py` by file path: reuse a module already loaded from it, else load it once.
+    """The `dashboard/schemas/` package by file path: reuse one already loaded from it, else load it once.
 
     Path-based so it works however the API module was imported (`dashboard.plugin_api`, a file spec, or Hermes).
     """
@@ -86,7 +87,8 @@ def load_schemas() -> Any:
         if mod is not None and same_file(getattr(mod, "__file__", None), SCHEMAS_PATH):
             return mod
     name = "factonio_dashboard_schemas_" + hashlib.sha256(str(SCHEMAS_PATH).encode("utf-8")).hexdigest()[:16]
-    spec = importlib.util.spec_from_file_location(name, SCHEMAS_PATH)
+    spec = importlib.util.spec_from_file_location(name, SCHEMAS_PATH,
+                                                  submodule_search_locations=[str(SCHEMAS_PACKAGE)])
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not load dashboard schemas from {SCHEMAS_PATH}")
     module = importlib.util.module_from_spec(spec)
@@ -94,7 +96,8 @@ def load_schemas() -> Any:
     try:
         spec.loader.exec_module(module)
     except BaseException:
-        sys.modules.pop(name, None)
+        for loaded in [n for n in sys.modules if n == name or n.startswith(name + ".")]:
+            sys.modules.pop(loaded, None)
         raise
     return module
 

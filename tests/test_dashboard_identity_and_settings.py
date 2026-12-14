@@ -951,7 +951,8 @@ class TestStatusCapabilitiesAndSchemas(unittest.TestCase):
 
         from dashboard import plugin_api
 
-        schemas_path = (PLUGIN_ROOT / "dashboard" / "schemas.py").resolve()
+        package = (PLUGIN_ROOT / "dashboard" / "schemas").resolve()
+        schemas_path = package / "__init__.py"
         first = _load_plugin_api("factonio_test_schemas_api_a")
         second = _load_plugin_api("factonio_test_schemas_api_b")
         self.assertIs(first._schemas, second._schemas)
@@ -963,10 +964,14 @@ class TestStatusCapabilitiesAndSchemas(unittest.TestCase):
             self.assertIs(sys.modules[fresh._schemas.__name__], fresh._schemas)
             self.assertEqual(Path(fresh._schemas.__file__).resolve(), schemas_path)
             self.assertEqual(fresh._schemas.API_VERSION, 1)
+        modules = sorted(package.glob("*.py"))
+        nodes = [n for p in modules for n in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
+                 if isinstance(n, (ast.Import, ast.ImportFrom))]
+        relative = {n.module for n in nodes if isinstance(n, ast.ImportFrom) and n.level}
         roots = {(n.module if isinstance(n, ast.ImportFrom) else a.name).split(".")[0]
-                 for n in ast.walk(ast.parse(schemas_path.read_text(encoding="utf-8")))
-                 if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        self.assertEqual(roots, {"typing", "pydantic"})
+                 for n in nodes if not (isinstance(n, ast.ImportFrom) and n.level) for a in n.names}
+        self.assertEqual(roots, {"typing", "pydantic"})  # stdlib typing + Pydantic only: no factonio, no fastapi
+        self.assertLessEqual(relative, {p.stem for p in modules} - {"__init__"}, "relative imports stay in the package")
 
 
 class TestRepoViewsConfigReads(unittest.TestCase):

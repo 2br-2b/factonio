@@ -1,19 +1,32 @@
 """Pydantic wire schemas of the dashboard API, the single source of `src/desktop/types/api.generated.ts`.
 
 Stdlib + Pydantic only (no `factonio`, no `fastapi`): `dashboard/plugin_api.py` and `tools/generate_api_types.py`
-both load this file by path. Regenerate the TypeScript after any edit: `python3 tools/generate_api_types.py`.
+both load this package by path (`dashboard/schemas/__init__.py`); its modules import each other relatively only.
+`__all__` here lists every exported model. Regenerate the TypeScript after any edit:
+`python3 tools/generate_api_types.py`.
 """
 
 from typing import Any, Final, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import ConfigDict, Field, ValidationInfo, field_validator, model_validator
+
+from .policy import (
+    DoctorCheckV2 as DoctorCheckV2, DoctorSummaryV2 as DoctorSummaryV2, ModelFieldV2 as ModelFieldV2,
+    OtlpEndpointV2 as OtlpEndpointV2, PolicyDefaultsV2 as PolicyDefaultsV2, PolicyFieldsV2 as PolicyFieldsV2,
+    PolicyFieldV2 as PolicyFieldV2, PolicyResponse as PolicyResponse, ResourcesPolicyV2 as ResourcesPolicyV2,
+    ResourcesWriteResponseV2 as ResourcesWriteResponseV2, SharedResourceV2 as SharedResourceV2,
+    TelemetryPolicyV2 as TelemetryPolicyV2, VerifyPanelMemberV2 as VerifyPanelMemberV2, VerifyPanelV2 as VerifyPanelV2,
+    WatchdogPolicyV2 as WatchdogPolicyV2,
+)
+from .wire import Wire as _Wire
 
 __all__ = [
     "API_VERSION", "StatusResponse", "ActionDescriptor", "ActionInputV2", "ActionV2", "V2ErrorDetail", "V2Error",
     "TaxonomyDecisionType", "TaxonomyResult", "TaxonomyEntry", "TaxonomyPhase", "TaxonomyResponse", "ChangeEvent",
     "EventsResponse", "PolicyFieldV2", "ModelFieldV2", "PolicyDefaultsV2", "RepoHarnessV2", "RepoV2", "ReposResponse",
     "VerifyPanelMemberV2", "VerifyPanelV2", "WatchdogPolicyV2", "OtlpEndpointV2", "TelemetryPolicyV2", "DoctorCheckV2",
-    "DoctorSummaryV2", "SharedResourceV2", "ResourcesPolicyV2", "ResourcesWriteResponseV2", "PolicyResponse", "LedgerItem", "LedgerFacets", "LedgerResponse", "TrailDecisionResponseV2",
+    "DoctorSummaryV2", "SharedResourceV2", "ResourcesPolicyV2", "ResourcesWriteResponseV2", "PolicyResponse",
+    "LedgerItem", "LedgerFacets", "LedgerResponse", "TrailDecisionResponseV2",
     "InsightsPassTally", "InsightsEscapes", "InsightsRetries", "InsightsBucket", "InsightsTile",
     "InsightsPhaseDuration", "InsightsResponse", "FramingV2", "UnitNeedRefV2", "FramingActiveV2", "FramingLatestV2",
     "FramingStepV2", "UnitSummaryV2", "WorkstreamNeedV2", "WorkstreamSummaryV2", "WorkstreamListResponse", "StageV2",
@@ -30,14 +43,6 @@ __all__ = [
 
 # Bumped only on an authorized breaking change; additive fields and capabilities keep it.
 API_VERSION: Final = 1
-
-_WIRE = ConfigDict(extra="forbid", strict=True)
-
-
-class _Wire(BaseModel):
-    """Base of every wire model: unknown keys are rejected and nothing is coerced."""
-
-    model_config = _WIRE
 
 
 def _non_blank(value: Optional[str], field: str) -> None:
@@ -258,61 +263,6 @@ class EventsResponse(_Wire):
 
 # --- /v2 repositories and policy ---------------------------------------------------------------------------------
 
-PolicySource = Literal["repo", "global", "default", "invalid"]
-
-
-class PolicyFieldV2(_Wire):
-    """One inheritable setting: the stored ``value`` at this level, the ``inherited`` one, the ``effective`` one and
-    where it comes from (precedence repo > global > default; ``invalid`` fails closed, ``ask`` for approval policies)."""
-
-    value: str | int | None
-    inherited: str | int | None
-    effective: str | int | None
-    source: PolicySource
-
-
-class ModelFieldV2(_Wire):
-    """One phase model: ``{value, inherited, effective, source}`` plus its vendor family, short model id and read-only
-    reasoning effort (a level or ``None``; ``reasoning_effort_source`` ``invalid`` when the stored value is rejected)."""
-
-    value: Optional[str]
-    inherited: Optional[str]
-    effective: Optional[str]
-    source: PolicySource
-    vendor: Optional[str]
-    model_short: Optional[str]
-    reasoning_effort: Optional[str]
-    reasoning_effort_source: PolicySource
-
-
-class _PolicyFieldsV2(_Wire):
-    """Every inheritable repository setting; the approval policies never resolve to ``auto`` by a fallback."""
-
-    merge_policy: PolicyFieldV2
-    merge_method: PolicyFieldV2
-    publish_policy: PolicyFieldV2
-    max_retries: PolicyFieldV2
-    gate_verify_on_ci: PolicyFieldV2
-    overlap_rebase_policy: PolicyFieldV2
-    default_rigor: PolicyFieldV2
-    design_provider: PolicyFieldV2
-    design_approval: PolicyFieldV2
-    o11y_check: PolicyFieldV2
-    flag_audit: PolicyFieldV2
-
-    @model_validator(mode="after")
-    def _never_auto_by_fallback(self) -> "_PolicyFieldsV2":
-        for name in ("merge_policy", "publish_policy", "design_approval"):
-            field = getattr(self, name)
-            if field.effective not in ("ask", "auto") or (field.source == "invalid" and field.effective != "ask"):
-                raise ValueError(f"{name} must resolve to ask or auto, and to ask when invalid")
-        return self
-
-
-class PolicyDefaultsV2(_PolicyFieldsV2):
-    """Every inheritable repository setting at the global level."""
-
-
 class RepoHarnessV2(_Wire):
     """`GET /v2/repos/{slug}/harness`: the live `.factonio/` command digest vs the owner-approved one (read-only)."""
 
@@ -338,7 +288,7 @@ class RepoHarnessV2(_Wire):
         return self
 
 
-class RepoV2(_PolicyFieldsV2):
+class RepoV2(PolicyFieldsV2):
     """`GET /v2/repos/{slug}`: one registered repository (never its checkout path), its settings first."""
 
     slug: str
@@ -357,81 +307,6 @@ class ReposResponse(_Wire):
 
     repos: list[RepoV2]
     defaults: PolicyDefaultsV2
-
-
-class VerifyPanelMemberV2(_Wire):
-    label: str; vendor: Optional[str]; model_short: Optional[str]; reasoning_effort: Optional[str]
-
-
-class VerifyPanelV2(_Wire):
-    source: PolicySource; valid: bool; warning: Optional[str]; advisories: list[str]; members: list[VerifyPanelMemberV2]
-
-
-class WatchdogPolicyV2(_Wire):
-    interval_minutes: int; stale_heartbeat_minutes: int; initial_progress_minutes: int
-
-
-class DoctorCheckV2(_Wire):
-    name: str; ok: bool
-
-
-class DoctorSummaryV2(_Wire):
-    """Path-free Doctor summary: no ``detail`` text."""
-
-    ok: bool; failing: list[str]; warnings_count: int; checks: list[DoctorCheckV2]
-
-
-class OtlpEndpointV2(_Wire):
-    """Global OTLP collector: ``value`` only when valid (an invalid one is never echoed), ``effective`` its traces URL."""
-
-    value: Optional[str]
-    effective: Optional[str]
-    source: Literal["global", "default", "invalid"]
-
-
-class TelemetryPolicyV2(_Wire):
-    """Trace export (OTLP), server-resolved and fail-closed: never a file path, an invalid endpoint or a header; only
-    the number of auth headers the env configures."""
-
-    otlp_export: PolicyFieldV2
-    otlp_endpoint: OtlpEndpointV2
-    file_sink: Literal["default", "custom", "invalid"]
-    sinks: list[Literal["file", "http"]]
-    auth_header_env: list[str]
-    auth_headers_configured: int
-    warnings: list[str]
-
-
-class SharedResourceV2(_Wire):
-    """One owner-configured shared resource: its slot names and live use from `resources.db`."""
-
-    name: str
-    slots: list[str]
-    in_use: int = Field(ge=0)
-    queued: int = Field(ge=0)
-
-
-class ResourcesPolicyV2(_Wire):
-    """`settings.resources` (no items and the validation ``error`` when it is invalid)."""
-
-    items: list[SharedResourceV2]
-    error: Optional[str]
-
-
-class ResourcesWriteResponseV2(_Wire):
-    """`PUT /v2/resources`: the saved shared resources."""
-
-    ok: Literal[True]
-    resources: ResourcesPolicyV2
-
-
-class PolicyResponse(_Wire):
-    """`GET /v2/policy`: global defaults, phase models, Verification Panel, precedence, watchdog, trace export, shared
-    resources, Doctor."""
-
-    defaults: PolicyDefaultsV2; phase_models: dict[str, ModelFieldV2]; verify_panel: VerifyPanelV2
-    precedence: list[str]; watchdog: WatchdogPolicyV2; telemetry: TelemetryPolicyV2; doctor: DoctorSummaryV2
-    resources: ResourcesPolicyV2
 
 
 class LedgerItem(_Wire):

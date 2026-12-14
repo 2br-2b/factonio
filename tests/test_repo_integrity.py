@@ -538,7 +538,9 @@ class TestCheckRepoProse(_TmpRepo):
         self.assertNotIn("Missing prose-checked doc", err.getvalue())
 
 
-API_TYPES_FILES = (apitypes.SCHEMAS_REL, apitypes.GENERATOR_REL, apitypes.OUTPUT_REL)
+API_TYPES_FILES = (*(p.relative_to(PLUGIN_ROOT).as_posix() for p in apitypes.schema_files(PLUGIN_ROOT)),
+                   apitypes.GENERATOR_REL, apitypes.OUTPUT_REL)
+SCHEMAS_INIT = f"{apitypes.SCHEMAS_REL}/__init__.py"
 
 
 class TestGeneratedApiTypes(_TmpRepo):
@@ -629,8 +631,8 @@ class TestGeneratedApiTypes(_TmpRepo):
         mutations = {
             "cannot read": lambda: self.out.unlink(),
             "body-sha256": lambda: self.out.write_bytes(original.replace(b"ok: boolean", b"ok: string")),
-            "inputs-sha256": lambda: (self.root / apitypes.SCHEMAS_REL).write_text(
-                (PLUGIN_ROOT / apitypes.SCHEMAS_REL).read_text(encoding="utf-8") + "# changed\n", encoding="utf-8"),
+            "inputs-sha256": lambda: (self.root / SCHEMAS_INIT).write_text(
+                (PLUGIN_ROOT / SCHEMAS_INIT).read_text(encoding="utf-8") + "# changed\n", encoding="utf-8"),
             "malformed generated header": lambda: self.out.write_bytes(original.replace(b"inputs-sha256: ", b"inputs-sha256:")),
         }
         for reason, mutate in mutations.items():
@@ -642,7 +644,7 @@ class TestGeneratedApiTypes(_TmpRepo):
                 self.assertIn(reason, errors[0])
                 self.assertIn("run python3 tools/generate_api_types.py", errors[0])
                 self.out.write_bytes(original)
-                (self.root / apitypes.SCHEMAS_REL).write_bytes((PLUGIN_ROOT / apitypes.SCHEMAS_REL).read_bytes())
+                (self.root / SCHEMAS_INIT).write_bytes((PLUGIN_ROOT / SCHEMAS_INIT).read_bytes())
         (self.root / apitypes.GENERATOR_REL).unlink()
         self.assertIn("cannot read", self.run_check()[0])
 
