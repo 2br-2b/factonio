@@ -24,7 +24,7 @@ from types import ModuleType
 from typing import Any, Callable, Iterable, Iterator, Optional, TypeVar
 
 from ..config.config import PLUGIN_ID, get_root_hermes_home_path
-from ..foundation.sqlite_store import immediate, init_guard, open_ro
+from ..foundation.sqlite_store import immediate, init_guard, open_ro, open_rw, read_snapshot, table_columns
 from ..foundation.vocabulary import contains_holdout_reference, trail_phase_filter_values
 
 SCHEMA_VERSION = "5"
@@ -415,7 +415,7 @@ def _schema_version(conn: sqlite3.Connection) -> int:
 def workstream_column(conn: sqlite3.Connection, table: str) -> str:
     """The physical Workstream column of ``table``: ``workstream``, or ``tenant`` on a pre-v4 store that a read-only
     query must read without migrating it."""
-    present = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+    present = table_columns(conn, table, strict=True)
     return LEGACY_WORKSTREAM_COLUMN if LEGACY_WORKSTREAM_COLUMN in present and "workstream" not in present else "workstream"
 
 
@@ -425,7 +425,7 @@ def row_workstream(row: Any) -> Any:
 
 
 def _rename_legacy_snapshot_columns(conn: sqlite3.Connection) -> None:
-    present = {str(row[1]) for row in conn.execute("PRAGMA table_info(metric_snapshots)")}
+    present = table_columns(conn, "metric_snapshots", strict=True)
     for legacy, canonical in SNAPSHOT_LEGACY_COLUMNS.items():
         if legacy in present and canonical not in present:
             conn.execute(f"ALTER TABLE metric_snapshots RENAME COLUMN {legacy} TO {canonical}")
@@ -480,10 +480,8 @@ def _initialized(conn: sqlite3.Connection) -> bool:
 def open_store(path: Path) -> sqlite3.Connection:
     """One read-write connection (WAL, busy timeout, FKs), initializing/migrating a fresh store."""
     busy_ms = busy_timeout_ms()
-    conn = sqlite3.connect(str(path), timeout=busy_ms / 1000)
+    conn = open_rw(path, busy_ms=busy_ms, autocommit=False)
     try:
-        conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout={busy_ms}")
         conn.execute("PRAGMA foreign_keys=ON")
         if _initialized(conn):
             return conn
@@ -528,21 +526,8 @@ def query_trail_ro(path: Path, *, immutable: bool = False) -> sqlite3.Connection
     return conn
 
 
-@contextmanager
-def read_trail_snapshot(conn: Optional[sqlite3.Connection]) -> Iterator[None]:
-    """Hold one deferred read transaction on ``conn`` so paired reads see one committed `trail.db` revision.
-
-    Always rolled back on exit (reads only); a ``None`` connection or one already in a transaction is a no-op.
-    """
-    if conn is None or conn.in_transaction:
-        yield
-        return
-    conn.execute("BEGIN")
-    try:
-        yield
-    finally:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
+# Callers pair `trail.db` reads under this name; the mechanics are shared with every store.
+read_trail_snapshot = read_snapshot
 
 
 def trail_db_exists(path: Path) -> bool:

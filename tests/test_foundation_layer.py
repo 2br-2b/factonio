@@ -609,14 +609,9 @@ class TestStoreKanban(unittest.TestCase):
             self.assertEqual(query_workstream_cards(db, workstream="t2", conn=shared)[1][0]["status"], "archived")
             self.assertNotIn("session_id", query_workstreams_cards(db, workstreams=["t1"])[1]["t1"][0])
             self.assertEqual(shared.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 4, "reused conn stays open")
-            with read_snapshot(shared):
+            with read_snapshot(shared):  # a query on a lent connection joins the caller's snapshot
+                query_workstreams_cards(db, workstreams=["t1"], conn=shared)
                 self.assertTrue(shared.in_transaction)
-                with read_snapshot(shared):  # nested: reuses the outer transaction
-                    query_workstreams_cards(db, workstreams=["t1"], conn=shared)
-                self.assertTrue(shared.in_transaction)
-            self.assertFalse(shared.in_transaction)
-            with self.assertRaises(RuntimeError), read_snapshot(shared):
-                raise RuntimeError
             self.assertFalse(shared.in_transaction)
             shared.close()
             self.assertEqual(query_workstreams_cards(db, workstreams=[]), ("ok", {}, {}))
@@ -629,15 +624,10 @@ class TestStoreKanban(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "workstreams must be strings"):
                 query_workstreams_cards(db, workstreams=["t1", []])  # type: ignore[list-item]
 
-    def test_table_columns_and_select_list(self):
-        from factonio.foundation.store_kanban import select_list, table_columns
+    def test_select_list_fills_missing_columns_with_null(self):
+        from factonio.foundation.store_kanban import select_list
 
-        conn = sqlite3.connect(":memory:")
-        conn.execute("CREATE TABLE t (a, b)")
-        self.assertEqual(table_columns(conn, "t"), {"a", "b"})
-        self.assertEqual(table_columns(conn, "missing"), set())
         self.assertEqual(select_list(("a", "c"), {"a", "b"}), "a, NULL AS c")
-        conn.close()
 
     def test_hermes_tenant_contract_translates_to_workstream(self):
         from hermes_cli.kanban_db_connect import connect_closing

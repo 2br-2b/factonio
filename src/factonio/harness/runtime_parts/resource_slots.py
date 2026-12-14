@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
 from ...config.config import PLUGIN_ID, get_root_hermes_home_path, resolve_host_resources
-from ...foundation.sqlite_store import immediate, init_guard, open_ro
+from ...foundation.sqlite_store import ensure_schema, immediate, open_ro, open_rw
 
 DB_NAME = "resources.db"
 RESOURCE_ENV_PREFIX = "FACTONIO_RESOURCE_"
@@ -96,24 +96,17 @@ def _alive(pid: int, token: Optional[str]) -> bool:
 
 
 def _connect(path: Path) -> sqlite3.Connection:
-    """Writable connection; the WAL switch and schema run once per process and file, under `init_guard`. An empty
-    file (just created, or deleted and recreated while this process runs) is set up again."""
+    """Writable connection to a private (``0600``) store whose schema is set up once per process under the shared guard."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not path.exists():
         os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
-    conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+    conn = open_rw(path, busy_ms=BUSY_TIMEOUT_MS)
     try:
-        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-        key = str(path.resolve())
-        if key not in _INITIALIZED or path.stat().st_size == 0:
-            with init_guard(path, _INIT_LOCK, time.monotonic() + BUSY_TIMEOUT_MS / 1000, sqlite3.OperationalError):
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.executescript(SCHEMA_SQL)
-            _INITIALIZED.add(key)
-    except (OSError, sqlite3.Error):
+        ensure_schema(conn, path, SCHEMA_SQL, ready=_INITIALIZED, thread_lock=_INIT_LOCK,
+                      deadline=time.monotonic() + BUSY_TIMEOUT_MS / 1000, on_timeout=sqlite3.OperationalError)
+    except BaseException:
         conn.close()
         raise
-    conn.row_factory = sqlite3.Row
     return conn
 
 

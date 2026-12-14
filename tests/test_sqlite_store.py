@@ -11,7 +11,9 @@ import unittest
 from pathlib import Path
 from typing import Iterator
 
-from factonio.foundation.sqlite_store import immediate, init_guard, open_ro, sqlite_idle
+from factonio.foundation.sqlite_store import (
+    ensure_schema, has_table, immediate, init_guard, open_ro, open_rw, read_snapshot, sqlite_idle, table_columns,
+)
 
 _FAST_S = 1.0
 
@@ -160,6 +162,99 @@ class TestInitGuard(unittest.TestCase):
             self.assertFalse(lock.locked())
             with open(path.with_name("store.db.lock"), "a") as fh:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+
+class TestOpenRw(unittest.TestCase):
+    def test_autocommit_by_default_with_rows_by_name_and_the_busy_timeout(self):
+        with _db() as path, contextlib.closing(open_rw(path, busy_ms=1234)) as conn:
+            self.assertIsNone(conn.isolation_level)
+            self.assertEqual(conn.execute("PRAGMA busy_timeout").fetchone()[0], 1234)
+            self.assertEqual(conn.execute("SELECT v FROM t").fetchone()["v"], 1)
+            conn.execute("INSERT INTO t VALUES (2)")
+            self.assertEqual(_values(path), [1, 2])
+
+    def test_deferred_transactions_when_not_autocommit(self):
+        with _db() as path, contextlib.closing(open_rw(path, busy_ms=100, autocommit=False)) as conn:
+            conn.execute("INSERT INTO t VALUES (2)")
+            self.assertTrue(conn.in_transaction)
+            conn.rollback()
+            self.assertEqual(_values(path), [1])
+
+
+_SCHEMA = "CREATE TABLE IF NOT EXISTS s (v INTEGER);"
+
+
+class TestEnsureSchema(unittest.TestCase):
+    def _ensure(self, conn: sqlite3.Connection, path: Path, ready: set[str], lock: threading.Lock) -> None:
+        ensure_schema(conn, path, _SCHEMA, ready=ready, thread_lock=lock, deadline=time.monotonic() + 1,
+                      on_timeout=TimeoutError)
+
+    def test_sets_up_wal_and_the_schema_once_per_process_and_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, ready, lock = Path(tmp) / "new.db", set(), threading.Lock()
+            with contextlib.closing(open_rw(path, busy_ms=100)) as conn:
+                self._ensure(conn, path, ready, lock)
+                self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+                self.assertTrue(has_table(conn, "s"))
+            self.assertEqual(ready, {str(path.resolve())})
+            with contextlib.closing(open(path.with_name("new.db.lock"), "a")) as fh, \
+                    contextlib.closing(open_rw(path, busy_ms=100)) as conn:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                self._ensure(conn, path, ready, lock)  # ready: never waits on the held setup lock
+
+    def test_an_emptied_file_is_set_up_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, ready, lock = Path(tmp) / "new.db", set(), threading.Lock()
+            with contextlib.closing(open_rw(path, busy_ms=100)) as conn:
+                self._ensure(conn, path, ready, lock)
+            for leftover in (path, path.with_name("new.db-wal"), path.with_name("new.db-shm")):
+                leftover.unlink(missing_ok=True)
+            with contextlib.closing(open_rw(path, busy_ms=100)) as conn:
+                self._ensure(conn, path, ready, lock)
+                self.assertTrue(has_table(conn, "s"))
+
+    def test_a_held_setup_lock_times_out_and_marks_nothing_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, ready, lock = Path(tmp) / "new.db", set(), threading.Lock()
+            with contextlib.closing(open_rw(path, busy_ms=100)) as conn, lock:
+                with self.assertRaises(TimeoutError):
+                    ensure_schema(conn, path, _SCHEMA, ready=ready, thread_lock=lock,
+                                  deadline=time.monotonic() + 0.05, on_timeout=TimeoutError)
+            self.assertEqual(ready, set())
+
+
+class TestReadHelpers(unittest.TestCase):
+    def test_read_snapshot_holds_one_read_transaction_and_always_rolls_back(self):
+        with _db() as path, contextlib.closing(sqlite3.connect(path, isolation_level=None)) as conn:
+            with read_snapshot(conn):
+                self.assertTrue(conn.in_transaction)
+                with read_snapshot(conn):  # nested: joins the outer snapshot
+                    self.assertTrue(conn.in_transaction)
+                self.assertTrue(conn.in_transaction)
+            self.assertFalse(conn.in_transaction)
+            with self.assertRaises(_Boom), read_snapshot(conn):
+                raise _Boom
+            self.assertFalse(conn.in_transaction)
+            with read_snapshot(None):
+                pass
+
+    def test_table_columns_and_has_table(self):
+        with _db() as path, contextlib.closing(sqlite3.connect(path)) as conn:
+            self.assertEqual(table_columns(conn, "t"), {"v"})
+            self.assertEqual(table_columns(conn, "absent"), set())
+            self.assertEqual((has_table(conn, "t"), has_table(conn, "absent")), (True, False))
+
+    def test_a_corrupt_store_reads_as_empty_columns_unless_strict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            garbage = Path(tmp) / "garbage.db"
+            garbage.write_bytes(b"not sqlite" * 50)
+            with contextlib.closing(sqlite3.connect(garbage)) as conn:
+                self.assertEqual(table_columns(conn, "t"), set())
+                with self.assertRaises(sqlite3.DatabaseError):
+                    table_columns(conn, "t", strict=True)
+                with self.assertRaises(sqlite3.DatabaseError):
+                    has_table(conn, "t")
 
 
 if __name__ == "__main__":

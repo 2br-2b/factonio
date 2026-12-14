@@ -589,8 +589,7 @@ def _runs(conn: sqlite3.Connection, names: Sequence[str]) -> dict[str, list[tupl
 
 
 def _start_whys(conn: Optional[sqlite3.Connection], names: Sequence[str]) -> dict[str, str]:
-    if conn is None or not names or conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = "
-                                                 "'decisions'").fetchone() is None:
+    if conn is None or not names or not has_table(conn, "decisions"):
         return {}
     col = trail.workstream_column(conn, "decisions")
     rows = chunked_in_query(conn, f"SELECT {col}, why FROM decisions WHERE decision = 'start_workstream' AND {col} "

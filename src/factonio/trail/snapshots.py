@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from ..foundation.sqlite_store import has_table
 from ..foundation.vocabulary import canonical_or_legacy
 from .store import (
     DEFAULT_LIMIT,
@@ -249,8 +250,7 @@ def _snapshot_store(db_path: Optional[Path]) -> Optional[Path]:
 
 def _has_snapshot_table(conn: sqlite3.Connection) -> bool:
     """A pre-v2 store has no `metric_snapshots` yet; read paths never migrate it, they read it as empty."""
-    sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metric_snapshots'"
-    return conn.execute(sql).fetchone() is not None
+    return has_table(conn, "metric_snapshots")
 
 
 def _snapshot_where(conn: sqlite3.Connection, f: Mapping[str, Any]) -> tuple[str, list[Any]]:

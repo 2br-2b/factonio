@@ -13,13 +13,16 @@ import os
 import re
 import sqlite3
 import stat
-from contextlib import closing, contextmanager
+from contextlib import closing
 from pathlib import Path
 from collections.abc import Mapping
-from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, Union
+from typing import Any, Callable, Iterable, Optional, Sequence, Union
 
 from .sqlite_store import open_ro
-from .sqlite_store import sqlite_idle as sqlite_idle  # re-export for callers
+# Re-exported for callers that read `kanban.db` through this module.
+from .sqlite_store import (
+    has_table as has_table, read_snapshot as read_snapshot, sqlite_idle as sqlite_idle, table_columns as table_columns,
+)
 from .vocabulary import INACTIVE_CARD_STATUSES as INACTIVE_CARD_STATUSES  # re-export for callers
 from .vocabulary import REASONING_EFFORT_LEVELS, WORKER_PROFILE, canonical_or_legacy, contains_holdout_reference
 
@@ -116,34 +119,6 @@ def chunked_in_query(
         sql = sql_template.format(placeholders=",".join("?" for _ in chunk))
         rows.extend(conn.execute(sql, [*prefix_params, *chunk, *suffix_params]).fetchall())
     return rows
-
-
-@contextmanager
-def read_snapshot(conn: Optional[sqlite3.Connection]) -> Iterator[None]:
-    """Hold one deferred read transaction on ``conn`` so every read inside sees one committed WAL revision.
-
-    Always rolled back on exit (reads only); a ``None`` connection or one already inside a transaction is a no-op.
-    """
-    if conn is None or conn.in_transaction:
-        yield
-        return
-    conn.execute("BEGIN")
-    try:
-        yield
-    finally:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-
-
-def table_columns(conn: sqlite3.Connection, table: str, *, strict: bool = False) -> set[str]:
-    """Column names of ``table`` (empty when it does not exist). An unreadable or corrupt database also reads as
-    empty, unless ``strict`` propagates its `sqlite3.Error` (callers that must fail closed)."""
-    try:
-        return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-    except sqlite3.Error:
-        if strict:
-            raise
-        return set()
 
 
 def select_list(wanted: tuple[str, ...], available: set[str]) -> str:

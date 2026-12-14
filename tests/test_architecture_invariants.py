@@ -347,6 +347,13 @@ class TestSingleSources(unittest.TestCase):
         # Every read-only SQLite URI comes from `sqlite_store.open_ro`; every `kanban.db` opener is `store_kanban.py`.
         holders = sorted(m for m in MODULES if "?mode=ro" in _source(m))
         self.assertEqual(holders, ["foundation.sqlite_store"])
+        # Table introspection and store setup live in `sqlite_store` too (`table_columns`, `has_table`,
+        # `ensure_schema`); a store adds its schema and queries, never another copy of these. `trail.store` sets up
+        # its own WAL because it migrates under the same `init_guard` and checks readiness by schema version.
+        for needle, holders in (("PRAGMA table_info", ["foundation.sqlite_store"]),
+                                ("FROM sqlite_master WHERE type = 'table'", ["foundation.sqlite_store"]),
+                                ("PRAGMA journal_mode=WAL", ["foundation.sqlite_store", "trail.store"])):
+            self.assertEqual(sorted(m for m in MODULES if needle in _source(m)), holders, needle)
         self.assertIn('f"{path.resolve().as_uri()}?mode=ro"', _source("foundation.sqlite_store"))
         self.assertIn("open_ro(path", _source("foundation.store_kanban"))
         raw_uri = [m for m in MODULES if re.search(r"""f["']file:""", _source(m))]

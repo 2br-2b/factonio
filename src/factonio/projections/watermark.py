@@ -30,6 +30,7 @@ from ..config.config import get_root_hermes_home_path, repos_store_path
 from ..foundation.store_kanban import (
     KANBAN_WORKSTREAM_COLUMN,
     chunked_in_query,
+    has_table as has_table,  # re-exported to the other projections
     open_kanban_ro,
     resolve_kanban_db_path,
     sqlite_idle,
@@ -172,10 +173,6 @@ def host_roots(registry: Mapping[str, Any]) -> tuple[str, ...]:
             path = os.path.expanduser(value.strip())
             roots.update(r for p in (path, os.path.realpath(path)) if len(r := p.rstrip("/\\")) > 1)
     return tuple(sorted(roots))
-
-
-def has_table(conn: sqlite3.Connection, table: str) -> bool:
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is not None
 
 
 def kanban_max_event_id(conn: Optional[sqlite3.Connection]) -> int:

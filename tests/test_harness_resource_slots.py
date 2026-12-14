@@ -274,7 +274,7 @@ class TestSlotStore(unittest.TestCase):
         from factonio.harness.runtime_parts import resource_slots as rs
 
         caps = {"browser": ("0",)}
-        with isolated_hermes_home(), mock.patch.object(rs, "init_guard", wraps=sqlite_store.init_guard) as guard:
+        with isolated_hermes_home(), mock.patch.object(sqlite_store, "init_guard", wraps=sqlite_store.init_guard) as guard:
             for _ in range(2):
                 with rs.hold_resources({"browser": 1}, {"hook": "e2e", "repo": "svc"}, capacities_fn=lambda: caps):
                     pass

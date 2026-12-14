@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from ..foundation.git_cli import git_err
-from ..foundation.store_kanban import open_kanban_ro, resolve_kanban_db_path
+from ..foundation.store_kanban import open_kanban_ro, resolve_kanban_db_path, table_columns
 from ..foundation.validators import normalize_repo
 from ..foundation.vocabulary import INACTIVE_CARD_STATUSES
 
@@ -97,7 +97,7 @@ def query_active_cards(
         return [], (f"{kanban_db_path} is missing or not a regular file" if required else None)
     try:
         with closing(conn):
-            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            cols = table_columns(conn, "tasks", strict=True)
             if not {"id", "status"} <= cols:
                 return [], f"{kanban_db_path} has no tasks(id, status) table"
             select = ", ".join(c if c in cols else f"NULL AS {c}"

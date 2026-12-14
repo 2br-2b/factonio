@@ -24,6 +24,7 @@ from ..foundation.store_kanban import (
     KANBAN_WORKSTREAM_COLUMN,
     WORKSTREAM_SELECT,
     chunked_in_query,
+    has_table,
     open_kanban_ro,
     resolve_kanban_db_path,
     select_list,
@@ -238,11 +239,6 @@ def _db_path(db_path: Optional[Path], board: Optional[str]) -> Path:
     return Path(db_path) if db_path is not None else resolve_kanban_db_path(board)
 
 
-def _has_table(conn: sqlite3.Connection, name: str) -> bool:
-    # Unlike `table_columns`, this raises on a corrupt file instead of reading it as empty.
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
-
-
 def _read_worker_cards(db_path: Path, *, workstream: Optional[str]) -> Optional[list[tuple[dict[str, Any], list[dict[str, Any]]]]]:
     """Strict read-only ``(task, runs)`` pairs of ``WORKER_PROFILE`` cards; ``None`` when ``kanban.db`` is absent.
 
@@ -252,7 +248,7 @@ def _read_worker_cards(db_path: Path, *, workstream: Optional[str]) -> Optional[
     if conn is None:
         return None
     with closing(conn):
-        if not _has_table(conn, "tasks"):
+        if not has_table(conn, "tasks"):
             return []
         cols = select_list(_TASK_COLUMNS, table_columns(conn, "tasks"))
         where, params = "assignee = ?", [WORKER_PROFILE]
@@ -260,7 +256,7 @@ def _read_worker_cards(db_path: Path, *, workstream: Optional[str]) -> Optional[
             where, params = where + f" AND {KANBAN_WORKSTREAM_COLUMN} = ?", [*params, workstream]
         tasks = [dict(r) for r in conn.execute(f"SELECT {cols} FROM tasks WHERE {where}", params).fetchall()]
         runs: dict[str, list[dict[str, Any]]] = {}
-        if tasks and _has_table(conn, "task_runs"):
+        if tasks and has_table(conn, "task_runs"):
             for r in chunked_in_query(
                 conn, "SELECT task_id, metadata FROM task_runs WHERE task_id IN ({placeholders}) ORDER BY id ASC",
                 [t["id"] for t in tasks],
