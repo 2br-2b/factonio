@@ -8029,6 +8029,10 @@ function CheckList({ ctx, checks }) {
         /* @__PURE__ */ jsxs32("span", {
           className: "fc2-ck-x",
           children: [
+            c.status_text ? /* @__PURE__ */ jsx36("span", {
+              "data-role": "check-status",
+              children: c.status_text
+            }, "w") : null,
             c.duration_seconds == null ? null : /* @__PURE__ */ jsx36("span", {
               children: fmtDur(c.duration_seconds)
             }, "d"),
@@ -9057,6 +9061,11 @@ function CheckRow({ ctx, check }) {
           }, "c")
         ]
       }, "n"),
+      check.status_text ? /* @__PURE__ */ jsx38("span", {
+        className: "fc2-help",
+        "data-role": "check-status",
+        children: check.status_text
+      }, "w") : null,
       check.url ? /* @__PURE__ */ jsx38("button", {
         type: "button",
         className: "fc2-link",

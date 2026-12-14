@@ -89,6 +89,7 @@ function CheckRow({ ctx, check }: { ctx: PluginContext; check: CheckV2 }) {
       <span key="g" className="fc2-help">{check.group}</span>
       <code key="c" className="fc2-mono">{check.name}</code>
     </span>
+    {check.status_text ? <span key="w" className="fc2-help" data-role="check-status">{check.status_text}</span> : null}
     {check.url ? <button key="u" type="button" className="fc2-link" data-action="open-run" onClick={() => openExternalUrl(ctx, check.url ?? '')}>{'Open the run'}</button> : null}
     {check.repro_command ? <CopyCommand key="r" ctx={ctx} command={check.repro_command} what="repro command" /> : null}
   </li>

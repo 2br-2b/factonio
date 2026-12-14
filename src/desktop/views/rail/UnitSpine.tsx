@@ -92,6 +92,7 @@ function CheckList({ ctx, checks }: { ctx: PluginContext; checks: readonly Check
       <StateGlyph key="g" state={c.state} label={`${c.name} ${stageStateWord(c.state)}`} />
       <code key="n" className="fc2-mono">{c.name}</code>
       <span key="x" className="fc2-ck-x">
+        {c.status_text ? <span key="w" data-role="check-status">{c.status_text}</span> : null}
         {c.duration_seconds == null ? null : <span key="d">{fmtDur(c.duration_seconds)}</span>}
         {c.url ? <button key="u" type="button" className="fc2-link" data-action="open-run" onClick={() => openExternalUrl(ctx, c.url ?? '')}>{'Open the run'}</button> : null}
       </span>
