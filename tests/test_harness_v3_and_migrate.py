@@ -1894,7 +1894,7 @@ class TestReportSchema(unittest.TestCase):
                 "mutation_proof": {"command": "y", "verified_commit": "a" * 40}, "trace_config": "t.json"}
         self.assertEqual(sorted(hs.validate_hooks([full])[0]), sorted(full))
         self.assertEqual(set(hs.HOOK_KEYS), {"name", "kind", "command", "optional", "timeout", "description",
-                                              "report", "exclusive", *hs.HOOK_META_KEYS})
+                                              "report", "exclusive", "resources", *hs.HOOK_META_KEYS})
 
     def test_invalid_report_configs_are_schema_errors(self) -> None:
         bad: list[tuple[Any, str]] = [

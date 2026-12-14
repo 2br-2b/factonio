@@ -259,8 +259,9 @@ HOOK_META_KEYS: tuple[str, ...] = tuple(dict.fromkeys(
 
 
 # Hook keys only a schema-v3 harness.json may declare (`hook_report_version_errors`); `exclusive` is a scheduling hint
-# (`runtime.hook_schedule`), outside the approval digest and gate-loosening checks.
-V3_ONLY_HOOK_KEYS: tuple[str, ...] = ("report", "exclusive")
+# (`runtime.hook_schedule`), outside the approval digest and gate-loosening checks; `resources` claims shared host slots
+# (`resource_slots`), outside the approval digest, and lowering a committed claim is gate loosening.
+V3_ONLY_HOOK_KEYS: tuple[str, ...] = ("report", "exclusive", "resources")
 
 
 # Every key a hook may declare: any other key is rejected rather than silently dropped, so a gate a newer Factonio

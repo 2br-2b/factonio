@@ -20,7 +20,7 @@ from ..foundation.registries import (
 from ..foundation.validators import (
     CACHE_DIR_PLACEHOLDER, TOOLKIT_TOOL_RE as TOOLKIT_TOOL_RE, validate_cache_env, validate_dep_cache,
     validate_container_abs_path, validate_full_sha, validate_manifest_cache_env, validate_regenerable_dirs,
-    validate_unit_slug,
+    validate_resource_claims, validate_unit_slug,
 )
 from ..foundation.vocabulary import (
     DEPRECATED_HOOK_KINDS, GAP_IDS, HOLDOUT_REDACTED, HOOK_KINDS as HOOK_KINDS, V4_ONLY_HOOK_KINDS, is_utf8_text,
@@ -119,6 +119,8 @@ def _validate_single_hook(raw: Any, idx: int, seen: set[str]) -> dict[str, Any]:
         hook["description"] = str(raw["description"])
     if hook_flag(raw, idx, "exclusive"):  # an explicit `false` normalizes away: such hooks stay byte-identical
         hook["exclusive"] = True
+    if "resources" in raw:
+        hook["resources"] = validate_resource_claims(raw["resources"], f"hooks[{idx}] ({name}).resources")
     reject_unknown_hook_keys(raw, f"hooks[{idx}] ({name})")
     hook.update(validate_hook_metadata(raw, kind, f"hooks[{idx}] ({name})"))
     if "report" in raw:
