@@ -181,7 +181,7 @@ The `/factonio` page has four tabs: **Work**, **Ledger**, **Insights** and **Set
 - `PATCH /repos/{slug}` sends only changed fields. Background refreshes keep edits, and closing with unsaved ones asks first.
 - **Harness status** (`?repo=<slug>&harness=1`) is a read-only drawer (approval, live vs approved digest, commands, diff, approve / revoke) that sends no request on open.
 - **Run audit** adds one `harness_audit` Ledger row.
-- **Factory policy & Doctor** (`?section=policy`, from `GET /v2/policy`) shows defaults, phase models, the Verification Panel, watchdog timings and the Doctor, read-only.
+- **Factory policy & Doctor** (`?section=policy`, from `GET /v2/policy`) shows defaults, phase models, the Verification Panel, watchdog timings and the Doctor, read-only. Its **Shared resources** card lists each resource's slot names with live in-use and queued counts, and **Edit** saves them through `PUT /v2/resources` (owner-only). When the first slot is a whole number, **Autofill** numbers the later slots up from it (`1000`, `1001`, `1002`, …) and **Undo autofill** restores them until the next slot edit.
 - Settings → Plugins → Factonio renders it with a `Repositories ↗` link back.
 - `default_branch` and `generated_rebuild_command` are set with `hermes factonio update`.
 

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Badge } from '../../components/Badge'
 import type { PolicyDefaultsV2, PolicyFieldV2 } from '../../types/api.generated'
 
@@ -69,4 +70,15 @@ export function PolicyList({ fields, level }: { fields: PolicyDefaultsV2; level:
       <dd key="d"><PolicyValue field={field} level={level} /></dd>
     </div>)}
   </dl>
+}
+
+/** One titled policy card; `aside` sits beside the title (a badge or a button). */
+export function Section({ id, title, aside, children }: { id: string; title: string; aside?: ReactNode; children: ReactNode }) {
+  return <section className="fc2-card" aria-labelledby={id} data-section={id}>
+    <div key="h" className="fc2-card-head">
+      <h3 key="t" id={id} className="fc2-card-t">{title}</h3>
+      {aside}
+    </div>
+    {children}
+  </section>
 }

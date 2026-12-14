@@ -11,7 +11,8 @@ import { KeyValue } from '../../components/KeyValue'
 import { ScreenState } from '../../components/ScreenState'
 import { DEFAULT_AUX_MODEL_ROUTE, plural } from '../../pure/formatters'
 import type { DoctorSummaryV2, ModelFieldV2, OtlpEndpointV2, PolicyResponse, TelemetryPolicyV2, VerifyPanelV2, WatchdogPolicyV2 } from '../../types/api.generated'
-import { PolicyList, PolicyValue } from './policyFields'
+import { PolicyList, PolicyValue, Section } from './policyFields'
+import { ResourcesSection } from './ResourcesSection'
 
 export const POLICY_KEY = v2Key('policy')
 
@@ -19,16 +20,6 @@ const LEVEL_LABEL: Readonly<Record<string, string>> = { repo: 'Repository', glob
 
 /** "Precedence: Repository → Factory policy → Built-in default", in the served order. */
 export const precedenceLine = (levels: readonly string[]) => `Precedence: ${levels.map(l => LEVEL_LABEL[l] ?? l).join(' → ')}`
-
-function Section({ id, title, aside, children }: { id: string; title: string; aside?: ReactNode; children: ReactNode }) {
-  return <section className="fc2-card" aria-labelledby={id} data-section={id}>
-    <div key="h" className="fc2-card-head">
-      <h3 key="t" id={id} className="fc2-card-t">{title}</h3>
-      {aside}
-    </div>
-    {children}
-  </section>
-}
 
 function PhaseModels({ models }: { models: Readonly<Record<string, ModelFieldV2>> }) {
   const rows = Object.entries(models)
@@ -135,6 +126,7 @@ function PolicyView({ ctx, data, onRecheck }: { ctx: PluginContext; data: Policy
     <Section key="panel" id="fc2-pv-h" title="Verification Panel" aside={panelBadge}><VerifyPanel panel={data.verify_panel} /></Section>,
     <Section key="watchdog" id="fc2-pw-h" title="Watchdog"><KeyValue rows={watchdogRows(data.watchdog)} /></Section>,
     <TraceExport key="telemetry" ctx={ctx} telemetry={data.telemetry} />,
+    <ResourcesSection key="resources" ctx={ctx} resources={data.resources} />,
     <Doctor key="doctor" doctor={data.doctor} onRecheck={onRecheck} />,
   ]
 }
