@@ -42,7 +42,10 @@ class TestVocabularyAliases(unittest.TestCase):
         self.assertEqual(vocabulary.PHASES, ("define", "design", "build", "verify", "watchdog", "summary"))
         self.assertEqual(vocabulary.VERIFY_PHASES, frozenset({"verify-code", "verify-behavior"}))
         self.assertEqual(vocabulary.CARD_PHASES,
-                         ("define", "design", "build", "verify-code", "verify-behavior", "verify-formal"))
+                         ("define", "design", "build", "verify-code", "verify-behavior", "verify-formal",
+                          "verify-specialist"))
+        self.assertEqual(vocabulary.SPECIALIST_PHASE, "verify-specialist")
+        self.assertNotIn(vocabulary.SPECIALIST_PHASE, vocabulary.VERIFY_PHASES)
         self.assertIn("build", vocabulary.TRAIL_PHASES)
         self.assertNotIn("implement", vocabulary.TRAIL_PHASES)
 
@@ -895,7 +898,7 @@ class TestCliAlias(unittest.TestCase):
         expected = {"add", "update", "edit", "remove", "list", "models", "trail", "eval", "metrics", "status", "verify"}
         self.assertTrue(expected <= set(_Cli().subcommands()))
         source = (PLUGIN_ROOT / "src/factonio/entrypoints/commands.py").read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"\badd_parser\(", source)), 27)
+        self.assertEqual(len(re.findall(r"\badd_parser\(", source)), 28)
 
     def test_help_text_uses_glossary_terms(self):
         cli = _Cli()

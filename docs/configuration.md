@@ -116,6 +116,27 @@ hermes factonio edit owner/repo --merge-policy auto --json    # `edit` is an ali
 - An absent or invalid stored value reads as `off`. `/v2` reports them with `source` `repo`, `default` or `invalid`.
 - They are not clearable: `null`, `inherit` and other values fail with HTTP `422` and no write.
 
+## Specialist reviewers
+
+A Repository owner can name extra reviewers, each with a stable `id` and its own brief. They are stored in the Repository registry under the Hermes home (`repos.json`, key `specialist_reviewers`), never in a checkout or branch. This release only reads and reports the policy: `hermes factonio specialists list <repo> --json`. No supported surface writes it yet, and no Verify round, gate or countersign uses it yet.
+
+Stored fields (the key is absent when there are no reviewers):
+
+| Field | Rule |
+|---|---|
+| `id` | `^[a-z][a-z0-9-]{0,39}$`, unique in the list; never changes after creation |
+| `name` | One line, 1 to 80 characters, no control characters; display only |
+| `role` | `required` or `advisory` |
+| `brief` | 1 to 8000 characters; newline and tab are the only allowed control characters; it may not reference hidden verification scenarios |
+| `model` | `null` to inherit the Repository's resolved Code Check model, or `{"provider"?, "model", "reasoning_effort"?}` |
+
+- At most 8 reviewers. Unknown fields, a duplicate `id` or any rule above makes the whole stored policy invalid. `specialists list` then reports `valid: false` with the `error` and exits `1`.
+- `brief_sha256` is the SHA-256 of the brief's UTF-8 bytes.
+- `required_policy_revision` is the SHA-256 of the compact, key-sorted JSON of `{"v": 1, "required": [{"id", "brief_sha256", "model"}]}`, with the required reviewers sorted by `id`. It is `null` when no reviewer is `required`. Names, advisory reviewers and the resolved model never change it.
+- `policy_digest` is the SHA-256 of the compact, key-sorted JSON of the whole stored list. It only detects a concurrent edit.
+- A reviewer with `model: null` reports `model.selection: inherit` and the Code Check model in `resolved_model`. A chosen model reports `chosen`.
+- Specialist reviewer Cards have their own Card phase, `verify-specialist`, chosen by the `factonio:verify-specialist` skill and the `- Specialist reviewer:` header stamp, never by the Card title. They are never counted as a Code Check, Behavior Check or Verification Panel lane.
+
 ## Harness (schema v4)
 
 The `.factonio/` checks Factonio runs once you approve them ([Manual](https://factonio.omnim.ai/docs/learn/harness-and-gate-loosening/#what-the-harness-is)).

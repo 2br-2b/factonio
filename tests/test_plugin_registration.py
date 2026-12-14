@@ -66,7 +66,7 @@ class TestPluginRegistration(unittest.TestCase):
                 f"Missing aux tasks: {aux_keys}",
             )
 
-            # 2. All 8 bundled skills resolvable as `factonio:<name>`
+            # 2. All 9 bundled skills resolvable as `factonio:<name>`
             expected_skills = {
                 "factonio:orchestrator",
                 "factonio:define",
@@ -75,6 +75,7 @@ class TestPluginRegistration(unittest.TestCase):
                 "factonio:verify-code",
                 "factonio:verify-behavior",
                 "factonio:verify-formal",
+                "factonio:verify-specialist",
                 "factonio:onboard",
             }
             factonio_skills = {name for name in mgr._plugin_skills if name.startswith("factonio:")}
@@ -1540,7 +1541,7 @@ def track4_retired_hits(text: str, patterns: tuple[re.Pattern[str], ...] = (TRAC
 class TestCanonicalSkillsAndGlossaryCopy(unittest.TestCase):
     """Bundled skills, worker SOUL and prompts use GLOSSARY.md names; retired skill dirs stay gone."""
 
-    CANONICAL = ("orchestrator", "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", "onboard")
+    CANONICAL = ("orchestrator", "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", "verify-specialist", "onboard")
     RETIRED_SKILLS = ("implement", "verify-diff", "verify-blackbox")
     # Retired prose outside code spans, in any casing (headings included); wire values such as
     # `[verify:blackbox]`, `--repo` or `owner/repo` stay legal in backticks and fenced blocks.
@@ -1826,7 +1827,7 @@ class TestMarketplaceCatalogReadiness(unittest.TestCase):
         from factonio.entrypoints.commands import COMMAND_SPECS
 
         readme = readme_and_guides()
-        self.assertEqual(len(COMMAND_SPECS), 27)
+        self.assertEqual(len(COMMAND_SPECS), 28)
         for spec in COMMAND_SPECS:
             self.assertRegex(readme, rf"`hermes factonio {re.escape(spec.name)}[ `\\|]", spec.name)
         tools = self._manifest()["provides_tools"]
@@ -1866,7 +1867,7 @@ class TestMarketplaceCatalogReadiness(unittest.TestCase):
         self.assertEqual(len(routes), 39)
         for verb, path in routes:
             self.assertIn(f"`{verb.upper()} /api/plugins/factonio{path}`", guide)
-        self.assertEqual(len(integrity.EXPECTED_SKILLS), 8)
+        self.assertEqual(len(integrity.EXPECTED_SKILLS), 9)
         for skill in integrity.EXPECTED_SKILLS:
             self.assertIn(f"`factonio:{skill}`", guide)
 

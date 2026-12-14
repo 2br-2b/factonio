@@ -14,6 +14,7 @@ from ...foundation.validators import FULL_SHA_RE, validate_repo_path
 from ...foundation.vocabulary import (
     INCONCLUSIVE_VERDICTS,
     REJECT_VERDICTS,
+    SPECIALIST_PHASE,
     contains_holdout_reference,
     normalize_card_phase,
 )
@@ -440,7 +441,7 @@ def is_repo_path(repo: str) -> bool:
 def publish_target(card: Card) -> Optional[tuple[str, str, str]]:
     """``(repo, branch, head_sha)`` of an unpublished local Build target with a known repo, else ``None``."""
     target = card.get("local_target")
-    if not isinstance(target, Mapping) or card.get("pr") or _is_verify(card):
+    if not isinstance(target, Mapping) or card.get("pr") or _is_verify(card) or norm_phase(card) == SPECIALIST_PHASE:
         return None
     branch, sha, repo = barrier_str(target.get("branch")), low_text(target.get("head_sha")), barrier_str(target.get("repo"))
     if not branch or not FULL_SHA_RE.fullmatch(sha) or not repo or not is_repo_path(repo):

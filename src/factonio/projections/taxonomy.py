@@ -103,7 +103,8 @@ WORKSTREAM_STATUSES: tuple[tuple[str, str], ...] = (
 # The phases `POST /v2/trail/decisions` accepts (`TRAIL_PHASES`), Title Case labelled.
 PHASES: tuple[tuple[str, str], ...] = tuple((code, code.title()) for code in TRAIL_PHASES)
 _CARD_PHASE_WORDS = {"define": "Define", "design": "Design", "build": "Build", "verify-code": "Code Check",
-                     "verify-behavior": "Behavior Check", "verify-formal": "Formal Check"}
+                     "verify-behavior": "Behavior Check", "verify-formal": "Formal Check",
+                     "verify-specialist": "Specialist review"}
 CARD_PHASES_LABELS: tuple[tuple[str, str], ...] = tuple((code, _CARD_PHASE_WORDS[code]) for code in CARD_PHASES)
 INBOX_KINDS: tuple[tuple[str, str], ...] = (
     ("land_change", "Land change"), ("approve_design", "Approve design"), ("approve_harness", "Approve harness"),

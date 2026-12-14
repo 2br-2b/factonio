@@ -53,6 +53,7 @@ SKILL_NAMES: tuple[str, ...] = (
     "verify-code",
     "verify-behavior",
     "verify-formal",
+    "verify-specialist",
     "onboard",
 )
 

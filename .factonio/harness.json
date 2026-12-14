@@ -907,6 +907,7 @@
       "publish-change",
       "remove",
       "restack-change",
+      "specialists",
       "start",
       "status",
       "telemetry",

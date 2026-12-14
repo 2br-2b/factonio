@@ -142,13 +142,18 @@ def format_change_ref(forge: Any, change_id: Any) -> Optional[str]:
 
 
 VERIFY_PHASES: frozenset[str] = frozenset({"verify-code", "verify-behavior"})
+# Owner-configured specialist reviewer Cards: their own phase, deliberately outside `VERIFY_PHASES`, so no built-in
+# Code Check / Behavior Check / Verification Panel reader ever counts one.
+SPECIALIST_PHASE = "verify-specialist"
 
 # --- GLOSSARY.md read-compatibility ----------------------------------------------------------------
 # Writers emit the canonical names (`build`, `verify-code`, `verify-behavior`); historical `kanban.db` /
 # `trail.db` spellings (`implement`, `verify-diff`, `verify-blackbox`) are accepted on read and normalized.
 PHASE_ALIASES: dict[str, str] = {"implement": "build"}
 # Card / eval phases: every canonical key plus legacy and separator spellings.
-CARD_PHASES: tuple[str, ...] = ("define", "design", "build", "verify-code", "verify-behavior", "verify-formal")
+CARD_PHASES: tuple[str, ...] = (
+    "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", SPECIALIST_PHASE,
+)
 CARD_PHASE_ALIASES: dict[str, str] = {
     "implement": "build",
     "implementation": "build",
@@ -176,6 +181,9 @@ CARD_PHASE_ALIASES: dict[str, str] = {
     "verify_formal": "verify-formal",
     "verify:formal": "verify-formal",
     "formal": "verify-formal",
+    "verify-specialist": SPECIALIST_PHASE,
+    "verify_specialist": SPECIALIST_PHASE,
+    "verify:specialist": SPECIALIST_PHASE,
     "definition": "define",
     "define": "define",
 }
