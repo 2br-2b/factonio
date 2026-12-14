@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -11,10 +12,31 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 from unittest import mock
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, isolated_hermes_home, profile_free_temp_root
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
+
+# The owner's outcome-first invariant (docs/PRODUCT.md "Outcomes over methods") and its worker SOUL form.
+PRODUCT_INVARIANT = (
+    "The factory owns guarantees. Agents choose methods. The Repository owns its conventions. The owner makes decisions.",
+    "A mandated method is justified only when it protects a named guarantee.",
+    "1. Would an equally valid alternative pass?",
+    "2. Would following every step while missing the outcome fail?",
+    "3. What does each mandated method protect?",
+    "After a failure, prefer stronger acceptance evidence plus a regression example over a new universal instruction.",
+)
+SOUL_INVARIANT = (
+    "its binding outcomes and constraints, not a checklist of steps",
+    "The method is your choice unless it protects a named guarantee",
+    "Repository conventions govern",
+)
+STEP_MANDATE = re.compile(r"(?i)\bfollow (?:every|each|all(?: the)?) steps?\b")
+
+
+def outcome_first_problems(text: str, required: tuple[str, ...]) -> list[str]:
+    """Why ``text`` fails the outcome-first invariant: a missing statement or a "follow every step" reversal."""
+    return [f"missing: {line}" for line in required if line not in text] + STEP_MANDATE.findall(text)
 
 
 class TestProfileAndModels(unittest.TestCase):
@@ -136,6 +158,41 @@ class TestProfileAndModels(unittest.TestCase):
         self.assertIn("pre-existing base defects", soul)
         self.assertIn("newly reaches or copies", soul)
         self.assertLess(soul.index("5. Never invent secrets"), soul.index("## Execution Contract"))
+
+    def test_fresh_init_soul_and_product_carry_outcome_first_invariant(self):
+        from factonio.setup.profile_setup import WORKER_SOUL_MD, init_factonio_profile
+
+        with isolated_hermes_home(profile_free_temp_root()) as home:
+            self.assertNotIn("profiles", home.resolve().parts)
+            result = init_factonio_profile(PLUGIN_ROOT)
+            soul_path = home / "profiles" / "factonio" / "SOUL.md"
+            self.assertEqual(Path(result["profile_dir"]).resolve(), soul_path.parent.resolve())
+            self.assertTrue(result["created"] and result["soul_written"])
+            soul = soul_path.read_text(encoding="utf-8")
+        self.assertEqual(soul, WORKER_SOUL_MD)
+        contract = soul[soul.index("## Execution Contract"):]
+        self.assertEqual(outcome_first_problems(contract, SOUL_INVARIANT), [])
+
+        product = (PLUGIN_ROOT / "docs" / "PRODUCT.md").read_text(encoding="utf-8")
+        self.assertEqual(outcome_first_problems(product, PRODUCT_INVARIANT), [])
+        for line in PRODUCT_INVARIANT:
+            self.assertEqual(product.count(line), 1, line)  # stated once
+        for heading in ("## Goals", "## Non-goals", "## Evaluate a proposal"):
+            self.assertIn(heading, product)
+
+        # Contributor guidance points to the rule without restating it.
+        agents = (PLUGIN_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        template = (PLUGIN_ROOT / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+        self.assertIn("](docs/PRODUCT.md", agents)
+        self.assertIn('"Outcomes over methods" in `docs/PRODUCT.md`', template)
+        for text in (agents, template):
+            for question in PRODUCT_INVARIANT[2:5]:
+                self.assertNotIn(question, text)
+
+        # Deleting the invariant or reversing it into "follow every step" is caught.
+        for surface, required in ((contract, SOUL_INVARIANT), (product, PRODUCT_INVARIANT)):
+            self.assertTrue(outcome_first_problems(surface.replace(required[0], ""), required))
+            self.assertTrue(outcome_first_problems(surface + "\nFollow every step exactly as written.\n", required))
 
     def test_phase_model_resolution_precedence_and_cross_model_warning(self):
         from factonio.config.config import check_cross_model_warning, resolve_phase_model, save_settings

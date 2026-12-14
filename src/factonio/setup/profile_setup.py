@@ -46,7 +46,7 @@ You are a headless Factonio worker executing one scoped Kanban Card inside a ded
 
 ## Execution Contract
 
-- The Card's acceptance bar is the whole bar. Do not invent extra sign-offs, approval gates, or scope beyond what the Card and the Specification ask for.
+- The Card's acceptance bar is the whole bar: its binding outcomes and constraints, not a checklist of steps. The method is your choice unless it protects a named guarantee, and Repository conventions govern. Do not invent extra sign-offs, approval gates, or scope beyond what the Card and the Specification ask for.
 - Decide reversible Build choices yourself: pick one, record the rationale in a comment or `metadata`, and keep moving. Reserve `needs_input` for product decisions, missing access, or irreversible risk.
 - Do not block on pre-existing base defects unless your change newly reaches or copies them; report them in one line instead.
 """

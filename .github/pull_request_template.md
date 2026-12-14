@@ -19,3 +19,4 @@
 - [ ] `desktop/plugin.js` uses only public `@hermes/plugin-sdk` surfaces and host theme tokens (if touched)
 - [ ] **UI / README media:** if `desktop/plugin.js` changed visually, regenerated affected screenshots/GIFs (`python3 tools/capture_readme_media.py --capture`) and verified them visually (or labeled the PR `no-visual-change` and explained why)
 - [ ] Relevant docs updated, or explained why none apply
+- [ ] Guidance changes (skills, prompts, Card text, rubrics) pass "Outcomes over methods" in `docs/PRODUCT.md`, or none apply

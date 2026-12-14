@@ -18,6 +18,20 @@ Use these principles to decide whether a feature belongs in Factonio. The [pipel
 - **A replacement for project infrastructure.** The Repository decides how to run its tests or start its application. Factonio needs the result and the revision it describes. The forge still enforces its own branch protections.
 - **A shortcut around required checks.** An extension can add a requirement or supply evidence. It cannot waive another requirement, grant itself approval or turn a missing result into a pass.
 
+## Outcomes over methods
+
+The factory owns guarantees. Agents choose methods. The Repository owns its conventions. The owner makes decisions. A mandated method is justified only when it protects a named guarantee.
+
+Test any proposal, skill, prompt, Card or review rubric with three questions:
+
+1. Would an equally valid alternative pass?
+2. Would following every step while missing the outcome fail?
+3. What does each mandated method protect?
+
+Sound guidance answers yes, yes, and names the guarantee. Otherwise, state the outcome, make the method optional or remove it.
+
+After a failure, prefer stronger acceptance evidence plus a regression example over a new universal instruction.
+
 ## Evaluate a proposal
 
 Start with the decision the feature helps someone make. Identify what varies between projects and what Factonio must still guarantee if the extension fails.

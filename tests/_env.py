@@ -40,10 +40,19 @@ def leaked_threads(before: set[Any], timeout: float = 10.0) -> list[str]:
     return sorted(t.name for t in new if t.name != ANYIO_WORKER or t.is_alive())
 
 
+def profile_free_temp_root() -> Path:
+    """A temp root with no ``profiles`` path segment: a HERMES_HOME under ``<hermes-root>/profiles/<name>/...``
+    (e.g. a worker's scratch TMPDIR) can resolve to that live root, so fresh-profile tests must not use one."""
+    for root in (Path(tempfile.gettempdir()), Path.home() / ".cache"):
+        if root.is_dir() and "profiles" not in root.resolve().parts:
+            return root
+    raise RuntimeError("no temp root without a `profiles` path segment; set TMPDIR to one")
+
+
 @contextlib.contextmanager
-def isolated_hermes_home() -> Iterator[Path]:
-    """Run inside a brand-new temporary HERMES_HOME with isolated Kanban env vars."""
-    with tempfile.TemporaryDirectory(prefix="factonio-test-home-") as tmp:
+def isolated_hermes_home(root: Path | None = None) -> Iterator[Path]:
+    """Run inside a brand-new temporary HERMES_HOME (under ``root`` when given) with isolated Kanban env vars."""
+    with tempfile.TemporaryDirectory(prefix="factonio-test-home-", dir=root) as tmp:
         fake_user_home = Path(tmp)
         home = fake_user_home / ".hermes"
         home.mkdir(parents=True, exist_ok=True)
