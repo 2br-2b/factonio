@@ -529,20 +529,20 @@
       "command": "python3 tools/formal_trace_check.py --spec publish-merge --json",
       "optional": false,
       "timeout": 600,
-      "description": "Quint model of verification.land_gate.land_authorization / publish_authorization (pinned @informalsystems/quint@0.35.0, --backend typescript, no Java) model-checked for safety_inv, then real JSONL traces replayed: $FACTONIO_PUBLISH_MERGE_TRACE_JSONL when set, else 6 traces emitted from the real code.",
+      "description": "Quint model of verification.land_gate.land_authorization / publish_authorization (pinned @informalsystems/quint@0.35.0, --backend typescript, no Java) model-checked for safety_inv, then real JSONL traces replayed: $FACTONIO_PUBLISH_MERGE_TRACE_JSONL when set, else 7 traces emitted from the real code (including the required specialist review fact: not_applicable/pass/countersigned/blocked/bogus).",
       "covers": [
         "src/factonio/verification/land_gate.py"
       ],
-      "sync_commit": "4eaed71c1b7143c787b506e710426a0439ad8c62",
+      "sync_commit": "963ad2e447d70f6e5eafe30c5dc2f4fd52821a92",
       "bounds": "Merge Gate CI green/pending/failing/error x conflict; head exact/stale; Verify verdict pass/countersigned/untracked/missing/pending/reject/inconclusive/stale_head; rigor standard/high/bogus x Panel consensus pass/reject/inconclusive/pending/none; merge and publish policy auto/ask/bogus; land and publish approval none/exact_head/stale_head; local verification true/false; quint run --backend typescript --max-samples 500 --max-steps 12 --seed 42",
       "mutation_proof": {
         "command": "python3 tools/formal_trace_check.py --config .factonio/formal/publish_merge_trace.json --spec .factonio/formal/publish_merge_broken.qnt --module publish_merge_broken --json",
-        "verified_commit": "4eaed71c1b7143c787b506e710426a0439ad8c62",
-        "verified_at": "2026-12-11T10:20:56Z",
+        "verified_commit": "963ad2e447d70f6e5eafe30c5dc2f4fd52821a92",
+        "verified_at": "2026-12-14T10:49:50Z",
         "exit_code": 1
       },
       "trace_config": ".factonio/formal/publish_merge_trace.json",
-      "covered_sha256": "dd6e333aeefd3d47901727d5b52618c9f944d52cf7323fba5919e45a23ab31da"
+      "covered_sha256": "0817020f7123c219457232ae787bfcfefcf1d5d37d7df57a9b71324769c94ee8"
     },
     {
       "name": "desktop-syntax",
