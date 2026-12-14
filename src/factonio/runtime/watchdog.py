@@ -31,6 +31,7 @@ from ..foundation.store_kanban import (
     select_list,
     table_columns,
 )
+from ..harness.runtime_parts.resource_slots import waiting_card_ids
 from ..summaries import WATCHDOG_TIMEOUT_S, get_plugin_llm, plugin_llm_complete, summarize_watchdog_alert_sync
 from ..verification.panel import classify_phase, parse_unit_slug, summarize_unit_retries
 from ..foundation.vocabulary import scrub_public
@@ -302,6 +303,7 @@ def scan_stuck_cards(
         "stale_heartbeat_minutes": stale_heartbeat_minutes,
         "initial_progress_minutes": initial_progress_minutes,
         "phase_overrides": phase_overrides,
+        "resource_waits": _resource_waits(),
     }
     findings: list[dict[str, Any]] = []
     ambiguous: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -469,6 +471,8 @@ def _evaluate_running_card(
     if hard_stop is not None:
         findings.append(hard_stop)
         return
+    if running["task_id"] in opts["resource_waits"]:
+        return  # queued for a shared host resource slot: waiting is neither a stall nor progress
     signals = _side_effect_signals(running, task, run, comments, activity, started_at, opts)
     threshold_s = max(60, running["threshold_minutes"] * 60)
     side_age = signals["side_age"]
@@ -763,6 +767,14 @@ def _summarize_alert(item: dict[str, Any], cache: dict[str, Any], deadline: floa
     item["raw_reason"] = item.get("reason")
     item["summary"] = {"headline": headline, "detail": detail}
     item["reason"] = f"{headline} — {detail}"
+
+
+def _resource_waits() -> frozenset[str]:
+    """Card ids queued for a shared resource slot; an unreadable `resources.db` suppresses nothing."""
+    try:
+        return waiting_card_ids()
+    except (OSError, sqlite3.Error):
+        return frozenset()
 
 
 def _scan_rule_settings(settings: dict[str, Any]) -> dict[str, Any]:
