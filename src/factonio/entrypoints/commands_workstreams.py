@@ -203,6 +203,9 @@ def _print_status(res: dict[str, Any]) -> None:
     for card in res["cards"][:20]:
         badge = target_badge(card)
         target = f" [{badge}]" if badge else ""
+        finding = card.get("watchdog_finding")
+        if finding:
+            target += f" [watchdog: {finding['kind']}]"
         print(f"  {card['id']} | {card['status']:<7} | {canonical_glossary_phase(str(card['phase'])):<15} | "
               f"{card['title']}{target}")
     for panel_summary in res.get("panels") or []:

@@ -275,6 +275,7 @@ def scan_stuck_cards(
     triage_timeout_s: float = MAX_TRIAGE_TIMEOUT_S,
     runs_root: Optional[Path] = None,
     llm: Any = None,
+    triage: bool = True,
 ) -> list[dict[str, Any]]:
     """Inspect kanban.db read-only and return structured alerts for stuck Factonio cards.
 
@@ -284,7 +285,8 @@ def scan_stuck_cards(
     stalls are optionally triaged by the ``factonio_watchdog`` model through ``llm`` (``ctx.llm``, else the
     bound plugin LLM; a ``PluginLlmTrustError`` or missing LLM falls back deterministically). Blocked cards hit ``max_retries`` (``None``
     = unknown, fail closed) on ``consecutive_failures`` or, for Unit-stamped Build cards, their Unit's unified retries.
-    ``triage_cooldowns`` is mutated in place so callers can persist it between ticks.
+    ``triage_cooldowns`` is mutated in place so callers can persist it between ticks. ``triage=False`` skips model
+    triage entirely (no model call, no cooldown update) and returns the deterministic findings.
     """
     now_ts = float(now if now is not None else time.time())
     conn = open_kanban_ro(db_path)
@@ -314,7 +316,7 @@ def scan_stuck_cards(
         logger.debug("factonio watchdog scan skipped (%s)", exc)
         return []
 
-    if ambiguous:
+    if ambiguous and triage:
         findings = _apply_triage(
             findings,
             ambiguous,
@@ -763,6 +765,44 @@ def _summarize_alert(item: dict[str, Any], cache: dict[str, Any], deadline: floa
     item["reason"] = f"{headline} — {detail}"
 
 
+def _scan_rule_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """The rule thresholds `scan_stuck_cards` takes from plugin settings, shared by the tick and the status read."""
+    phase_overrides = settings.get("phase_stale_heartbeat_minutes")
+    return {
+        "stale_heartbeat_minutes": int(settings.get("stale_heartbeat_minutes") or DEFAULT_STALE_HEARTBEAT_MINUTES),
+        # Passed through raw: an explicit 0 must reach the resolver as the opt-out, not the default.
+        "initial_progress_minutes": settings.get("initial_progress_minutes", DEFAULT_INITIAL_PROGRESS_MINUTES),
+        "blocked_reminder_minutes": int(settings.get("blocked_reminder_minutes") or 45),
+        "max_retries": resolve_default_max_retries(),
+        "phase_overrides": phase_overrides if isinstance(phase_overrides, dict) else None,
+    }
+
+
+def status_findings(
+    db_path: Path,
+    *,
+    runs_root: Optional[Path],
+    now: Optional[float] = None,
+    pid_alive_fn: Optional[Callable[[int], Optional[bool]]] = None,
+) -> dict[str, dict[str, Any]]:
+    """``{card_id: {kind, reason, run_id, key}}`` from the tick's deterministic rules, for the status surfaces.
+
+    Read-only second reader of `scan_stuck_cards`: no model triage, no ``ctx.state`` read or write, no event, no
+    `summaries.db`. ``key`` is the tick's alert identity (`_alert_dedup_key`). Unreadable settings give ``{}``.
+    """
+    try:
+        rules = _scan_rule_settings(load_settings(use_root=True))
+    except (TypeError, ValueError) as exc:
+        logger.debug("factonio watchdog status findings skipped (%s)", exc)
+        return {}
+    findings = scan_stuck_cards(db_path, now=now, **rules, pid_alive_fn=pid_alive_fn, runs_root=runs_root, triage=False)
+    return {
+        str(f["task_id"]): {"kind": f.get("kind"), "reason": f.get("reason"), "run_id": f.get("run_id"),
+                            "key": _alert_dedup_key(f)}
+        for f in findings
+    }
+
+
 def run_watchdog_tick(
     ctx: Any,
     *,
@@ -791,17 +831,11 @@ def run_watchdog_tick(
 
     db_path = db_path_override if db_path_override is not None else resolve_kanban_db_path(board)
 
-    phase_overrides = settings.get("phase_stale_heartbeat_minutes")
     cooldowns: dict[str, Any] = dict(ctx.state.get(STATE_KEY_TRIAGE_COOLDOWNS, {}) or {})
     findings = scan_stuck_cards(
         db_path,
         now=now_ts,
-        stale_heartbeat_minutes=int(settings.get("stale_heartbeat_minutes") or DEFAULT_STALE_HEARTBEAT_MINUTES),
-        # Passed through raw: an explicit 0 must reach the resolver as the opt-out, not the default.
-        initial_progress_minutes=settings.get("initial_progress_minutes", DEFAULT_INITIAL_PROGRESS_MINUTES),
-        blocked_reminder_minutes=int(settings.get("blocked_reminder_minutes") or 45),
-        max_retries=resolve_default_max_retries(),
-        phase_overrides=phase_overrides if isinstance(phase_overrides, dict) else None,
+        **_scan_rule_settings(settings),
         pid_alive_fn=pid_alive_fn,
         triage_fn=triage_fn,
         triage_cooldowns=cooldowns,

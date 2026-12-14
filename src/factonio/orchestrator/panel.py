@@ -12,7 +12,9 @@ from ..config.config import (
     resolve_default_publish_policy,
 )
 from ..metrics import capture_metrics_snapshot, thread_cards
+from ..metrics.card_activity import default_runs_root
 from ..foundation.store_kanban import resolve_kanban_db_path
+from ..runtime.watchdog import status_findings
 from ..summaries import enqueue_best_effort
 from ..trail import query_decisions_by_name, record_transition
 from .common import facade
@@ -230,6 +232,9 @@ def workstream_status(
     """Return current Kanban cards, phase counts, and live high-rigor panel consensus for a workstream."""
     db_path = resolve_kanban_db_path(board)
     data = thread_cards(db_path, session_id=session_id, workstream=workstream)
+    findings = status_findings(db_path, runs_root=default_runs_root())
+    for card in data.get("cards", []):
+        card["watchdog_finding"] = findings.get(str(card.get("id")))
     panel_ids = sorted({str(c["panel_id"]) for c in data.get("cards", []) if c.get("panel_id")})
     panels: list[dict[str, Any]] = []
     if panel_ids:
