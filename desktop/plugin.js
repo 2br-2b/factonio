@@ -584,7 +584,7 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 
 /* == fc2:workstreams == */
 .fc2-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
-.fc2-field--inline { flex-direction: row; align-items: center; gap: 8px; }
+.fc2-field--inline { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
 .fc2-spacer { margin-left: auto; }
 .fc2-ws-list { display: flex; flex-direction: column; gap: 8px; }
 .fc2-ws { padding: 4px; border: 1px solid var(--fc2-line); border-radius: var(--fc2-r3); background: var(--fc2-bg-1); }
@@ -857,6 +857,7 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-add-repo-body { padding: 12px 16px; border: 1px solid var(--fc2-line); border-radius: var(--fc2-r3); background: var(--fc2-bg-1); }
 .fc2-repos-tab .fc2-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .fc2-repos-tab .fc2-form-grid .fc2-in { width: 100%; }
+.fc2-repos-tab .fc2-form-grid .fc2-field--inline .fc2-in { width: auto; flex: 1 1 0; min-width: 0; }
 .fc2-repos-tab .fc2-field[data-dirty="true"] .fc2-in { border-color: var(--fc2-info); }
 .fc2-repos-tab .fc2-changed { font-weight: 600; color: var(--fc2-fg-0); }
 .fc2-repos-tab .fc2-savebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border: 1px solid var(--fc2-line-2); border-radius: var(--fc2-r2); background: var(--fc2-bg-2); }

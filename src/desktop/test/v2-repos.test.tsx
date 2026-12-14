@@ -873,6 +873,12 @@ describe('Shared resources (owner capacity)', () => {
     expect(normText(resSection(press(m, 'edit-resources')))).not.toContain('gpu')
     expect(resInput(m.render(), 'name-0').props['value']).toBe('browser')
   })
+
+  test('the slot button row wraps instead of overflowing a narrow Settings column', async () => {
+    const { STYLES } = await import('../styles/styles')
+    expect(must(STYLES.split('\n').find(l => l.startsWith('.fc2-field--inline {')), '.fc2-field--inline')).toContain('flex-wrap: wrap;')
+    expect(STYLES).toContain('.fc2-repos-tab .fc2-form-grid .fc2-field--inline .fc2-in { width: auto; flex: 1 1 0; min-width: 0; }')
+  })
 })
 
 describe('Settings → Plugins → Factonio', () => {
