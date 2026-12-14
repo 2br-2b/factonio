@@ -1069,7 +1069,7 @@ class TestHarnessSchemaReportHardening(unittest.TestCase):
                 self.assertEqual(str(ctx.exception), "hooks[1].exclusive must be a boolean")
 
     def test_exclusive_is_a_schema_v3_only_hook_key(self) -> None:
-        self.assertEqual(hs.V3_ONLY_HOOK_KEYS, ("report", "exclusive"))
+        self.assertEqual(hs.V3_ONLY_HOOK_KEYS, ("report", "exclusive", "resources"))
         hooks = [self._hook(exclusive=False), self._hook("r", report={}, exclusive=True), {"exclusive": None}]
         want = [f"L[{idx}].{key} requires a schema_version 3 harness.json ({hs.MIGRATE_HINT})"
                 for idx, key in ((0, "exclusive"), (1, "report"), (1, "exclusive"), (2, "exclusive"))]
@@ -1078,7 +1078,7 @@ class TestHarnessSchemaReportHardening(unittest.TestCase):
 
     def test_unknown_hook_keys_are_rejected_with_the_allowed_list(self) -> None:
         self.assertEqual(hs.HOOK_KEYS, ("name", "kind", "command", "optional", "timeout", "description", "report",
-                                        "exclusive", *hs.HOOK_META_KEYS))
+                                        "exclusive", "resources", *hs.HOOK_META_KEYS))
         with self.assertRaises(ValueError) as ctx:
             hs.validate_hooks([self._hook(), self._hook("u", zeta=1, alpha=None)])
         self.assertEqual(str(ctx.exception), f"hooks[1] (u) has unknown key(s) 'alpha', 'zeta'; allowed: "
