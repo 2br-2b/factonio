@@ -60,7 +60,7 @@ Write failing tests first; run targeted then full suites.
 - **Journey contracts:** never edit one, its `probe` or `fixtures` (no Specification authorizes it); block `needs_input` instead.
 - **`MUST KILL` surprise comments:** replace `IMPORTANT` / `do not remove` comments with a structural guard (type, assertion, or test), then delete them.
 - **Executable guards over prose:** prefer executable guards (types, lints, AST/architecture checks, tests) over adding or growing agent-facing prose; delete prose superseded by new checks; keep remaining agent-facing text to concise, irreducible judgment calls.
-- **Local `.factonio/` pre-flight (mandatory when present):** run validate-only `hermes factonio harness check . --json` and `hermes factonio harness audit . --json`, then declared hooks and Repository tests directly; fix every failure and `gate_loosening` finding. Never `harness approve` (owner-only).
+- **Local `.factonio/` pre-flight (mandatory when present):** run validate-only `hermes factonio harness check . --json` and `hermes factonio harness audit . --json`, then hooks via `harness run-hooks .`, tests directly; fix every failure and `gate_loosening` finding. Never `harness approve` (owner-only).
 - **Formal Check awareness:** rerun a `formal_spec` hook after editing its `covers`.
 
 **5-point fail-closed self-audit** of the diff:
