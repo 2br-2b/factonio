@@ -18,6 +18,7 @@ patchable seam: the submodules look `_connect`, `_open`, `_open_trail_ro`, `log_
 from __future__ import annotations
 
 # Names the monolithic `trail.py` had at module scope; kept so `factonio.trail.<name>` stays importable.
+import fcntl as fcntl
 import json as json
 import logging as logging
 import os as os
@@ -153,8 +154,6 @@ from .store import (
 )
 
 from . import store as _store
-
-fcntl = _store.fcntl
 
 # Patchable seams and legacy private names (tests and older callers reach them through `trail`).
 _BUSY_TIMEOUT_MS = _store.BUSY_TIMEOUT_MS

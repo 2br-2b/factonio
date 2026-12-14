@@ -23,12 +23,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Iterable, Iterator, Optional, TypeVar
 
-try:
-    import fcntl
-except ImportError:  # non-POSIX: fall back to the in-process lock plus retry
-    fcntl = None  # type: ignore[assignment]
-
 from ..config.config import PLUGIN_ID, get_root_hermes_home_path
+from ..foundation.sqlite_store import immediate, init_guard, open_ro
 from ..foundation.vocabulary import contains_holdout_reference, trail_phase_filter_values
 
 SCHEMA_VERSION = "5"
@@ -44,7 +40,6 @@ DURABLE_DEADLINE_S = 30.0
 # Best-effort telemetry (milestone snapshot capture) must never stall the factory step it rides on.
 BEST_EFFORT_BUDGET_S = 0.75
 BEST_EFFORT_BUSY_TIMEOUT_MS = 100
-LOCK_POLL_S = 0.01
 INIT_LOCK = threading.Lock()
 _T = TypeVar("_T")
 
@@ -408,39 +403,6 @@ def with_retry(op: Callable[[], _T]) -> _T:
     raise AssertionError("unreachable")
 
 
-@contextmanager
-def _init_guard(path: Path) -> Iterator[None]:
-    """Serialize WAL switch + schema creation across threads and (on POSIX) processes.
-
-    Switching a fresh file to WAL needs an exclusive lock and SQLite does not always
-    invoke the busy handler for it, so racing first writers would otherwise fail fast.
-    Both locks are polled only until the active deadline, never waited on indefinitely.
-    """
-    remaining = _remaining()
-    if not INIT_LOCK.acquire(timeout=-1 if remaining == float("inf") else max(0.0, remaining)):
-        raise _locked("trail.db init lock timeout")
-    try:
-        if fcntl is None:
-            yield
-            return
-        with open(path.with_name(path.name + ".lock"), "a") as fh:
-            while True:
-                try:
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    remaining = _remaining()
-                    if remaining <= 0:
-                        raise _locked("trail.db.lock timeout") from None
-                    time.sleep(min(LOCK_POLL_S, remaining))
-            try:
-                yield
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    finally:
-        INIT_LOCK.release()
-
-
 def _schema_version(conn: sqlite3.Connection) -> int:
     """Stored `schema_meta.schema_version` as an integer; missing or unparseable is ``0``."""
     row = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
@@ -486,8 +448,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     target = int(SCHEMA_VERSION)
     if _schema_version(conn) >= target:
         return
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with immediate(conn):
         # Re-read under the write lock: another (non-flock) writer may have migrated meanwhile.
         if _schema_version(conn) < target:
             for stmt in MIGRATION_V2_STATEMENTS:
@@ -503,10 +464,6 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 """,
                 (SCHEMA_VERSION, now_iso()),
             )
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
 
 
 def _initialized(conn: sqlite3.Connection) -> bool:
@@ -530,7 +487,8 @@ def open_store(path: Path) -> sqlite3.Connection:
         conn.execute("PRAGMA foreign_keys=ON")
         if _initialized(conn):
             return conn
-        with _init_guard(path):
+        # Switching a fresh file to WAL needs an exclusive lock SQLite may not wait for: serialize first writers.
+        with init_guard(path, INIT_LOCK, time.monotonic() + _remaining(), _locked):
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA_SQL)
             _migrate(conn)
@@ -553,15 +511,12 @@ def connect(db_path: Optional[Path] = None, *, retry: bool = True) -> sqlite3.Co
 
 def open_trail_ro(path: Path, *, immutable: bool = False) -> sqlite3.Connection:
     # mode=ro: never creates trail.db, never migrates it, never takes a write lock (immutable: `sqlite_idle` callers).
-    uri = f"{path.resolve().as_uri()}?mode=ro"
-    conn = sqlite3.connect(f"{uri}&immutable=1" if immutable else uri, uri=True, timeout=facade()._BUSY_TIMEOUT_MS / 1000)
-    conn.row_factory = sqlite3.Row
-    return conn
+    return open_ro(path, timeout_s=facade()._BUSY_TIMEOUT_MS / 1000, immutable=immutable)
 
 
 def query_trail_ro(path: Path, *, immutable: bool = False) -> sqlite3.Connection:
     """Read-only `trail.db` handle for every query path: never creates, migrates, or write-locks it
-    (``immutable=1`` only for an idle store whose caller fails closed on a change, see `store_kanban.sqlite_idle`)."""
+    (``immutable=1`` only for an idle store whose caller fails closed on a change, see `sqlite_store.sqlite_idle`)."""
     seams = facade()
     conn = seams._open_trail_ro(path, immutable=True) if immutable else seams._open_trail_ro(path)
     try:

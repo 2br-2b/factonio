@@ -842,13 +842,6 @@ class TestCallerThreadEnqueueIsBounded(unittest.TestCase):
             self.assertIsNotNone(digest)
             self.assertEqual(len(_rows(home)), 2)
 
-    def test_in_process_init_lock_wait_is_bounded(self):
-        with isolated_hermes_home(), _enabled():
-            with store._INIT_LOCK:
-                digest, elapsed = _timed(summaries.enqueue_if_enabled, "card_name", "t_1", {"title": "x"}, kick=False)
-            self.assertLess(elapsed, _FAST_S)
-            self.assertIsNone(digest)
-
     def test_sqlite_write_transaction_held_elsewhere_fails_closed_fast(self):
         fields = {"title": "x"}
         payload = {"headline": "Card stalled", "detail": "No heartbeat. Restart it."}

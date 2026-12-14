@@ -200,7 +200,7 @@ def _imports(path: Path) -> set[str]:
 
 class TestPackageLayering(unittest.TestCase):
     def test_submodules_import_only_layer0_config_and_lower_trail_modules(self):
-        allowed_external = {"config.config", "foundation.vocabulary", "foundation.validators"}
+        allowed_external = {"config.config", "foundation.vocabulary", "foundation.validators", "foundation.sqlite_store"}
         order = ["trail.store", "trail.live_progress", "trail.audit", "trail.decisions", "trail.snapshots", "trail.recall", "trail.render",
                  "trail.countersign", "trail.loosening_acceptance"]
         for name in SUBMODULES:

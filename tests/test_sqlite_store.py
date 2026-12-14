@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from typing import Iterator
 
-from factonio.foundation.sqlite_store import immediate, init_guard, open_ro
+from factonio.foundation.sqlite_store import immediate, init_guard, open_ro, sqlite_idle
 
 _FAST_S = 1.0
 
@@ -41,6 +41,19 @@ class TestOpenRo(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 conn.execute("INSERT INTO t VALUES (2)")
 
+    def test_a_question_mark_or_hash_in_the_path_stays_part_of_the_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            weird = Path(tmp) / "board?x=1#frag dir"
+            weird.mkdir()
+            path = weird / "store.db"
+            with contextlib.closing(sqlite3.connect(path)) as conn:
+                conn.executescript("CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (1), (2), (3);")
+            with contextlib.closing(open_ro(path, timeout_s=1)) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM t").fetchone()["n"], 3)
+                with self.assertRaises(sqlite3.OperationalError):
+                    conn.execute("INSERT INTO t VALUES (9)")
+            self.assertEqual(sorted(p.name for p in weird.iterdir()), ["store.db"], "nothing created beside the db")
+
     def test_never_creates_a_missing_store(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "absent.db"
@@ -55,6 +68,23 @@ class TestOpenRo(unittest.TestCase):
             with contextlib.closing(open_ro(path, timeout_s=1, immutable=True)) as conn:
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM t").fetchone()[0], 1)
             self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["store.db"])
+
+
+class TestSqliteIdle(unittest.TestCase):
+    def test_idle_only_without_wal_or_shm_beside_the_resolved_file(self):
+        with _db() as path:
+            for sidecar in ("-wal", "-shm"):
+                path.with_name(path.name + sidecar).unlink(missing_ok=True)
+            self.assertTrue(sqlite_idle(path))
+            link = path.with_name("link.db")
+            link.symlink_to(path)
+            self.assertTrue(sqlite_idle(link))
+            for sidecar in ("-wal", "-shm"):
+                with self.subTest(sidecar=sidecar):
+                    beside = path.with_name(path.name + sidecar)
+                    beside.write_bytes(b"")
+                    self.assertEqual((sqlite_idle(path), sqlite_idle(link)), (False, False))
+                    beside.unlink()
 
 
 class TestImmediate(unittest.TestCase):
@@ -112,6 +142,15 @@ class TestInitGuard(unittest.TestCase):
                 with self.assertRaisesRegex(TimeoutError, "store.db"), self._guard(path, lock, 0.1):
                     self.fail("entered while another thread held the init lock")
                 self.assertLess(time.monotonic() - start, _FAST_S)
+
+    def test_an_unbounded_deadline_waits_for_the_holder(self):
+        with _db() as path:
+            lock = threading.Lock()
+            lock.acquire()
+            threading.Timer(0.1, lock.release).start()
+            with init_guard(path, lock, float("inf"), TimeoutError):
+                self.assertTrue(lock.locked())
+            self.assertFalse(lock.locked())
 
     def test_an_error_inside_releases_both_locks(self):
         with _db() as path:

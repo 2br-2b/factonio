@@ -519,24 +519,6 @@ def _make_db(path: Path, rows: int = 0) -> None:
 
 
 class TestStoreKanban(unittest.TestCase):
-    def test_read_only_uri_survives_question_mark_and_hash_in_path(self):
-        from factonio.foundation.store_kanban import open_kanban_ro
-
-        with tempfile.TemporaryDirectory() as tmp:
-            weird = Path(tmp) / "board?x=1#frag dir"
-            weird.mkdir()
-            db = weird / "kanban.db"
-            _make_db(db, rows=3)
-            conn = open_kanban_ro(db)
-            self.assertIsNotNone(conn)
-            assert conn is not None
-            with conn:
-                self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM items").fetchone()["n"], 3)
-                with self.assertRaises(sqlite3.OperationalError):
-                    conn.execute("INSERT INTO items VALUES ('z', 9)")
-            conn.close()
-            self.assertEqual(sorted(p.name for p in weird.iterdir()), ["kanban.db"], "nothing created beside the db")
-
     def test_absent_and_non_regular_paths(self):
         from factonio.foundation.store_kanban import open_kanban_ro
 

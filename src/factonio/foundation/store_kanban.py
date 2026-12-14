@@ -18,6 +18,8 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, Union
 
+from .sqlite_store import open_ro
+from .sqlite_store import sqlite_idle as sqlite_idle  # re-export for callers
 from .vocabulary import INACTIVE_CARD_STATUSES as INACTIVE_CARD_STATUSES  # re-export for callers
 from .vocabulary import REASONING_EFFORT_LEVELS, WORKER_PROFILE, canonical_or_legacy, contains_holdout_reference
 
@@ -27,14 +29,6 @@ PathLike = Union[str, Path]
 KANBAN_WORKSTREAM_COLUMN = "tenant"
 WORKSTREAM_SELECT = f"{KANBAN_WORKSTREAM_COLUMN} AS workstream"
 DEFAULT_CHUNK_SIZE = 500  # well under SQLite's historical 999 SQLITE_MAX_VARIABLE_NUMBER
-
-
-def sqlite_idle(path: Path) -> bool:
-    """Neither ``-wal`` nor ``-shm`` sits next to the resolved SQLite ``path`` (idle and fully checkpointed): only then
-    may a reader open it ``immutable=1``, which takes no lock and never creates either sidecar, so its caller must fail
-    closed when the file changes under the read."""
-    real = path.resolve()
-    return not any(os.path.lexists(f"{real}{suffix}") for suffix in ("-wal", "-shm"))
 
 
 def get_hermes_home_path() -> Path:
@@ -92,14 +86,11 @@ def open_kanban_ro(db_path: PathLike, *, timeout: float = 3.0, strict: bool = Fa
     elif not path.is_file():
         return None
     try:
-        uri = f"{path.resolve().as_uri()}?mode=ro"
-        conn = sqlite3.connect(f"{uri}&immutable=1" if immutable else uri, uri=True, timeout=timeout)
+        return open_ro(path, timeout_s=timeout, immutable=immutable)
     except sqlite3.Error as exc:
         if strict:
             raise sqlite3.OperationalError(f"cannot open {path}: {exc}") from None
         raise
-    conn.row_factory = sqlite3.Row
-    return conn
 
 
 def chunked_in_query(

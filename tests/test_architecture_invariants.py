@@ -233,7 +233,7 @@ class TestImportGraph(unittest.TestCase):
             "foundation.vocabulary": set(),
             "foundation.git_cli": set(),
             "foundation.validators": {"foundation.vocabulary"},
-            "foundation.store_kanban": {"foundation.vocabulary"},
+            "foundation.store_kanban": {"foundation.vocabulary", "foundation.sqlite_store"},
             "foundation.sqlite_store": set(),
             "foundation.journey_contract": set(),
             "foundation.ports": {"foundation.journey_contract"},
@@ -344,11 +344,11 @@ class TestImportGraph(unittest.TestCase):
 
 class TestSingleSources(unittest.TestCase):
     def test_single_kanban_read_only_opener(self):
-        # `trail/store.py` / `summaries/store.py` open their own `trail.db` / `summaries.db` read-only and
-        # `sqlite_store.open_ro` serves `resources.db`; every `kanban.db` opener is `store_kanban.py`.
+        # Every read-only SQLite URI comes from `sqlite_store.open_ro`; every `kanban.db` opener is `store_kanban.py`.
         holders = sorted(m for m in MODULES if "?mode=ro" in _source(m))
-        self.assertEqual(holders, ["foundation.sqlite_store", "foundation.store_kanban", "summaries.store", "trail.store"])
-        self.assertIn('f"{path.resolve().as_uri()}?mode=ro"', _source("foundation.store_kanban"))
+        self.assertEqual(holders, ["foundation.sqlite_store"])
+        self.assertIn('f"{path.resolve().as_uri()}?mode=ro"', _source("foundation.sqlite_store"))
+        self.assertIn("open_ro(path", _source("foundation.store_kanban"))
         raw_uri = [m for m in MODULES if re.search(r"""f["']file:""", _source(m))]
         self.assertEqual(raw_uri, [], "kanban.db URIs must come from Path.as_uri() in store_kanban")
 
@@ -1137,8 +1137,6 @@ class TestQualityFloor(unittest.TestCase):
         "config.config": 1,
         "harness.approval": 1,
         "harness.runtime": 1,
-        "summaries.store": 1,
-        "trail.store": 1,
     }
 
     @staticmethod
