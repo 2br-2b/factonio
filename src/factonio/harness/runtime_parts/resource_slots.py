@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
 from ...config.config import PLUGIN_ID, get_root_hermes_home_path, resolve_host_resources
-from ...metrics.card_activity import is_pid_alive
 
 DB_NAME = "resources.db"
 RESOURCE_ENV_PREFIX = "FACTONIO_RESOURCE_"
@@ -81,7 +80,15 @@ def process_token(pid: int) -> Optional[str]:
 def _alive(pid: int, token: Optional[str]) -> bool:
     if token is not None:
         return process_token(pid) == token
-    return is_pid_alive(pid) is not False  # unknowable counts as alive: never steal a live holder's slot
+    # Without /proc only the pid is known. Kept local rather than importing `metrics.card_activity.is_pid_alive`:
+    # that import makes this module less stable than `harness.runtime`, which the SDP ratchet forbids.
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # unknowable counts as alive: never steal a live holder's slot
+    return True
 
 
 def _connect(path: Path) -> sqlite3.Connection:

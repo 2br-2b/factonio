@@ -91,6 +91,7 @@ from .runtime_parts.env_sessions import (
     runtime_runner, session_command, setup_step, CONTAINER_MKDIR_TIMEOUT_S as CONTAINER_MKDIR_TIMEOUT_S,
     HOST_RUNTIME as HOST_RUNTIME, session_cache_env as session_cache_env,
 )
+from .runtime_parts.resource_slots import hold_resources, resource_env
 from .runtime_parts.setup_approval import (
     execution_approval_kwargs, owned_label, owned_worktree, refused_setup, standalone_setup_refusal,
     STANDALONE_SETUP_ERROR as STANDALONE_SETUP_ERROR,
@@ -637,9 +638,10 @@ def _hook_command(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
                   session: Optional[EnvSession], opt_outs: Collection[str] = (),
                   quarantined_tests: Optional[Sequence[str]] = None,
                   changed_files_file: Optional[str] = None,
-                  journeys: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+                  journeys: Optional[Mapping[str, str]] = None,
+                  resource_vars: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
     """The command result of ``hook`` run in ``session`` (`hook_env`, ``quarantined_tests``,
-    ``changed_files_file`` and `journey_env` ``journeys`` exported) with its own
+    ``changed_files_file``, `journey_env` ``journeys`` and the held `resource_env` ``resource_vars`` exported) with its own
     throwaway `hook_cache_env` below
     ``scratch_dir`` and `hook_cache_vars` of ``cache_env`` below the shared ``cache_root`` (``caches`` is
     ``(scratch_dir, cache_root, cache_env, slotted)``) and every ``opt_outs`` name unset (`without_opt_outs`); a failed hook
@@ -652,8 +654,8 @@ def _hook_command(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
             return {"command": hook["command"], "exit_code": None, "ok": False, "timed_out": False, "stdout": "",
                     "stderr": f"hook did not run: {exc}"}
         scratch = container_cache_dir(scratch_dir) if is_container_session(session) else scratch_dir
-        env = without_opt_outs({**hook_cache_env(hook_env(hook, base_ref, quarantined_tests, changed_files_file, journeys), scratch), **cache_vars},
-                               opt_outs)
+        env = without_opt_outs({**hook_cache_env(hook_env(hook, base_ref, quarantined_tests, changed_files_file, journeys), scratch), **cache_vars,
+                                **(resource_vars or {})}, opt_outs)
         return session_command(session, hook["command"], root, hook_timeout, env, opt_outs)
 
 
@@ -662,6 +664,30 @@ def _execute_hook(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
                   cache_env: Optional[Mapping[str, str]] = None, session: Optional[EnvSession] = None,
                   opt_outs: Collection[str] = (), slotted: Optional[Collection[str]] = None,
                   as_of: Optional[date] = None, changed_files_file: Optional[str] = None) -> dict[str, Any]:
+    """`_run_hook_body`, first holding the hook's ``resources`` host slots (`resource_slots.hold_resources`): queued
+    with one ``hook_waiting`` progress event per new reason, the command run with ``FACTONIO_RESOURCE_<NAME>``, the
+    slots released when it ends. The wait is not part of ``duration_s``; the result carries it as ``resource_wait_s``
+    next to the held ``resources`` labels."""
+    body = (hook, root, hook_timeout, base_ref, cache_dirs, progress_cb, cache_env, session, opt_outs, slotted, as_of,
+            changed_files_file)
+    claims = hook.get("resources")
+    if not claims:
+        return _run_hook_body(*body)
+    public = hook_public(hook, hook_timeout)
+    queued = time.monotonic()
+    with hold_resources(claims, {"hook": hook["name"], "repo": root.name},
+                        lambda info: emit_progress(progress_cb, {"event": "hook_waiting", **public, **info})) as held:
+        wait_s = round(time.monotonic() - queued, 3)
+        entry = _run_hook_body(*body, resource_vars=resource_env(held))
+    return {**entry, "resources": {name: list(labels) for name, labels in held.items()}, "resource_wait_s": wait_s}
+
+
+def _run_hook_body(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref: Optional[str],
+                   cache_dirs: tuple[str, Optional[str]], progress_cb: Optional[ProgressCallback],
+                   cache_env: Optional[Mapping[str, str]] = None, session: Optional[EnvSession] = None,
+                   opt_outs: Collection[str] = (), slotted: Optional[Collection[str]] = None,
+                   as_of: Optional[date] = None, changed_files_file: Optional[str] = None,
+                   resource_vars: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
     """One hook's result (``changed_files_file``: `write_changed_files_file`). A hook declaring ``report`` is gated on the host around its command: an entry already at
     the report path fails it without running the command (`check_preexisting_report`); afterwards it passes only when
     the command passed and `gate_report` passed, and its result gains the ``report`` object (absent otherwise). A
@@ -683,7 +709,7 @@ def _execute_hook(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
     def attempt() -> tuple[dict[str, Any], Optional[dict[str, Any]], Optional[str]]:
         blocked = check_preexisting_report(root, config) if config is not None else None
         res = _hook_command(hook, root, hook_timeout, base_ref, (*cache_dirs, cache_env, slotted), session,
-                            opt_outs, quarantined, changed_files_file, journeys) if blocked is None else {
+                            opt_outs, quarantined, changed_files_file, journeys, resource_vars) if blocked is None else {
             "command": hook["command"], "exit_code": None, "ok": False, "timed_out": False, "stdout": "", "stderr": ""}
         meta: dict[str, Any] = {}
         report: Optional[dict[str, Any]] = None
@@ -751,7 +777,9 @@ def run_harness_hooks(
     Each result carries its effective ``timeout_s`` and monotonic wall ``duration_s``. ``progress_cb`` (optional,
     best effort; serialized under parallel runs) receives ``hooks_planned`` once, then ``hook_started`` /
     ``hook_finished`` per hook; events carry only the public ``name`` / ``kind`` / ``optional`` / ``timeout_s``
-    (+ ``ok`` / ``duration_s``), never commands or output."""
+    (+ ``ok`` / ``duration_s``), never commands or output. A hook declaring ``resources`` first holds that many
+    owner-configured host slots (`resource_slots`, FIFO per resource); while it can't, it stays pending and emits
+    ``hook_waiting`` with a ``message`` saying why."""
     root = Path(repo_path).expanduser()
     base_ref = validate_ref(base_ref) if base_ref is not None else None
     as_of = datetime.now(timezone.utc).date()  # the one host UTC day every quarantine of this run is judged on

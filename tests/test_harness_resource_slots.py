@@ -19,6 +19,11 @@ if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
 
 
+def setUpModule() -> None:
+    from tests._harness_fixtures import start_approval_stub
+    start_approval_stub()
+
+
 def _write_resources(home: Path, body: str) -> None:
     (home / "config.yaml").write_text(
         "plugins:\n  entries:\n    factonio:\n      settings:\n" + body, encoding="utf-8")
@@ -248,6 +253,66 @@ class TestSlotStore(unittest.TestCase):
     def test_resource_env(self):
         self.assertEqual(_slots().resource_env({"port": ("10001", "10002"), "browser": ("0",)}),
                          {"FACTONIO_RESOURCE_PORT": "10001,10002", "FACTONIO_RESOURCE_BROWSER": "0"})
+
+
+ENV_HOOK = ("import os, pathlib, sys; "
+            "pathlib.Path(sys.argv[1]).write_text(os.environ.get('FACTONIO_RESOURCE_BROWSER', '-'))")
+
+
+class TestRunnerHandOff(unittest.TestCase):
+    def setUp(self) -> None:
+        _fast_polls(self)
+
+    def _repo(self, home: Path, out: Path) -> Path:
+        from tests.test_harness_exclusive_hooks import _harness_repo, _set_hooks
+
+        repo, _ = _harness_repo(home)
+        _set_hooks(repo, [{"name": "e2e", "kind": "custom", "resources": {"browser": 1},
+                           "command": [sys.executable, "-c", ENV_HOOK, str(out)]},
+                          {"name": "lint", "kind": "static_check", "command": "true"}])
+        return repo
+
+    def test_hook_gets_its_labels_and_the_wait_is_not_its_duration(self):
+        from factonio.harness import run_harness_hooks
+
+        with isolated_hermes_home() as home:
+            _write_resources(home, "        resources:\n          browser: ['9222']\n")
+            out = home / "env.txt"
+            repo = self._repo(home, out)
+            events: list[dict[str, Any]] = []
+            results: list[dict[str, Any]] = []
+            waiting = threading.Event()
+
+            def progress(event: dict[str, Any]) -> None:
+                events.append(event)
+                if event.get("event") == "hook_waiting":
+                    waiting.set()
+
+            with _slots().hold_resources({"browser": 1}, HOLDER, capacities_fn=lambda: {"browser": ("9222",)}):
+                runner = threading.Thread(target=lambda: results.append(run_harness_hooks(repo, progress_cb=progress)))
+                runner.start()
+                self.assertTrue(waiting.wait(30))
+                self.assertFalse(out.exists())
+            runner.join(60)
+            res = results[0]
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(out.read_text(), "9222")
+            e2e = next(r for r in res["results"] if r["name"] == "e2e")
+            self.assertEqual(e2e["resources"], {"browser": ["9222"]})
+            self.assertGreaterEqual(e2e["resource_wait_s"], 0)
+            kinds = [(e.get("event"), e.get("name")) for e in events]
+            self.assertLess(kinds.index(("hook_waiting", "e2e")), kinds.index(("hook_started", "e2e")))
+            waited = next(e for e in events if e.get("event") == "hook_waiting")
+            self.assertEqual(waited["message"], "Waiting for browser resource: all 1 slot in use")
+
+    def test_a_hook_without_resources_never_touches_the_store(self):
+        from factonio.harness import run_harness_hooks
+        from tests.test_harness_exclusive_hooks import _harness_repo
+
+        with isolated_hermes_home() as home:
+            repo, _ = _harness_repo(home)
+            self.assertTrue(run_harness_hooks(repo)["ok"])
+            self.assertFalse((home / "plugin-data" / "factonio" / "resources.db").exists())
 
 
 if __name__ == "__main__":
