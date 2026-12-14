@@ -178,6 +178,26 @@ def log_decision_once(
     return _append_decision(decision, existing=existing, request_evidence=request_evidence, **kwargs)
 
 
+Chain = Callable[[list[dict[str, Any]]], Optional[str]]
+
+
+def log_decision_superseding(decision: str, *, chain: Chain, card_id: str, **kwargs: Any) -> dict[str, Any]:
+    """`log_decision` of one replacement chain: ``supersedes_id`` is ``chain(rows)``, where ``rows`` are the
+    unsuperseded ``decision`` rows of ``card_id`` (newest first, shaped like `query_decisions`), read in the same
+    ``BEGIN IMMEDIATE`` transaction as the append. Concurrent writers (threads or processes) therefore serialize and
+    every new row supersedes the one before it: the chain never forks. An exception from ``chain`` writes nothing."""
+    row, _ = _append_decision(decision, card_id=card_id, chain=chain, **kwargs)
+    return row
+
+
+def _chain_head(conn: sqlite3.Connection, values: tuple[Any, ...], chain: Chain) -> tuple[Any, ...]:
+    rows = conn.execute(
+        "SELECT * FROM decisions d WHERE decision = ? AND card_id = ? AND id != ? AND NOT EXISTS (SELECT 1 FROM "
+        "decisions s WHERE s.supersedes_id = d.id) ORDER BY ts DESC, rowid DESC",  # id: a `with_retry` rerun's own row
+        (values[7], values[5], values[0])).fetchall()
+    return (*values[:-1], chain(enrich(conn, rows)))
+
+
 def _public(value: Any) -> str:
     return str(scrub_public(str(value or "").strip()))
 
@@ -212,6 +232,7 @@ def _append_decision(
     idempotency_key: Optional[str] = None,
     existing: Optional[Callable[[sqlite3.Connection], Optional[str]]] = None,
     request_evidence: Optional[Mapping[str, Any]] = None,
+    chain: Optional[Chain] = None,
 ) -> tuple[dict[str, Any], str]:
     text = str(decision or "").strip()
     if not text:
@@ -244,7 +265,8 @@ def _append_decision(
         with closing(facade()._connect(db_path, retry=False)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                stored_id, status = _append_in_transaction(conn, values, idem, reject_reserved=reject_reserved,
+                row_values = values if chain is None else _chain_head(conn, values, chain)
+                stored_id, status = _append_in_transaction(conn, row_values, idem, reject_reserved=reject_reserved,
                                                            existing=existing)
                 stored = conn.execute("SELECT * FROM decisions WHERE id = ?", (stored_id,)).fetchone()
                 row = enrich(conn, [stored])[0]

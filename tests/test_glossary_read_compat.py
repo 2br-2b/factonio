@@ -730,7 +730,7 @@ class TestAgentToolAlias(unittest.TestCase):
         except ImportError:
             import yaml
         manifest = yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(len(manifest["provides_tools"]), 17)
+        self.assertEqual(len(manifest["provides_tools"]), 18)
         self.assertEqual(sorted(_tools()), sorted(manifest["provides_tools"]))
 
     def test_schemas_expose_only_max_retries(self):

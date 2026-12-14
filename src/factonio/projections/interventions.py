@@ -13,9 +13,10 @@ nothing here (or in any client) sends, comments on, unblocks or edits a Card.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Optional, TypeGuard
 
+from ..foundation.vocabulary import contains_holdout_reference
 from . import taxonomy
 from .served import served_text
 
@@ -156,6 +157,107 @@ def validate_request(raw: Any) -> tuple[Optional[Request], list[str]]:
     request["attempts"] = _rows(raw.get("attempts"), ("what", "result"), "attempts", errors)
     request["evidence"] = _rows(raw.get("evidence"), ("label", "detail"), "evidence", errors)
     return (None, errors) if errors else (request, [])
+
+
+# --- the producer tool and the kanban_block handoff check (pure) -----------------------------------------------
+
+RUNTIME_KEYS = ("schema", "run_id")  # bound by `factonio_request_intervention` from the worker run, never supplied
+HANDOFF_MAX_REFUSALS = 2
+
+
+def parse_run_id(raw: Any) -> Optional[int]:
+    """A positive decimal run id (``HERMES_KANBAN_RUN_ID``), else ``None``."""
+    text = raw.strip() if isinstance(raw, str) else ""
+    return int(text) if text.isascii() and text.isdigit() and int(text) > 0 else None
+
+
+def _request_strings(request: Request) -> Iterator[tuple[str, str]]:
+    yield "headline", request["headline"]
+    yield "why", request["why"]
+    for key in ("options", "attempts", "evidence"):
+        for i, row in enumerate(request[key]):
+            yield from ((f"{key}[{i}].{field}", text) for field, text in row.items())
+    if request["recommendation"] is not None:
+        yield "recommendation.why", request["recommendation"]["why"]
+
+
+def request_from_args(args: Any, run_id: int) -> tuple[Optional[Request], list[str]]:
+    """The ``intervention_request`` evidence of one tool call: the worker's fields bound to ``run_id`` and validated
+    (`validate_request`), else ``(None, errors)``. A supplied ``schema`` / ``run_id`` and any string naming a
+    restricted scenario term are errors (each names its field, never the text)."""
+    if not isinstance(args, Mapping):
+        return None, ["request: an object"]
+    errors = [f"{key}: bound from the worker run; do not supply it" for key in RUNTIME_KEYS if key in args]
+    fields = {k: v for k, v in args.items() if k not in RUNTIME_KEYS}
+    request, invalid = validate_request({**fields, "schema": REQUEST_SCHEMA, "run_id": run_id})
+    errors += invalid
+    if request is not None:
+        errors += [f"{path}: names a restricted scenario term; rephrase it" for path, text in _request_strings(request)
+                   if contains_holdout_reference(text)]
+    return (request, []) if request is not None and not errors else (None, errors)
+
+
+def current_request_id(rows: Sequence[Mapping[str, Any]], card_id: str, run_id: int) -> Optional[str]:
+    """The id of the unsuperseded ``intervention_request`` row of ``card_id`` raised in run ``run_id`` (``rows``
+    newest first, as `trail.query_decisions_by_name` returns them), else ``None``."""
+    for row in rows:
+        evidence = row.get("evidence")
+        if (row.get("decision") == REQUEST_DECISION and row.get("card_id") == card_id
+                and not row.get("is_superseded") and isinstance(evidence, Mapping)
+                and _int(evidence.get("run_id")) and evidence["run_id"] == run_id):
+            return str(row["id"])
+    return None
+
+
+_CORRECTABLE_BLOCKS = {"blocked": "blocked", "block_loop_detected": "triage"}  # block event kind -> Card status
+
+
+def request_window(card: Mapping[str, Any], block: Optional[Mapping[str, Any]], latest_run: Any, run_id: int
+                   ) -> Optional[str]:
+    """Whether run ``run_id`` of ``card`` (its ``tasks`` row) may record a request now: ``"running"`` while it is the
+    Card's live current run; ``"blocked"`` (correction only: the run must already hold a request) while the Card is
+    still parked by that run's own ``needs_input`` block, i.e. ``block`` (the Card's newest ``blocked`` /
+    ``block_loop_detected`` event) carries ``run_id`` and kind ``needs_input``, ``run_id`` is the Card's newest run
+    (``latest_run``) and no run is live. Anything else (another, stale, resumed or closed run, an unrelated block):
+    ``None``."""
+    status = card.get("status")
+    if status == "running":
+        return "running" if card.get("current_run_id") == run_id else None
+    payload = block.get("payload") if block is not None else None
+    if (block is None or not isinstance(payload, Mapping) or card.get("current_run_id") is not None
+            or _CORRECTABLE_BLOCKS.get(str(block.get("kind"))) != status):
+        return None
+    same_run = _int(block.get("run_id")) and block["run_id"] == run_id and _int(latest_run) and latest_run == run_id
+    return "blocked" if same_run and payload.get("kind") == "needs_input" else None
+
+
+def factonio_card(skills: Sequence[str]) -> bool:
+    """Whether a Card is a Factonio worker Card: it carries a bundled ``factonio:*`` skill."""
+    return any(s.strip().lower().startswith("factonio:") for s in skills)
+
+
+def handoff_check_due(kind: Any, run_id: Optional[int], *, drift_refused: bool, refusals: int) -> bool:
+    """Whether a worker's ``kanban_block`` must first prove a request for its run: kind ``needs_input``, a run id, no
+    role-drift refusal in this process and fewer than `HANDOFF_MAX_REFUSALS` refusals so far (so a worker is never
+    stranded)."""
+    return (kind == "needs_input" and run_id is not None and not drift_refused
+            and refusals < HANDOFF_MAX_REFUSALS)
+
+
+def decide_block_handoff(*, due: bool, factonio: bool, has_request: bool, refusals: int) -> Optional[str]:
+    """The refusal message of a due ``kanban_block`` on a Factonio Card with no request for the current run, else
+    ``None``. The message carries the whole instruction (no skill text is needed)."""
+    if not due or not factonio or has_request:
+        return None
+    n = refusals + 1
+    return (f"BLOCKED: kanban_block needs_input handoff ({n} of {HANDOFF_MAX_REFUSALS}): this run recorded no "
+            "factonio_request_intervention request, so the owner would get only free prose. First call "
+            "factonio_request_intervention with a one-line headline (the question or blocker in plain language), why "
+            "it matters, and kind \"decision\" (2..6 options, each {id, label, consequence}, plus a recommendation "
+            "{option_id, why}) or kind \"blocker\" (no options or recommendation); optional attempts [{what, result}] "
+            "and evidence [{label, detail}]. Then call kanban_block again with the same reason. "
+            + ("This is the last refusal: a further kanban_block proceeds without a request."
+               if n >= HANDOFF_MAX_REFUSALS else ""))
 
 
 # --- binding (pure) ---------------------------------------------------------------------------------------------

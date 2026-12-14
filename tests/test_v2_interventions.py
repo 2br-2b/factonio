@@ -97,6 +97,95 @@ class TestValidateRequest(unittest.TestCase):
         self.assertEqual(iv.validate_request([])[1], ["request: an object"])
 
 
+class TestInterventionProducerCore(unittest.TestCase):
+    """Producer side (pure): a tool call becomes a run-bound request, and when a ``kanban_block`` is refused."""
+
+    def _args(self, **kw: Any) -> dict[str, Any]:
+        return {k: v for k, v in _request(**kw).items() if k not in ("schema", "run_id")}
+
+    def test_tool_args_bind_the_run_and_refuse_runtime_keys_and_barrier_terms(self):
+        request, errors = iv.request_from_args(self._args(), 7)
+        assert request is not None
+        self.assertEqual((errors, request["run_id"], request["schema"]), ([], 7, 1))
+        self.assertEqual(iv.validate_request(request), (request, []))
+        for key in ("run_id", "schema"):
+            self.assertEqual(iv.request_from_args({**self._args(), key: 7}, 7),
+                             (None, [f"{key}: bound from the worker run; do not supply it"]))
+        leak = self._args(why="Compare with holdout/s1.md first", evidence=[{"label": "x", "detail": "holdout dir"}])
+        self.assertEqual(iv.request_from_args(leak, 7)[1], ["why: names a restricted scenario term; rephrase it",
+                                                            "evidence[0].detail: names a restricted scenario term; "
+                                                            "rephrase it"])
+        self.assertEqual(iv.request_from_args({**self._args(), "card_id": "t_other"}, 7)[1], ["card_id: unknown field"])
+        self.assertEqual(iv.request_from_args(None, 7), (None, ["request: an object"]))
+        self.assertIn("options: a decision has 2..6 options", iv.request_from_args(self._args(options=[]), 7)[1])
+
+    def test_current_request_is_the_newest_unsuperseded_row_of_this_card_and_run(self):
+        def row(rid: str, card: str = "t_a", run: Any = 3, decision: str = "intervention_request",
+                superseded: bool = False) -> dict[str, Any]:
+            return {"id": rid, "card_id": card, "decision": decision, "is_superseded": superseded,
+                    "evidence": {"run_id": run}}
+
+        others = [row("d_card", card="t_b"), row("d_run", run=2), row("d_str", run="3"), row("d_old", superseded=True),
+                  row("d_note", decision="note"), {"id": "d_bad", "card_id": "t_a", "decision": "intervention_request",
+                                                   "evidence": None}]
+        self.assertIsNone(iv.current_request_id(others, "t_a", 3))
+        self.assertEqual(iv.current_request_id([*others, row("d_new"), row("d_older")], "t_a", 3), "d_new")
+
+    def test_a_request_window_is_the_live_run_or_that_runs_own_needs_input_block(self):
+        def card(status: str = "blocked", current: Any = None) -> dict[str, Any]:
+            return {"status": status, "current_run_id": current}
+
+        def block(run: Any = 4, kind: str = "blocked", block_kind: Any = "needs_input") -> dict[str, Any]:
+            return {"kind": kind, "run_id": run, "payload": {"kind": block_kind, "reason": "r"}}
+
+        window = iv.request_window
+        self.assertEqual(window(card("running", 4), None, 4, 4), "running")
+        self.assertEqual(window(card("running", 4), block(), 4, 4), "running")
+        self.assertEqual(window(card(), block(), 4, 4), "blocked")
+        self.assertEqual(window(card("triage"), block(kind="block_loop_detected"), 4, 4), "blocked")
+        refused = {"another live run": (card("running", 5), block(), 5, 4),
+                   "stale block": (card(), block(3), 4, 4), "stale run": (card(), block(), 5, 4),
+                   "string run": (card(), block("4"), 4, 4), "no block": (card(), None, 4, 4),
+                   "unrelated block": (card(), block(block_kind="capability"), 4, 4),
+                   "untyped block": (card(), block(block_kind=None), 4, 4),
+                   "bad payload": (card(), {"kind": "blocked", "run_id": 4, "payload": None}, 4, 4),
+                   "resumed": (card("ready"), block(), 4, 4), "closed": (card("done"), block(), 4, 4),
+                   "archived": (card("archived"), block(), 4, 4),
+                   "kind mismatch": (card("triage"), block(), 4, 4),
+                   "loop vs blocked": (card(), block(kind="block_loop_detected"), 4, 4),
+                   "run still set": (card("blocked", 4), block(), 4, 4), "no latest run": (card(), block(), None, 4)}
+        for name, args in refused.items():
+            self.assertIsNone(window(*args), name)
+
+    def test_run_ids_parse_strictly(self):
+        for raw, want in (("12", 12), (" 3 ", 3), ("0", None), ("-1", None), ("1.0", None), ("", None), (None, None),
+                          (5, None), ("\u0663", None)):
+            self.assertEqual(iv.parse_run_id(raw), want, raw)
+        self.assertTrue(iv.factonio_card(["factonio:build"]) and iv.factonio_card([" Factonio:Define"]))
+        self.assertFalse(iv.factonio_card(["other:build", "factonio"]) or iv.factonio_card([]))
+
+    def test_handoff_refuses_at_most_twice_and_never_with_an_exemption(self):
+        due = iv.handoff_check_due
+        self.assertTrue(due("needs_input", 4, drift_refused=False, refusals=0))
+        self.assertTrue(due("needs_input", 4, drift_refused=False, refusals=1))
+        for kind, run, drift, n in (("needs_input", 4, False, 2), ("needs_input", None, False, 0),
+                                    ("needs_input", 4, True, 0), ("capability", 4, False, 0), (None, 4, False, 0),
+                                    ("transient", 4, False, 0), ("dependency", 4, False, 0)):
+            self.assertFalse(due(kind, run, drift_refused=drift, refusals=n), (kind, run, drift, n))
+        first = iv.decide_block_handoff(due=True, factonio=True, has_request=False, refusals=0)
+        last = iv.decide_block_handoff(due=True, factonio=True, has_request=False, refusals=1)
+        assert first is not None and last is not None
+        self.assertTrue(first.startswith("BLOCKED: kanban_block needs_input handoff (1 of 2): "))
+        self.assertTrue(last.startswith("BLOCKED: kanban_block needs_input handoff (2 of 2): "))
+        self.assertIn("factonio_request_intervention", first)
+        self.assertNotIn("last refusal", first)
+        self.assertTrue(last.endswith("This is the last refusal: a further kanban_block proceeds without a request."))
+        for kw in ({"due": False, "factonio": True, "has_request": False},
+                   {"due": True, "factonio": False, "has_request": False},
+                   {"due": True, "factonio": True, "has_request": True}):
+            self.assertIsNone(iv.decide_block_handoff(refusals=0, **kw), kw)
+
+
 class TestBindAndBrief(unittest.TestCase):
     def test_structured_decision_serves_every_option_unclipped_with_drafts(self):
         brief = _brief(_block(7, [_row("intervention_request", _request(7))], reason="x" * 500),

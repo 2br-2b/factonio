@@ -60,6 +60,7 @@ def isolated_hermes_home() -> Iterator[Path]:
             "HERMES_KANBAN_WORKSPACES_ROOT",
             "HERMES_KANBAN_TASK",
             "HERMES_KANBAN_WORKSPACE",
+            "HERMES_KANBAN_RUN_ID",
             *(k for k in os.environ if k.startswith("HERMES_SESSION_")),
         ]
         saved = {k: os.environ.get(k) for k in keys}
@@ -71,6 +72,7 @@ def isolated_hermes_home() -> Iterator[Path]:
         os.environ.pop("HERMES_PROFILE", None)
         os.environ.pop("HERMES_KANBAN_TASK", None)
         os.environ.pop("HERMES_KANBAN_WORKSPACE", None)
+        os.environ.pop("HERMES_KANBAN_RUN_ID", None)
         for k in list(os.environ):
             if k.startswith("HERMES_SESSION_"):
                 os.environ.pop(k, None)

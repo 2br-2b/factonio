@@ -147,12 +147,12 @@ class TestPluginRegistration(unittest.TestCase):
             def register_tool(self, **kw: object) -> None:
                 self.tools[kw["name"]] = kw
 
-        self.assertEqual(WORKER_SAFE_TOOLS, frozenset({"factonio_change_gate", "factonio_log_decision"}))
+        self.assertEqual(WORKER_SAFE_TOOLS, frozenset({"factonio_change_gate", "factonio_log_decision", "factonio_request_intervention"}))
         with isolated_hermes_home():
             owner = Ctx()
             register_tools(owner)
             self.assertEqual(sorted(owner.tools), sorted(spec.name for spec in TOOL_SPECS))
-            self.assertEqual(len(owner.tools), 17)
+            self.assertEqual(len(owner.tools), 18)
             for label, ctx, env in (("profile", Ctx("factonio"), {}), ("kanban run", Ctx(), {"HERMES_KANBAN_TASK": "t_w"})):
                 with self.subTest(label), mock.patch.dict(os.environ, env):
                     register_tools(ctx)
@@ -278,8 +278,8 @@ class TestManifestGlossaryLabels(unittest.TestCase):
         self.assertEqual(manifest["provides_hooks"], ["on_kanban_dispatch_tick", "kanban_task_blocked",
                                                       "kanban_task_completed", "on_kanban_worker_exited",
                                                       "pre_tool_call", "post_approval_response"])
-        self.assertEqual(len(manifest["provides_tools"]), 17)
-        self.assertEqual(len(set(manifest["provides_tools"])), 17)
+        self.assertEqual(len(manifest["provides_tools"]), 18)
+        self.assertEqual(len(set(manifest["provides_tools"])), 18)
         for tool in ("factonio_start", "factonio_spawn_build", "factonio_spawn_verify", "factonio_land_change",
                      "factonio_publish_change", "factonio_evaluate_panel", "factonio_triage_issues"):
             self.assertIn(tool, manifest["provides_tools"])
@@ -1830,7 +1830,7 @@ class TestMarketplaceCatalogReadiness(unittest.TestCase):
         for spec in COMMAND_SPECS:
             self.assertRegex(readme, rf"`hermes factonio {re.escape(spec.name)}[ `\\|]", spec.name)
         tools = self._manifest()["provides_tools"]
-        self.assertEqual(len(tools), 17)
+        self.assertEqual(len(tools), 18)
         for tool in tools:
             self.assertIn(f"- `{tool}` —", readme, tool)
         self.assertIn(f"all {len(tools)} agent tool names (including `factonio_spawn_build`) and all {len(COMMAND_SPECS)} CLI subcommands", readme)

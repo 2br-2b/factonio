@@ -38,6 +38,7 @@ provides_tools:
   - factonio_spawn_arena
   - factonio_evaluate_arena
   - factonio_triage_issues
+  - factonio_request_intervention
 provides_hooks:
   - on_kanban_dispatch_tick
   - kanban_task_blocked

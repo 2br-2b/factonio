@@ -35,6 +35,8 @@ from ..foundation.store_kanban import resolve_env_workstream
 from ..foundation.vocabulary import contains_holdout_reference, scrub_public
 from ..trail import log_decision
 from .agent_tools_common import json_err, json_ok, passthrough, present, strict_int, ToolSpec
+from .agent_tools_intervention import handoff_directive, note_drift_refusal, REQUEST_INTERVENTION_TOOL
+from ..projections.interventions import parse_run_id
 from .agent_tools_policy import (
     approval_message,
     APPROVING_CHOICES,
@@ -384,10 +386,13 @@ def _log_role_drift_once(card: define_guardrails.DefineCard, drift: define_guard
     with _ROLE_DRIFT_LOCK:
         if card.card_id in _ROLE_DRIFT_LOGGED:
             return
+        evidence = define_guardrails.role_drift_evidence(drift)
+        run_id = parse_run_id(os.environ.get("HERMES_KANBAN_RUN_ID"))
+        if run_id is not None:  # binds the block that follows to this row (`projections.interventions.bind`)
+            evidence["run_id"] = run_id
         log_decision("role_drift", phase="define", actor="worker", card_id=card.card_id,
                      workstream=card.workstream or None, result="blocked",
-                     why=define_guardrails.role_drift_why(drift),
-                     evidence=define_guardrails.role_drift_evidence(drift))
+                     why=define_guardrails.role_drift_why(drift), evidence=evidence)
         _ROLE_DRIFT_LOGGED.add(card.card_id)
 
 
@@ -416,11 +421,14 @@ def role_drift_gate(tool_name: str) -> Optional[dict[str, Any]]:
     if not card_id or tool_name == ROLE_DRIFT_EXEMPT_TOOL:
         return None
     try:
-        return role_drift_directive(card_id)
+        out = role_drift_directive(card_id)
     except Exception as exc:
-        return {"action": "block", "message": (
+        out = {"action": "block", "message": (
             f"BLOCKED: role_drift guard failed closed: {scrub_public(str(exc))}. Call kanban_block with kind "
             '"needs_input" and reason "role_drift: guard failed closed".')}
+    if out is not None:
+        note_drift_refusal(card_id)
+    return out
 
 
 def make_pre_tool_call_hook(ctx: Any) -> Callable[..., Optional[dict[str, Any]]]:
@@ -435,6 +443,9 @@ def make_pre_tool_call_hook(ctx: Any) -> Callable[..., Optional[dict[str, Any]]]
         drift = role_drift_gate(tool_name)
         if drift is not None:
             return drift
+        handoff = handoff_directive(tool_name, args)
+        if handoff is not None:
+            return handoff
         if tool_name in COMPLETION_BARRIER_TOOLS:
             try:
                 barrier = completion_barrier_directive(ctx, tool_name, args)
@@ -784,6 +795,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     _RESTACK_CHANGE_TOOL,
     _LOG_DECISION_TOOL,
     _TRIAGE_ISSUES_TOOL,
+    REQUEST_INTERVENTION_TOOL,
 )
 
 
@@ -806,8 +818,10 @@ def _json_tool_handler(spec: ToolSpec, ctx: Any = None) -> Callable[..., str]:
     return handler
 
 
-# The only tools a worker profile / Kanban worker session sees: read-only Change inspection and Decision Trail notes.
-WORKER_SAFE_TOOLS: frozenset[str] = frozenset({"factonio_change_gate", "factonio_log_decision"})
+# The only tools a worker profile / Kanban worker session sees: read-only Change inspection, Decision Trail notes and
+# the run-bound owner request.
+WORKER_SAFE_TOOLS: frozenset[str] = frozenset({"factonio_change_gate", "factonio_log_decision",
+                                               "factonio_request_intervention"})
 
 
 def register_tools(ctx: Any) -> None:

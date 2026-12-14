@@ -42,7 +42,7 @@ Every subcommand also accepts `--json` for machine-readable output. The [Manual]
 
 ## Agent tools (toolset `factonio`)
 
-Owner and Orchestrator sessions register all 17 tools below. A `factonio` worker profile or Kanban worker run registers only the read/log worker-safe set (`agent_tools.WORKER_SAFE_TOOLS`: `factonio_change_gate`, `factonio_log_decision`). The [Manual](https://factonio.omnim.ai/docs/reference/agent-tools/#agent-tools) lists them.
+Owner and Orchestrator sessions register all 18 tools below. A `factonio` worker profile or Kanban worker run registers only the worker-safe set (`agent_tools.WORKER_SAFE_TOOLS`: `factonio_change_gate`, `factonio_log_decision`, `factonio_request_intervention`). The [Manual](https://factonio.omnim.ai/docs/reference/agent-tools/#agent-tools) lists them.
 
 - `factonio_add_repo` — register a GitHub, GitLab or local repository as a Repository and anchor its Hermes Project (optional `forge`, `host`, `local_only` and `max_retries` Retry limit). Ambiguous self-hosted input fails closed.
 - `factonio_update_repo` — update agent-editable per-Repository settings (`merge_method`, `max_retries`, `default_branch`, `design_provider`). Owner-only policy fields are refused.
@@ -70,6 +70,9 @@ Owner and Orchestrator sessions register all 17 tools below. A `factonio` worker
 - `factonio_log_decision` — append a decision (fork, pivot, Attack the Premise probe, gate countersign) to the append-only `trail.db`. Correct one by logging a new row with `supersedes_id`.
   - Factonio's own system decisions (`RESERVED_SYSTEM_DECISIONS`: `land_change`, `spawn_verify`, `mechanical_verify`, `countersign_rejection`, ...) are refused case-insensitively here and on `POST /trail/decisions`, as the decision and as a `supersedes_id` target.
   - The `actor` comes from the runtime context (`worker` / `orchestrator`, never an argument). Every row is Information Barrier-scrubbed before it is stored.
+- `factonio_request_intervention` — worker only: record what the owner must decide before `kanban_block` with kind `needs_input`. `kind` `decision` (2..6 `options` `{id, label, consequence}` and a `recommendation` `{option_id, why}`) or `blocker` (neither), a one-line `headline` and `why`, optional `attempts[]` and `evidence[]`.
+  - It appends one reserved `intervention_request` Trail row bound to the worker's own running Card and `HERMES_KANBAN_RUN_ID`. A second call in the same run supersedes the first, in the same Trail write transaction, so overlapping calls keep one unforked chain. After that run's own `needs_input` block (the Card's newest block, no newer run) the same run may still correct a request it already recorded. The Card check holds a `kanban.db` write lock until the Trail row commits (no Kanban write), so an unblock, claim or close waits for an in-flight correction and a stale one is refused. The Card itself is not changed. Any other run, an unrelated or older block, a resumed or closed Card, or a blocked run with no request is refused.
+  - Invalid input (a bad or missing field, a supplied `schema` / `run_id`, a restricted scenario term) returns `{"ok": false, "errors": [...]}` naming each field and writes nothing.
 
 ## Bundled skills
 

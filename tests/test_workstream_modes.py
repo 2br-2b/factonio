@@ -838,6 +838,434 @@ class TestDefineHandoffGate(unittest.TestCase):
         self.assertNotIn("define handoff", leak["message"])
 
 
+class TestInterventionProducer(unittest.TestCase):
+    """`factonio_request_intervention` and the `kanban_block` handoff check, through the real plugin manager's
+    `pre_tool_call` hook and tool registry in an isolated Hermes home."""
+
+    def setUp(self) -> None:
+        from unittest import mock
+
+        from hermes_cli.plugins import PluginManager
+
+        from factonio.orchestrator import define_guardrails
+
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.home = stack.enter_context(isolated_hermes_home())
+        for key in ("HERMES_TENANT", "HERMES_KANBAN_TASK", "HERMES_KANBAN_RUN_ID"):
+            stack.enter_context(mock.patch.dict(os.environ, {key: ""}))
+            os.environ.pop(key)
+        stack.enter_context(mock.patch.dict(os.environ, {"HERMES_PROFILE": ""}))
+        for clear in (define_guardrails.clear_define_card_cache, define_guardrails.clear_registered_roots_cache):
+            clear()
+            self.addCleanup(clear)
+        (self.home / "plugins").mkdir(parents=True, exist_ok=True)
+        os.symlink(str(PLUGIN_ROOT), str(self.home / "plugins" / "factonio"))
+        (self.home / "config.yaml").write_text("plugins:\n  enabled:\n    - factonio\n", encoding="utf-8")
+        self.mgr = PluginManager()
+        self.mgr.discover_and_load(force=True)
+        _register(self.home)
+
+    def _card(self, n: int = 1, skills: Any = None) -> tuple[str, int]:
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        from factonio.orchestrator import start_workstream
+
+        card = start_workstream("acme/sample", f"Ask {n}", mode="feature", issue_number=300 + n)["task_id"]
+        with connect_closing() as conn:
+            if skills is not None:
+                conn.execute("UPDATE tasks SET skills = ? WHERE id = ?", (json.dumps(skills), card))
+                conn.commit()
+            claimed = kb.claim_task(conn, card)
+        assert claimed is not None
+        return card, int(claimed.current_run_id)
+
+    def _env(self, card: str, run: Any) -> Any:
+        from unittest import mock
+
+        return mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": card, "HERMES_KANBAN_RUN_ID": str(run)})
+
+    def _request(self, card: str, run: Any, **args: Any) -> dict:
+        with self._env(card, run):
+            return self._dispatch(**args)
+
+    def _dispatch(self, **args: Any) -> dict:
+        """One registered `factonio_request_intervention` call under the current process environment."""
+        from tools.registry import registry
+
+        body = {"kind": "decision", "headline": "Which cold cases must stay under 2 s?", "why": "The contract gates them.",
+                "options": [{"id": "one", "label": "1x only", "consequence": "One contract."},
+                            {"id": "two", "label": "1x and 2x", "consequence": "Three contracts."}],
+                "recommendation": {"option_id": "two", "why": "Covers a loaded host."}, **args}
+        return json.loads(registry.dispatch("factonio_request_intervention", body, scope=self.mgr.scope_key))
+
+    def _block(self, card: str, run: Any, kind: Any = "needs_input") -> list[Any]:
+        with self._env(card, run):
+            return self.mgr.invoke_hook("pre_tool_call", tool_name="kanban_block", args={"reason": "r", "kind": kind})
+
+    def _rows(self, card: str) -> list[dict]:
+        from factonio import trail
+
+        return [r for r in trail.query_decisions(card_id=card) if r["decision"] == "intervention_request"]
+
+    def test_a_valid_request_is_bound_to_the_card_and_run_and_a_second_supersedes_it(self):
+        card, run = self._card()
+        first = self._request(card, run)
+        self.assertEqual((first["ok"], first["card_id"], first["run_id"], first["supersedes_id"]), (True, card, run, None))
+        (row,) = self._rows(card)
+        self.assertEqual((row["id"], row["actor"], row["phase"], row["result"], row["workstream"]),
+                         (first["request_id"], "worker", "define", "recorded", _task(card).tenant))
+        self.assertEqual((row["evidence"]["schema"], row["evidence"]["run_id"], row["evidence"]["kind"],
+                          [o["id"] for o in row["evidence"]["options"]]), (1, run, "decision", ["one", "two"]))
+        second = self._request(card, run, kind="blocker", options=[], recommendation=None)
+        self.assertEqual(second["supersedes_id"], first["request_id"])
+        self.assertEqual([r["superseded_by"] for r in self._rows(card)], [[], [second["request_id"]]])
+
+    def test_invalid_input_names_each_field_and_writes_nothing(self):
+        card, run = self._card()
+        for args, error in (({"options": []}, "options: a decision has 2..6 options"),
+                            ({"run_id": run}, "run_id: bound from the worker run; do not supply it"),
+                            ({"card_id": "t_other"}, "card_id: unknown field"),
+                            ({"why": "See holdout/s1.md"}, "why: names a restricted scenario term; rephrase it"),
+                            ({"headline": "two\nlines\x00"}, "headline: a single-line string of 1..300 characters")):
+            with self.subTest(error=error):
+                out = self._request(card, run, **args)
+                self.assertEqual((out["ok"], out["written"]), (False, False))
+                self.assertIn(error, out["errors"])
+        self.assertEqual(self._rows(card), [])
+
+    def test_the_request_binds_only_to_the_workers_own_running_card_and_current_run(self):
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        card, run = self._card()
+        for env_card, env_run in ((card, run + 1), (card, "x"), ("", run), ("t_missing", run)):
+            with self.subTest(card=env_card, run=env_run):
+                out = self._request(env_card, env_run)
+                self.assertFalse(out["ok"])
+                self.assertIn("nothing was written", out["error"])
+        with connect_closing() as conn:
+            self.assertTrue(kb.block_task(conn, card, reason="r", kind="needs_input"))
+        self.assertIn("recorded no request to correct", self._request(card, run)["error"])  # no generic permission
+        self.assertEqual(self._rows(card), [])
+
+    def _fresh_request(self, card: str, run: Any, headline: str) -> dict:
+        """One `factonio_request_intervention` call from a fresh worker process with the plugin registered."""
+        import subprocess
+
+        code = ("import json, sys\nfrom hermes_cli.plugins import PluginManager\nfrom tools.registry import registry\n"
+                "mgr = PluginManager()\nmgr.discover_and_load(force=True)\nprint(json.dumps(json.loads(registry.dispatch("
+                "'factonio_request_intervention', json.loads(sys.argv[1]), scope=mgr.scope_key))))")
+        body = {"kind": "blocker", "headline": headline, "why": "Only the owner can grant it."}
+        env = {**os.environ, "HERMES_KANBAN_TASK": card, "HERMES_KANBAN_RUN_ID": str(run),
+               "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+        done = subprocess.run([sys.executable, "-c", code, json.dumps(body)], env=env, capture_output=True, text=True,
+                              timeout=120, check=True)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    def test_a_blocked_run_corrects_its_own_request_from_a_fresh_process_and_nothing_else_can(self):
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        from factonio.projections import memo
+        from tests.test_v2_workstreams import API, _client
+
+        def headline(cid: str) -> Any:
+            memo.clear()
+            items = _client()[1].get(f"{API}/v2/inbox").json()["items"]
+            return next(i["intervention"]["headline"] for i in items if i.get("card_id") == cid)
+
+        card, run = self._card()
+        first = self._request(card, run)
+        with connect_closing() as conn:
+            self.assertTrue(kb.block_task(conn, card, reason="r", kind="needs_input"))
+        before = _task(card)
+        self.assertEqual(headline(card), "Which cold cases must stay under 2 s?")
+        fixed = self._fresh_request(card, run, "Grant the deploy key")
+        self.assertEqual((fixed["ok"], fixed["supersedes_id"]), (True, first["request_id"]))
+        self.assertEqual(headline(card), "Grant the deploy key")
+        after = _task(card)
+        self.assertEqual((after.status, after.current_run_id, after.block_kind, after.block_recurrences),
+                         (before.status, before.current_run_id, before.block_kind, before.block_recurrences))
+        rows = self._rows(card)
+        self.assertEqual([(r["id"], r["superseded_by"]) for r in rows],
+                         [(fixed["request_id"], []), (first["request_id"], [fixed["request_id"]])])
+        other, other_run = self._card(2)  # an unrelated live Card cannot reach this one with its own run id
+        self.assertFalse(self._request(card, other_run)["ok"])
+        with connect_closing() as conn:  # resumed: a new run now owns the Card
+            self.assertTrue(kb.unblock_task(conn, card))
+            self.assertIsNotNone(kb.claim_task(conn, card))
+        self.assertIn("is not running in run", self._fresh_request(card, run, "Stale run")["error"])
+        with connect_closing() as conn:
+            self.assertTrue(kb.block_task(conn, other, reason="r", kind="capability"))  # not a needs_input block
+            self.assertTrue(kb.complete_task(conn, card, result="done", force=True))  # closed
+        self.assertFalse(self._request(other, other_run)["ok"])
+        self.assertFalse(self._request(card, run)["ok"])
+        self.assertEqual(len(self._rows(card)), 2)
+        self.assertEqual(self._rows(other), [])
+
+    def _shell(self) -> dict[str, Any]:
+        """The globals of the `agent_tools_intervention` module the loaded plugin's hook actually calls."""
+        (hook,) = self.mgr._hooks["pre_tool_call"]
+        return hook.__globals__["handoff_directive"].__globals__
+
+    def _tool(self) -> dict[str, Any]:
+        """The globals of the `agent_tools_intervention` module the registered request tool actually calls (a Card
+        start re-registers the tools, so resolve after it)."""
+        from tools.registry import registry
+
+        entry = registry.get_entry("factonio_request_intervention", scope=self.mgr.scope_key)
+        assert entry is not None
+        (spec,) = [c.cell_contents for c in entry.handler.__closure__ or () if hasattr(c.cell_contents, "handler")]
+        return spec.handler.__globals__
+
+    def test_overlapping_requests_of_one_run_keep_one_unforked_chain(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest import mock
+
+        card, run = self._card()
+        shell, barrier, raced = self._tool(), threading.Barrier(4), []
+        validate = shell["iv"].request_from_args
+
+        def together(args: Any, run_id: int) -> Any:  # every call validated, then all race for the append
+            out = validate(args, run_id)
+            barrier.wait(timeout=15)
+            raced.append(run_id)
+            return out
+
+        with self._env(card, run), mock.patch.object(shell["iv"], "request_from_args", together), \
+                ThreadPoolExecutor(4) as pool:  # one environment binding around the pool, never patched per thread
+            outs = list(pool.map(lambda n: self._dispatch(headline=f"Parallel {n}"), range(4)))
+        self.assertEqual(raced, [run] * 4)  # the patch reached the registered tool: all four overlapped
+        final = self._request(card, run, headline="Final correction")
+        rows = self._rows(card)
+        self.assertTrue(all(o["ok"] for o in outs + [final]))
+        self.assertEqual([r["id"] for r in rows if not r["is_superseded"]], [final["request_id"]])
+        self.assertEqual(sorted(o["supersedes_id"] is None for o in outs), [False, False, False, True])
+        chain = {r["id"]: r["supersedes_id"] for r in rows}
+        link, seen = final["request_id"], []
+        while link is not None:
+            seen.append(link)
+            link = chain[link]
+        self.assertEqual(sorted(seen), sorted(chain))  # one linear chain through every row, nothing rewritten
+        self.assertEqual([len(r["superseded_by"]) for r in rows], [0, 1, 1, 1, 1])
+
+    def test_overlapping_handoff_checks_refuse_at_most_twice_with_accurate_numbering(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest import mock
+
+        card, run = self._card()
+        shell, start = self._shell(), threading.Barrier(3)
+        read = shell["_has_request"]
+
+        def slow(*args: Any) -> Any:  # widen the window between the count read and the increment
+            time.sleep(0.2)
+            return read(*args)
+
+        def check(_: int) -> Any:
+            start.wait(timeout=15)
+            return shell["handoff_directive"]("kanban_block", {"reason": "r", "kind": "needs_input"})
+
+        with self._env(card, run), mock.patch.dict(shell, {"_has_request": slow}), ThreadPoolExecutor(3) as pool:
+            outs = list(pool.map(check, range(3)))
+        messages = sorted(o["message"][:52] for o in outs if o is not None)
+        self.assertEqual(messages, ["BLOCKED: kanban_block needs_input handoff (1 of 2): ",
+                                    "BLOCKED: kanban_block needs_input handoff (2 of 2): "])
+        self.assertEqual(self._block(card, run), [])
+
+    def _blocked_with_request(self) -> tuple[str, int, dict]:
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        card, run = self._card()
+        first = self._request(card, run)
+        with connect_closing() as conn:
+            self.assertTrue(kb.block_task(conn, card, reason="r", kind="needs_input"))
+        return card, run, first
+
+    def test_a_correction_validated_before_a_resume_or_close_is_refused_at_commit(self):
+        from unittest import mock
+
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        def resume(conn: Any, card: str) -> None:
+            self.assertTrue(kb.unblock_task(conn, card))
+            self.assertIsNotNone(kb.claim_task(conn, card))
+
+        def close(conn: Any, card: str) -> None:
+            self.assertTrue(kb.complete_task(conn, card, result="done", force=True))
+
+        for name, change in (("resume", resume), ("close", close)):
+            with self.subTest(name):
+                card, run, first = self._blocked_with_request()
+                shell = self._tool()
+                validate = shell["iv"].request_from_args
+
+                def paused(args: Any, run_id: int, card: str = card, change: Any = change, validate: Any = validate) -> Any:
+                    with connect_closing() as conn:  # the Card moves on after this call's binding, before its append
+                        change(conn, card)
+                    return validate(args, run_id)
+
+                with mock.patch.object(shell["iv"], "request_from_args", paused):
+                    out = self._request(card, run, headline="Stale correction")
+                self.assertFalse(out.get("ok"), out)
+                self.assertIn("is not running in run", out["error"])
+                self.assertEqual([(r["id"], r["superseded_by"]) for r in self._rows(card)], [(first["request_id"], [])])
+
+    def test_a_resume_waits_for_a_correction_already_inside_its_trail_append(self):
+        import sqlite3
+        import threading
+        from unittest import mock
+
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing, write_txn
+
+        card, run, first = self._blocked_with_request()
+        shell, inside, release = self._tool(), threading.Event(), threading.Event()
+        current = shell["iv"].current_request_id
+        contended: list[bool] = []
+        seen_at_lock: list[list[str]] = []
+
+        def held(*args: Any) -> Any:  # inside the Trail transaction, under the kanban.db lock
+            inside.set()
+            self.assertTrue(release.wait(15))
+            return current(*args)
+
+        def resume() -> None:
+            try:
+                self.assertTrue(inside.wait(15))
+                with connect_closing() as conn:
+                    conn.execute("PRAGMA busy_timeout=0")
+                    try:  # the resume's writer really meets the correction's lock
+                        conn.execute("BEGIN IMMEDIATE")
+                        conn.execute("ROLLBACK")
+                        contended.append(False)
+                    except sqlite3.OperationalError as exc:
+                        contended.append("locked" in str(exc))
+                    conn.execute("PRAGMA busy_timeout=30000")
+                    release.set()
+                    with write_txn(conn):  # granted only once the correction's Trail row committed
+                        seen_at_lock.append([r["id"] for r in self._rows(card) if not r["is_superseded"]])
+                    self.assertTrue(kb.unblock_task(conn, card))
+                    self.assertIsNotNone(kb.claim_task(conn, card))
+            finally:
+                release.set()
+
+        with mock.patch.object(shell["iv"], "current_request_id", held):
+            thread = threading.Thread(target=resume)
+            thread.start()
+            fixed = self._request(card, run, headline="Correction in flight")
+            thread.join(30)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(contended, [True])
+        self.assertEqual((fixed["ok"], fixed["supersedes_id"]), (True, first["request_id"]))
+        self.assertEqual(seen_at_lock, [[fixed["request_id"]]])
+        self.assertEqual(_task(card).status, "running")
+        self.assertIn("is not running in run", self._request(card, run, headline="Too late")["error"])
+        self.assertEqual([r["id"] for r in self._rows(card) if not r["is_superseded"]], [fixed["request_id"]])
+
+    def test_a_request_never_creates_a_missing_board(self):
+        from unittest import mock
+
+        from factonio import trail
+
+        card, run = self._card()
+        before = trail.query_decisions(card_id=card)
+        missing = self.home / "gone" / "kanban.db"
+        with mock.patch.dict(os.environ, {"HERMES_KANBAN_DB": str(missing)}):
+            out = self._request(card, run)
+        self.assertFalse(out.get("ok"), out)
+        self.assertIn("no Kanban board at", out["error"])
+        self.assertFalse(missing.parent.exists())
+        self.assertEqual(trail.query_decisions(card_id=card), before)
+        self.assertTrue(self._request(card, run)["ok"])  # the live board still accepts the request
+
+    _OVERLAP = (
+        "import json, sys, threading, time\nfrom concurrent.futures import ThreadPoolExecutor\n"
+        "from hermes_cli import plugins\nplugins.discover_plugins(force=True)\n"
+        "(hook,) = plugins.get_plugin_manager()._hooks['pre_tool_call']\n"
+        "shell = hook.__globals__['handoff_directive'].__globals__\nread, gate = shell['_has_request'], threading.Barrier(3)\n"
+        "shell['_has_request'] = lambda *a: (time.sleep(0.3), read(*a))[1]  # every call still checking together\n"
+        "def call(n):\n    gate.wait(15)\n    ids = {'tool_call_id': f'call_{n}', 'turn_id': 't'} if sys.argv[1] == 'ids' else {}\n"
+        "    return plugins.get_pre_tool_call_directive('kanban_block', {'reason': 'r', 'kind': 'needs_input'}, **ids)[1]\n"
+        "with ThreadPoolExecutor(3) as pool:\n    print(json.dumps(list(pool.map(call, range(3)))))\n")
+
+    def test_overlapping_registered_handoff_calls_through_the_host_dispatcher(self):
+        """Three overlapping `kanban_block` needs_input calls in a fresh worker process, through Hermes's own
+        `pre_tool_call` dispatcher. With the distinct `tool_call_id` every model tool call carries: refusal 1 of 2,
+        2 of 2, then the block proceeds. Without call ids the host keys the calls as one and fails the overlapping
+        ones closed before the plugin runs (host limit, base included): the plugin still refuses at most once."""
+        import subprocess
+
+        card, run = self._card()
+        env = {**os.environ, "HERMES_KANBAN_TASK": card, "HERMES_KANBAN_RUN_ID": str(run),
+               "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+
+        def overlap(mode: str) -> list[Any]:
+            done = subprocess.run([sys.executable, "-c", self._OVERLAP, mode], env=env, capture_output=True, text=True,
+                                  timeout=120, check=True)
+            return sorted(json.loads(done.stdout.strip().splitlines()[-1]), key=str)
+
+        refusal, host = "BLOCKED: kanban_block needs_input handoff ({} of 2): ", "host"
+        self.assertEqual(self._kinds(overlap("ids")), [refusal.format(1), refusal.format(2), "proceed"])
+        self.assertEqual(self._kinds(overlap("none")), [refusal.format(1), host, host])  # a fresh process: own count
+
+    # Hermes's two fail-closed texts: the owner-named one, and the bare one when it cannot track the owner.
+    _HOST_BLOCKS = ("pre_tool_call plugin 'factonio' timed out or is still running "
+                    "(disable or fix plugin 'factonio' if tools remain blocked)",
+                    "pre_tool_call plugin callback timed out or is still running")
+
+    @classmethod
+    def _kinds(cls, results: list[Any]) -> list[str]:
+        return ["proceed" if m is None else m[:52] if m.startswith("BLOCKED: kanban_block") else
+                "host" if m in cls._HOST_BLOCKS else m for m in results]
+
+    def test_overlap_kinds_accept_only_the_exact_host_block_texts(self):
+        self.assertEqual(self._kinds([None, *self._HOST_BLOCKS]), ["proceed", "host", "host"])
+        for unknown in ("pre_tool_call plugin 'other' timed out or is still running", "pre_tool_call plugin callback",
+                        self._HOST_BLOCKS[1] + ".", "timed out"):
+            self.assertEqual(self._kinds([unknown]), [unknown])
+
+    def test_needs_input_block_is_refused_twice_without_a_request_then_proceeds(self):
+        card, run = self._card()
+        refusals = [self._block(card, run) for _ in range(3)]
+        self.assertEqual([[v["action"] for v in r] for r in refusals], [["block"], ["block"], []])
+        self.assertIn("(1 of 2)", refusals[0][0]["message"])
+        self.assertIn("factonio_request_intervention", refusals[1][0]["message"])
+        other, other_run = self._card(2)
+        self.assertTrue(self._request(other, other_run)["ok"])
+        self.assertEqual(self._block(other, other_run), [])
+        self.assertEqual(self._block(other, other_run + 1)[0]["action"], "block")  # a request of another run
+
+    def test_exemptions_never_refuse(self):
+        from unittest import mock
+
+        card, run = self._card()
+        for kind in ("capability", "transient", "dependency", None):
+            self.assertEqual(self._block(card, run, kind), [], kind)
+        self.assertEqual(self._block(card, ""), [])  # no run id
+        plain, plain_run = self._card(2, skills=[])
+        self.assertEqual(self._block(plain, plain_run), [])  # not a Factonio Card
+        with mock.patch.dict(os.environ, {"HERMES_KANBAN_DB": str(self.home)}), \
+                self.assertLogs("factonio.agent_tools", "WARNING"):  # an unreadable kanban.db: the check fails
+            self.assertEqual(self._block(card, run), [])  # a failed check
+        self.assertEqual(self._block(card, run)[0]["action"], "block")
+        (self.home / "dev" / "sample" / "README.md").write_text("edited\n")
+        with self._env(card, run):
+            drift = self.mgr.invoke_hook("pre_tool_call", tool_name="terminal", args={"command": "ls"})
+        self.assertTrue(drift[0]["message"].startswith("BLOCKED: role_drift:"))
+        self.assertEqual(self._block(card, run), [])  # the role-drift guard refused this process
+        from factonio import trail
+
+        (row,) = [r for r in trail.query_decisions(card_id=card) if r["decision"] == "role_drift"]
+        self.assertEqual(row["evidence"]["run_id"], run)
+
+
 class TestRoleDriftGuard(unittest.TestCase):
     """While a Define Card's workspace, or a checkout within three levels of its scratch directory or of a workspace
     with no `.git` entry, reports a modified tracked file, every tool call except `kanban_block` is refused; the first
