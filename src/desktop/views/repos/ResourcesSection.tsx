@@ -83,6 +83,25 @@ function RowEditor({ row, index, onChange, onRemove }: { row: Row; index: number
   </fieldset>
 }
 
+function DraftForm({ draft, setDraft, error, saving, onSubmit, onCancel }: {
+  draft: readonly Row[]; setDraft: (rows: Row[]) => void; error: string | null; saving: boolean
+  onSubmit: (e: FormEvent<HTMLFormElement>) => void; onCancel: () => void
+}) {
+  return <form className="fc2-editor" data-resources-editor="true" aria-label="Edit shared resources" aria-busy={saving ? 'true' : 'false'} noValidate onSubmit={onSubmit}>
+    <div key="rows" className="fc2-form-grid">
+      {draft.map((row, i) => <RowEditor key={`r${i}`} row={row} index={i}
+        onChange={next => setDraft(draft.map((r, k) => (k === i ? next : r)))}
+        onRemove={() => setDraft(draft.filter((_, k) => k !== i))} />)}
+    </div>
+    {error === null ? null : <p key="e" className="fc2-err" role="alert">{error}</p>}
+    <div key="bar" className="fc2-savebar">
+      <button key="add" type="button" className="fc2-btn fc2-btn--sm" data-action="add-resource" onClick={() => setDraft([...draft, { name: '', slots: [''], undo: null }])}>{'Add resource'}</button>
+      <button key="c" type="button" className="fc2-btn fc2-btn--sm" data-action="cancel-resources" disabled={saving} onClick={onCancel}>{'Cancel'}</button>
+      <button key="s" type="submit" className="fc2-btn fc2-btn--sm fc2-btn--pri" data-action="save-resources" disabled={saving} aria-busy={saving ? 'true' : 'false'}>{saving ? 'Saving…' : 'Save resources'}</button>
+    </div>
+  </form>
+}
+
 /**
  * "Shared resources": the owner's host-wide slots (`settings.resources`) with live use, and an editor that PUTs the
  * whole set; the server validates and stores it. Absent on an older backend that omits ``resources``.
@@ -121,19 +140,7 @@ export function ResourcesSection({ ctx, resources }: { ctx: PluginContext; resou
     : null
   const body = draft === null
     ? <ResourcesTable key="t" resources={resources} />
-    : <form key="f" className="fc2-editor" data-resources-editor="true" aria-label="Edit shared resources" aria-busy={saving ? 'true' : 'false'} noValidate onSubmit={e => { void save(e, draft) }}>
-        <div key="rows" className="fc2-form-grid">
-          {draft.map((row, i) => <RowEditor key={`r${i}`} row={row} index={i}
-            onChange={next => setDraft(draft.map((r, k) => (k === i ? next : r)))}
-            onRemove={() => setDraft(draft.filter((_, k) => k !== i))} />)}
-        </div>
-        {error === null ? null : <p key="e" className="fc2-err" role="alert">{error}</p>}
-        <div key="bar" className="fc2-savebar">
-          <button key="add" type="button" className="fc2-btn fc2-btn--sm" data-action="add-resource" onClick={() => setDraft([...draft, { name: '', slots: [''], undo: null }])}>{'Add resource'}</button>
-          <button key="c" type="button" className="fc2-btn fc2-btn--sm" data-action="cancel-resources" disabled={saving} onClick={close}>{'Cancel'}</button>
-          <button key="s" type="submit" className="fc2-btn fc2-btn--sm fc2-btn--pri" data-action="save-resources" disabled={saving} aria-busy={saving ? 'true' : 'false'}>{saving ? 'Saving…' : 'Save resources'}</button>
-        </div>
-      </form>
+    : <DraftForm key="f" draft={draft} setDraft={setDraft} error={error} saving={saving} onSubmit={e => { void save(e, draft) }} onCancel={close} />
   return <Section id="fc2-pr-h" title="Shared resources" aside={aside}>
     {resources.error === null ? null : <p key="w" className="fc2-note" data-tone="warn"><Glyph kind="dia" />{` ${resources.error}`}</p>}
     {body}

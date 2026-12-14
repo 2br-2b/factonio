@@ -5463,6 +5463,60 @@ function RowEditor({ row, index, onChange, onRemove }) {
     ]
   });
 }
+function DraftForm({ draft, setDraft, error, saving, onSubmit, onCancel }) {
+  return /* @__PURE__ */ jsxs19("form", {
+    className: "fc2-editor",
+    "data-resources-editor": "true",
+    "aria-label": "Edit shared resources",
+    "aria-busy": saving ? "true" : "false",
+    noValidate: true,
+    onSubmit,
+    children: [
+      /* @__PURE__ */ jsx23("div", {
+        className: "fc2-form-grid",
+        children: draft.map((row, i) => /* @__PURE__ */ jsx23(RowEditor, {
+          row,
+          index: i,
+          onChange: (next) => setDraft(draft.map((r, k) => k === i ? next : r)),
+          onRemove: () => setDraft(draft.filter((_, k) => k !== i))
+        }, `r${i}`))
+      }, "rows"),
+      error === null ? null : /* @__PURE__ */ jsx23("p", {
+        className: "fc2-err",
+        role: "alert",
+        children: error
+      }, "e"),
+      /* @__PURE__ */ jsxs19("div", {
+        className: "fc2-savebar",
+        children: [
+          /* @__PURE__ */ jsx23("button", {
+            type: "button",
+            className: "fc2-btn fc2-btn--sm",
+            "data-action": "add-resource",
+            onClick: () => setDraft([...draft, { name: "", slots: [""], undo: null }]),
+            children: "Add resource"
+          }, "add"),
+          /* @__PURE__ */ jsx23("button", {
+            type: "button",
+            className: "fc2-btn fc2-btn--sm",
+            "data-action": "cancel-resources",
+            disabled: saving,
+            onClick: onCancel,
+            children: "Cancel"
+          }, "c"),
+          /* @__PURE__ */ jsx23("button", {
+            type: "submit",
+            className: "fc2-btn fc2-btn--sm fc2-btn--pri",
+            "data-action": "save-resources",
+            disabled: saving,
+            "aria-busy": saving ? "true" : "false",
+            children: saving ? "Saving…" : "Save resources"
+          }, "s")
+        ]
+      }, "bar")
+    ]
+  });
+}
 function ResourcesSection({ ctx, resources }) {
   const client = useQueryClient();
   const [draft, setDraft] = useState(null);
@@ -5508,59 +5562,15 @@ function ResourcesSection({ ctx, resources }) {
   }, "e") : null;
   const body = draft === null ? /* @__PURE__ */ jsx23(ResourcesTable, {
     resources
-  }, "t") : /* @__PURE__ */ jsxs19("form", {
-    className: "fc2-editor",
-    "data-resources-editor": "true",
-    "aria-label": "Edit shared resources",
-    "aria-busy": saving ? "true" : "false",
-    noValidate: true,
+  }, "t") : /* @__PURE__ */ jsx23(DraftForm, {
+    draft,
+    setDraft,
+    error,
+    saving,
     onSubmit: (e) => {
       save(e, draft);
     },
-    children: [
-      /* @__PURE__ */ jsx23("div", {
-        className: "fc2-form-grid",
-        children: draft.map((row, i) => /* @__PURE__ */ jsx23(RowEditor, {
-          row,
-          index: i,
-          onChange: (next) => setDraft(draft.map((r, k) => k === i ? next : r)),
-          onRemove: () => setDraft(draft.filter((_, k) => k !== i))
-        }, `r${i}`))
-      }, "rows"),
-      error === null ? null : /* @__PURE__ */ jsx23("p", {
-        className: "fc2-err",
-        role: "alert",
-        children: error
-      }, "e"),
-      /* @__PURE__ */ jsxs19("div", {
-        className: "fc2-savebar",
-        children: [
-          /* @__PURE__ */ jsx23("button", {
-            type: "button",
-            className: "fc2-btn fc2-btn--sm",
-            "data-action": "add-resource",
-            onClick: () => setDraft([...draft, { name: "", slots: [""], undo: null }]),
-            children: "Add resource"
-          }, "add"),
-          /* @__PURE__ */ jsx23("button", {
-            type: "button",
-            className: "fc2-btn fc2-btn--sm",
-            "data-action": "cancel-resources",
-            disabled: saving,
-            onClick: close,
-            children: "Cancel"
-          }, "c"),
-          /* @__PURE__ */ jsx23("button", {
-            type: "submit",
-            className: "fc2-btn fc2-btn--sm fc2-btn--pri",
-            "data-action": "save-resources",
-            disabled: saving,
-            "aria-busy": saving ? "true" : "false",
-            children: saving ? "Saving…" : "Save resources"
-          }, "s")
-        ]
-      }, "bar")
-    ]
+    onCancel: close
   }, "f");
   return /* @__PURE__ */ jsxs19(Section, {
     id: "fc2-pr-h",

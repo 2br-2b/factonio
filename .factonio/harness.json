@@ -884,7 +884,8 @@
       "POST /v2/refresh",
       "POST /v2/trail/decisions",
       "POST /v2/trail/evidence-draft",
-      "POST /workstreams/{workstream}/archive"
+      "POST /workstreams/{workstream}/archive",
+      "PUT /v2/resources"
     ],
     "cli_commands": [
       "add",
