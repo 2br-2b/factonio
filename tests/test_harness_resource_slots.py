@@ -72,5 +72,183 @@ class TestHookSchema(unittest.TestCase):
             self.assertEqual(ha.compute_harness_command_digest(live)[0], digest)
 
 
+HOLDER = {"hook": "e2e", "repo": "svc"}
+
+
+def _slots() -> Any:
+    from factonio.harness.runtime_parts import resource_slots
+    return resource_slots
+
+
+def _fast_polls(case: unittest.TestCase) -> None:
+    patcher = mock.patch.object(_slots(), "POLL_INTERVAL_S", 0.01)
+    patcher.start()
+    case.addCleanup(patcher.stop)
+
+
+class _Waiter(threading.Thread):
+    """Runs `hold_resources` in a thread: ``waiting`` is set on the first wait message, ``held`` once it holds, and it
+    releases when ``release`` is set."""
+
+    def __init__(self, claims: dict[str, int], caps: Any) -> None:
+        super().__init__(daemon=True)
+        self.claims, self.caps = claims, caps
+        self.waiting, self.held, self.release = threading.Event(), threading.Event(), threading.Event()
+        self.messages: list[str] = []
+        self.labels: dict[str, tuple[str, ...]] = {}
+
+    def on_wait(self, info: dict[str, Any]) -> None:
+        self.messages.append(info["message"])
+        self.waiting.set()
+
+    def capacities(self) -> Any:
+        # Once released, a still-queued waiter sees capacity that fits its claim, so cleanup never waits on it.
+        if self.release.is_set():
+            return {name: tuple(str(i) for i in range(count)) for name, count in self.claims.items()}
+        return self.caps()
+
+    def run(self) -> None:
+        with _slots().hold_resources(self.claims, HOLDER, self.on_wait, capacities_fn=self.capacities) as held:
+            self.labels = held
+            self.held.set()
+            self.release.wait(30)
+
+
+class TestSlotStore(unittest.TestCase):
+    def setUp(self) -> None:
+        _fast_polls(self)
+        self.waiters: list[_Waiter] = []
+        self.addCleanup(self._release_all)
+
+    def _release_all(self) -> None:
+        for w in self.waiters:
+            w.release.set()
+        for w in self.waiters:
+            w.join(30)
+
+    def _start(self, claims: dict[str, int], caps: Any) -> _Waiter:
+        w = _Waiter(claims, caps)
+        self.waiters.append(w)
+        w.start()
+        return w
+
+    def test_one_slot_serializes_and_unrelated_resources_do_not_wait(self):
+        with isolated_hermes_home():
+            caps = lambda: {"browser": ("0",), "lint": ("0",)}
+            first = self._start({"browser": 1}, caps)
+            self.assertTrue(first.held.wait(30))
+            second = self._start({"browser": 1}, caps)
+            self.assertTrue(second.waiting.wait(30))
+            self.assertFalse(second.held.is_set())
+            other = self._start({"lint": 1}, caps)
+            self.assertTrue(other.held.wait(30))
+            first.release.set()
+            self.assertTrue(second.held.wait(30))
+            self.assertEqual(second.labels, {"browser": ("0",)})
+            self.assertEqual(second.messages, ["Waiting for browser resource: all 1 slot in use"])
+
+    def test_two_slots_third_waits_then_gets_the_freed_label(self):
+        with isolated_hermes_home():
+            caps = lambda: {"port": ("10001", "10002")}
+            a = self._start({"port": 1}, caps)
+            self.assertTrue(a.held.wait(30))
+            b = self._start({"port": 1}, caps)
+            self.assertTrue(b.held.wait(30))
+            self.assertEqual({a.labels["port"], b.labels["port"]}, {("10001",), ("10002",)})
+            c = self._start({"port": 1}, caps)
+            self.assertTrue(c.waiting.wait(30))
+            a.release.set()
+            self.assertTrue(c.held.wait(30))
+            self.assertEqual(c.labels, a.labels)
+
+    def test_fifo_head_keeps_idle_slots_so_a_big_job_is_not_starved(self):
+        with isolated_hermes_home():
+            caps = lambda: {"db": ("0", "1", "2", "3")}
+            small = self._start({"db": 2}, caps)
+            self.assertTrue(small.held.wait(30))
+            big = self._start({"db": 3}, caps)
+            self.assertTrue(big.waiting.wait(30))
+            later = self._start({"db": 2}, caps)
+            self.assertTrue(later.waiting.wait(30))
+            self.assertEqual(later.messages, ["Waiting for db resource: 1 ahead in the queue"])
+            self.assertEqual(big.messages, ["Waiting for db resource: 2 of 4 slots free, needs 3"])
+            small.release.set()
+            self.assertTrue(big.held.wait(30))
+            self.assertFalse(later.held.is_set())
+            big.release.set()
+            self.assertTrue(later.held.wait(30))
+
+    def test_unmeetable_claims_wait_with_a_message_and_never_block_others(self):
+        with isolated_hermes_home():
+            caps_now: dict[str, Any] = {"browser": ("0",)}
+            caps = lambda: dict(caps_now)
+            too_big = self._start({"browser": 2}, caps)
+            self.assertTrue(too_big.waiting.wait(30))
+            self.assertEqual(too_big.messages[-1], "Waiting for browser resource: needs 2 slots but this host has 1; "
+                                                   "raise settings.resources.browser")
+            missing = self._start({"gpu": 1}, caps)
+            self.assertTrue(missing.waiting.wait(30))
+            self.assertEqual(missing.messages[-1], "Waiting for gpu resource: this host doesn't configure it; "
+                                                   "add settings.resources.gpu")
+            fits = self._start({"browser": 1}, caps)
+            self.assertTrue(fits.held.wait(30))
+            fits.release.set()
+            fits.join(30)
+            caps_now["browser"] = ("0", "1")
+            self.assertTrue(too_big.held.wait(30))
+
+    def test_invalid_settings_wait_with_a_message(self):
+        with isolated_hermes_home():
+            def broken() -> Any:
+                raise ValueError("settings.resources.browser must be a positive integer")
+
+            w = self._start({"browser": 1}, broken)
+            self.assertTrue(w.waiting.wait(30))
+            self.assertEqual(w.messages[-1], "Waiting for browser resource: this host's settings.resources is "
+                                             "invalid; fix the root config.yaml")
+            self.assertFalse(w.held.is_set())
+
+    def test_a_killed_holder_frees_its_slot_at_once(self):
+        with isolated_hermes_home() as home:
+            code = ("import sys; sys.path.insert(0, sys.argv[1]);"
+                    "from factonio.harness.runtime_parts.resource_slots import hold_resources;"
+                    "cm = hold_resources({'browser': 1}, {'hook': 'h', 'repo': 'r'},"
+                    " capacities_fn=lambda: {'browser': ('0',)}); cm.__enter__();"
+                    "print('held', flush=True); sys.stdin.read()")
+            proc = subprocess.Popen([sys.executable, "-c", code, str(PLUGIN_ROOT / "src")], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, text=True)
+            assert proc.stdout is not None and proc.stdin is not None
+            self.assertEqual(proc.stdout.readline().strip(), "held")
+            status = _slots().resource_status({"browser": ("0",)})
+            self.assertEqual([h["hook"] for h in status["browser"]["held"]], ["h"])
+            proc.kill()
+            proc.wait(30)
+            proc.stdout.close()
+            proc.stdin.close()
+            with _slots().hold_resources({"browser": 1}, HOLDER, lambda i: self.fail(i),
+                                         capacities_fn=lambda: {"browser": ("0",)}) as held:
+                self.assertEqual(held, {"browser": ("0",)})
+            self.assertEqual(_slots().resource_status({"browser": ("0",)})["browser"],
+                             {"capacity": 1, "labels": ["0"], "held": [], "queued": []})
+            self.assertEqual(os.stat(home / "plugin-data" / "factonio" / "resources.db").st_mode & 0o777, 0o600)
+
+    def test_waiting_card_ids_lists_only_live_queued_workers(self):
+        with isolated_hermes_home():
+            caps = lambda: {"browser": ("0",)}
+            holder = self._start({"browser": 1}, caps)
+            self.assertTrue(holder.held.wait(30))
+            with mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_wait"}):
+                waiter = self._start({"browser": 1}, caps)
+                self.assertTrue(waiter.waiting.wait(30))
+            self.assertEqual(_slots().waiting_card_ids(), frozenset({"t_wait"}))
+            holder.release.set()
+            self.assertTrue(waiter.held.wait(30))
+            self.assertEqual(_slots().waiting_card_ids(), frozenset())
+
+    def test_resource_env(self):
+        self.assertEqual(_slots().resource_env({"port": ("10001", "10002"), "browser": ("0",)}),
+                         {"FACTONIO_RESOURCE_PORT": "10001,10002", "FACTONIO_RESOURCE_BROWSER": "0"})
+
+
 if __name__ == "__main__":
     unittest.main()
