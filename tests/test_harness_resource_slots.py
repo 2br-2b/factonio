@@ -38,6 +38,25 @@ class TestHostResources(unittest.TestCase):
             _write_resources(home, "        resources:\n          browser: 1\n          port: ['10001']\n")
             self.assertEqual(resolve_host_resources(), {"browser": ("0",), "port": ("10001",)})
 
+    def test_save_validates_compacts_and_keeps_other_settings(self):
+        from factonio.config.config import load_settings, resolve_host_resources, save_host_resources
+
+        with isolated_hermes_home() as home:
+            _write_resources(home, "        stale_heartbeat_minutes: 30\n")
+            saved = save_host_resources({"browser": ["0"], "port": ["10001", "10002"]})
+            self.assertEqual(saved, {"browser": ("0",), "port": ("10001", "10002")})
+            self.assertEqual(resolve_host_resources(), saved)
+            settings = load_settings(use_root=True)
+            self.assertEqual((settings["resources"], settings["stale_heartbeat_minutes"]),
+                             ({"browser": 1, "port": ["10001", "10002"]}, 30))
+            before = (home / "config.yaml").read_bytes()
+            for bad in ({"browser": []}, {"Bad": 1}, {"port": ["a,b"]}, ["x"]):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    save_host_resources(bad)
+            self.assertEqual((home / "config.yaml").read_bytes(), before)
+            self.assertEqual(save_host_resources({}), {})
+            self.assertEqual(resolve_host_resources(), {})
+
     def test_corrupt_config_or_bad_value_raises(self):
         from factonio.config.config import resolve_host_resources
 

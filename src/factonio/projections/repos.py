@@ -38,8 +38,10 @@ from ..foundation.vocabulary import (
     RIGOR_LEVELS,
     is_host_path_value,
 )
+from ..foundation.validators import validate_host_resources
 from ..harness import approval
 from ..harness.approval import APPROVALS_FILE
+from ..harness.runtime_parts.resource_slots import resource_status
 from ..metrics import otlp
 from ..setup.profile_setup import run_doctor
 from . import memo
@@ -646,11 +648,26 @@ def telemetry_policy(settings: Mapping[str, Any], environ: Mapping[str, str]) ->
     return {**otlp.telemetry_view(resolved), "auth_headers_configured": len(headers)}
 
 
+def resources_policy(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The `/v2/policy` ``resources`` block: each owner-configured shared resource with its slot names and how many
+    slots are in use / requests are queued right now (read-only `resource_status`). An invalid ``settings.resources``
+    serves no items and its validation ``error``."""
+    try:
+        capacities = validate_host_resources(settings.get("resources"))
+    except ValueError as exc:
+        return {"items": [], "error": str(exc)}
+    status = resource_status(capacities) if capacities else {}
+    return {"error": None, "items": [
+        {"name": name, "slots": list(labels), "in_use": len(status[name]["held"]), "queued": len(status[name]["queued"])}
+        for name, labels in sorted(capacities.items())]}
+
+
 def load_policy(plugin_dir: Path) -> dict[str, Any]:
-    """`GET /v2/policy`: ``{defaults, phase_models, verify_panel, precedence, watchdog, telemetry, doctor}``
-    (``telemetry`` is outside the memo: it also reads the OTLP header env vars)."""
+    """`GET /v2/policy`: ``{defaults, phase_models, verify_panel, precedence, watchdog, telemetry, resources, doctor}``
+    (``telemetry`` and ``resources`` are outside the memo: they read the OTLP header env vars and live slot use)."""
     settings, registry = _read_inputs()
     version = _version(registry)
     policy = memo.get_or_compute(("v2.policy",), version, lambda: _compute_policy(settings))
-    live = {"telemetry": telemetry_policy(settings, os.environ), "doctor": doctor_summary(plugin_dir)}
+    live = {"telemetry": telemetry_policy(settings, os.environ), "resources": resources_policy(settings),
+            "doctor": doctor_summary(plugin_dir)}
     return public_tree({**policy, **live}, _all_aliases(registry))

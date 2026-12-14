@@ -1180,6 +1180,14 @@ class TestResourceValidators(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_host_resources(bad)
 
+    def test_compact_host_resources_stores_default_numbering_as_a_count(self):
+        from factonio.foundation.validators import compact_host_resources
+
+        self.assertEqual(compact_host_resources({"browser": ("0",), "db": ("0", "1", "2"), "port": ("10001", "10002"),
+                                                 "odd": ("1", "2"), "swapped": ("1", "0")}),
+                         {"browser": 1, "db": 3, "port": ["10001", "10002"], "odd": ["1", "2"], "swapped": ["1", "0"]})
+        self.assertEqual(compact_host_resources({}), {})
+
     def test_claims_are_sorted_strict_and_uncapped(self):
         from factonio.foundation.validators import validate_resource_claims
 

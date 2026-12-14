@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback (in-process lock on
 from ...foundation.store_kanban import get_hermes_home_path as get_hermes_home_path  # re-export
 from ...foundation.store_kanban import get_root_hermes_home_path as get_root_hermes_home_path  # re-export
 from ...foundation.store_kanban import normalize_reasoning_effort as normalize_reasoning_effort  # re-export
-from ...foundation.validators import is_local_only_entry, normalize_repo, validate_host_resources
+from ...foundation.validators import compact_host_resources, is_local_only_entry, normalize_repo, validate_host_resources
 from ...foundation.validators import single_line as single_line  # re-export
 from ...foundation.vocabulary import (  # re-exports: canonical vocabularies live in `vocabulary`
     DESIGN_APPROVAL_POLICIES as DESIGN_APPROVAL_POLICIES,
@@ -850,6 +850,14 @@ def resolve_host_resources() -> dict[str, tuple[str, ...]]:
     if raw is None:
         raise ValueError("settings.resources: root config.yaml is unreadable or malformed")
     return validate_host_resources(raw.get("resources"))
+
+
+def save_host_resources(raw: Any) -> dict[str, tuple[str, ...]]:
+    """Validate the owner's ``settings.resources`` (`validate_host_resources`) and persist its compact form; an invalid
+    value raises ``ValueError`` and writes nothing. Returns ``{name: slot labels}``."""
+    resources = validate_host_resources(raw)
+    save_settings({"resources": compact_host_resources(resources)})
+    return resources
 
 
 def resolve_overlap_rebase_policy(

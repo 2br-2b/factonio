@@ -13,7 +13,7 @@ __all__ = [
     "TaxonomyDecisionType", "TaxonomyResult", "TaxonomyEntry", "TaxonomyPhase", "TaxonomyResponse", "ChangeEvent",
     "EventsResponse", "PolicyFieldV2", "ModelFieldV2", "PolicyDefaultsV2", "RepoHarnessV2", "RepoV2", "ReposResponse",
     "VerifyPanelMemberV2", "VerifyPanelV2", "WatchdogPolicyV2", "OtlpEndpointV2", "TelemetryPolicyV2", "DoctorCheckV2",
-    "DoctorSummaryV2", "PolicyResponse", "LedgerItem", "LedgerFacets", "LedgerResponse", "TrailDecisionResponseV2",
+    "DoctorSummaryV2", "SharedResourceV2", "ResourcesPolicyV2", "ResourcesWriteResponseV2", "PolicyResponse", "LedgerItem", "LedgerFacets", "LedgerResponse", "TrailDecisionResponseV2",
     "InsightsPassTally", "InsightsEscapes", "InsightsRetries", "InsightsBucket", "InsightsTile",
     "InsightsPhaseDuration", "InsightsResponse", "FramingV2", "UnitNeedRefV2", "FramingActiveV2", "FramingLatestV2",
     "FramingStepV2", "UnitSummaryV2", "WorkstreamNeedV2", "WorkstreamSummaryV2", "WorkstreamListResponse", "StageV2",
@@ -402,11 +402,36 @@ class TelemetryPolicyV2(_Wire):
     warnings: list[str]
 
 
+class SharedResourceV2(_Wire):
+    """One owner-configured shared resource: its slot names and live use from `resources.db`."""
+
+    name: str
+    slots: list[str]
+    in_use: int = Field(ge=0)
+    queued: int = Field(ge=0)
+
+
+class ResourcesPolicyV2(_Wire):
+    """`settings.resources` (no items and the validation ``error`` when it is invalid)."""
+
+    items: list[SharedResourceV2]
+    error: Optional[str]
+
+
+class ResourcesWriteResponseV2(_Wire):
+    """`PUT /v2/resources`: the saved shared resources."""
+
+    ok: Literal[True]
+    resources: ResourcesPolicyV2
+
+
 class PolicyResponse(_Wire):
-    """`GET /v2/policy`: global defaults, phase models, Verification Panel, precedence, watchdog, trace export, Doctor."""
+    """`GET /v2/policy`: global defaults, phase models, Verification Panel, precedence, watchdog, trace export, shared
+    resources, Doctor."""
 
     defaults: PolicyDefaultsV2; phase_models: dict[str, ModelFieldV2]; verify_panel: VerifyPanelV2
     precedence: list[str]; watchdog: WatchdogPolicyV2; telemetry: TelemetryPolicyV2; doctor: DoctorSummaryV2
+    resources: ResourcesPolicyV2
 
 
 class LedgerItem(_Wire):

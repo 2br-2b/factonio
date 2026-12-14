@@ -782,6 +782,12 @@ def validate_host_resources(raw: Any) -> dict[str, tuple[str, ...]]:
     return out
 
 
+def compact_host_resources(resources: Mapping[str, tuple[str, ...]]) -> dict[str, Any]:
+    """``settings.resources`` as stored: default numbering (``"0".."n-1"``) as the count ``n``, named slots as a list."""
+    return {name: len(labels) if labels == tuple(str(i) for i in range(len(labels))) else list(labels)
+            for name, labels in resources.items()}
+
+
 def validate_resource_claims(raw: Any, label: str) -> dict[str, int]:
     """A hook's ``resources`` claim ``{name: slots >= 1}``, key-sorted: the acquisition order that rules out deadlock
     between hooks claiming several resources."""

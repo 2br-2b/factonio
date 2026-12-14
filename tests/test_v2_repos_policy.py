@@ -512,7 +512,7 @@ class TestPolicyRoute(unittest.TestCase):
             self.assertEqual(res.status_code, 200, res.text)
             body = res.json()
             self.assertEqual(set(body), {"defaults", "phase_models", "verify_panel", "precedence", "watchdog",
-                                         "telemetry", "doctor"})
+                                         "telemetry", "resources", "doctor"})
             self.assertEqual(body["precedence"], ["repo", "global", "default"])
             self.assertEqual(body["defaults"]["publish_policy"], {"value": "nope", "inherited": "ask",
                                                                   "effective": "ask", "source": "invalid"})
@@ -763,6 +763,62 @@ class TestTelemetryPolicy(unittest.TestCase):
             sock.assert_not_called()
             self.assertEqual(_snapshot(home), before)
             self.assertFalse((config.repos_store_path().parent / "traces").exists())
+
+
+class TestSharedResources(unittest.TestCase):
+    """`GET /v2/policy` ``resources`` (owner capacity plus live use from `resources.db`) and `PUT /v2/resources`."""
+
+    @staticmethod
+    def _put(client: Any, body: Any) -> Any:
+        return client.put(f"{API}/v2/resources", json=body)
+
+    def test_policy_serves_configured_resources_with_live_use(self):
+        from factonio.harness.runtime_parts.resource_slots import hold_resources
+
+        with _home() as (home, client, _):
+            self.assertEqual(client.get(f"{API}/v2/policy").json()["resources"], {"items": [], "error": None})
+            _write_settings(home, {"resources": {"browser": 1, "port": ["10001", "10002"]}})
+            client.get(f"{API}/v2/policy")  # warm any lazily created state before the snapshot
+            before = _snapshot(home)
+            with hold_resources({"port": 1}, {"hook": "e2e", "repo": "svc"},
+                                capacities_fn=lambda: {"port": ("10001", "10002")}):
+                held = client.get(f"{API}/v2/policy").json()["resources"]
+            self.assertEqual(held, {"error": None, "items": [
+                {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0},
+                {"name": "port", "slots": ["10001", "10002"], "in_use": 1, "queued": 0}]})
+            after = {k: v for k, v in _snapshot(home).items() if "resources.db" not in k}
+            self.assertEqual(after, before)
+            _write_settings(home, {"resources": {"browser": 0}})
+            broken = client.get(f"{API}/v2/policy").json()["resources"]
+            self.assertEqual(broken["items"], [])
+            self.assertIn("settings.resources.browser", broken["error"])
+
+    def test_put_saves_validated_resources(self):
+        with _home() as (home, client, _):
+            res = self._put(client, {"resources": {"browser": ["0"], "port": ["10001", "10002"]}, "confirmed": True})
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(res.json(), {"ok": True, "resources": {"error": None, "items": [
+                {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0},
+                {"name": "port", "slots": ["10001", "10002"], "in_use": 0, "queued": 0}]}})
+            self.assertEqual(config.resolve_host_resources(), {"browser": ("0",), "port": ("10001", "10002")})
+            self.assertEqual(config.load_settings(use_root=True)["resources"], {"browser": 1, "port": ["10001", "10002"]})
+            self.assertEqual(self._put(client, {"resources": {}, "confirmed": True}).json()["resources"]["items"], [])
+
+    def test_put_refuses_bad_unconfirmed_or_worker_requests_without_writing(self):
+        with _home() as (home, client, _):
+            _write_settings(home, {"resources": {"browser": 1}})
+            before = (home / "config.yaml").read_bytes()
+            for body in ({"resources": {"browser": ["0"]}}, {"resources": {"browser": ["0"]}, "confirmed": "yes"},
+                         {"resources": {"browser": []}, "confirmed": True}, {"resources": {"Bad": ["0"]}, "confirmed": True},
+                         {"resources": {"port": ["a,b"]}, "confirmed": True},
+                         {"resources": {"b": ["0"]}, "confirmed": True, "extra": 1}, {"confirmed": True}, [1]):
+                with self.subTest(body=body):
+                    res = self._put(client, body)
+                    self.assertEqual((res.status_code, res.json()["detail"]["code"]), (422, "invalid_request"), res.text)
+            with mock.patch.object(config, "is_worker_profile", return_value=True):
+                res = self._put(client, {"resources": {"browser": ["0", "1"]}, "confirmed": True})
+            self.assertEqual((res.status_code, res.json()["detail"]["code"]), (403, "forbidden"))
+            self.assertEqual((home / "config.yaml").read_bytes(), before)
 
 
 if __name__ == "__main__":
