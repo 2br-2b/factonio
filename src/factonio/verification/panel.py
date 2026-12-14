@@ -26,7 +26,7 @@ from ..foundation.validators import FULL_SHA_LOWER_PATTERN, FULL_SHA_RE, validat
 from ..foundation.vocabulary import (
     ARENA_TARGETS, BEHAVIOR_CHECK_MODES_MECHANICAL_ONLY, BEHAVIOR_CHECK_MODE_FULL as BEHAVIOR_CHECK_MODE_FULL,
     BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY, INACTIVE_CARD_STATUSES, INCONCLUSIVE_VERDICTS, PASS_VERDICTS, REJECT_VERDICTS,
-    VERIFY_PHASES, WORKER_PROFILE, WORKSTREAM_MODES, canonical_glossary_phase, canonical_or_legacy,
+    SPECIALIST_PHASE, VERIFY_PHASES, WORKER_PROFILE, WORKSTREAM_MODES, canonical_glossary_phase, canonical_or_legacy,
     contains_holdout_reference, mechanical_check_failed_flags, normalize_card_phase,
 )
 from ..trail import (
@@ -422,7 +422,7 @@ def load_panel_lanes(
     wanted = set(panel_ids or [])
     for task in tasks:
         tag = parse_panel_tag(task.get("body"))
-        if tag is None or (wanted and tag["panel_id"] not in wanted):
+        if tag is None or (wanted and tag["panel_id"] not in wanted) or classify_phase(task) == SPECIALIST_PHASE:
             continue
         lane = panel_lane(task, runs_by_task.get(task["id"], []), tag)
         if _lane_matches_filters(lane, pr_number=pr_number, branch=branch):

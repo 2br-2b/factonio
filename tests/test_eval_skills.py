@@ -811,7 +811,7 @@ class TestFixRound1Cli(unittest.TestCase):
 
     def test_bloat_accepts_skill_directories(self):
         expected = sorted(str(p) for p in (PLUGIN_ROOT / "skills").rglob("SKILL.md"))
-        self.assertEqual(len(expected), 8)
+        self.assertEqual(len(expected), 9)
         with isolated_hermes_home() as home:
             run = TestEvalCli()._cli()
             code, out = run("eval", "bloat", str(PLUGIN_ROOT / "skills"), "--json")
@@ -839,7 +839,7 @@ class TestFixRound1Cli(unittest.TestCase):
             st = self._standalone("bloat", "skills", "--json", home=home)
             sres = json.loads(st.stdout)
             self.assertTrue(sres["ok"], st.stdout + st.stderr)
-            self.assertEqual(len(sres["results"]), 8)
+            self.assertEqual(len(sres["results"]), 9)
             self.assertEqual(st.returncode, 0, st.stderr)
 
     def test_standalone_strict_vendor_and_metadata_labels(self):
@@ -912,7 +912,7 @@ class TestFixRound3BloatExitCodes(unittest.TestCase):
             code, out = run("eval", "bloat", str(PLUGIN_ROOT / "skills"), "--json")
             res = json.loads(out)
             self.assertEqual(code, 0, out)
-            self.assertEqual(len(res["results"]), 8)
+            self.assertEqual(len(res["results"]), 9)
             self.assertTrue(all((r["soft_tokens"], r["hard_tokens"]) == (3000, 4500) for r in res["results"]))
             for r in res["results"]:
                 expected = "over_budget" if r["estimated_tokens"] > 4500 else "warn" if r["estimated_tokens"] > 3000 else "ok"
@@ -939,7 +939,7 @@ class TestFixRound3BloatExitCodes(unittest.TestCase):
                 st = subprocess.run([sys.executable, "-S", str(self.SCRIPT), "bloat", "skills", *extra, "--json"],
                                     capture_output=True, text=True, cwd=str(PLUGIN_ROOT), env=env, timeout=60)
                 self.assertEqual(st.returncode, expect, st.stdout + st.stderr)
-                self.assertEqual(len(json.loads(st.stdout)["results"]), 8)
+                self.assertEqual(len(json.loads(st.stdout)["results"]), 9)
 
 
 class TestFixRound4DefaultLabelRedaction(unittest.TestCase):

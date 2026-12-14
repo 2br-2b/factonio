@@ -50,6 +50,7 @@ EXPECTED_SKILLS = (
     "verify-code",
     "verify-behavior",
     "verify-formal",
+    "verify-specialist",
     "onboard",
 )
 

@@ -151,7 +151,10 @@ def phase_passed(cards: list[dict[str, Any]], phase: str) -> bool:
 
 # Exact precedence order: skills win over titles; first match wins within each table.
 # Historical skills and title prefixes (implement, verify-diff, verify-blackbox) classify into the canonical phases.
+# The specialist reviewer skill comes first and has no title rule: its title (which names an owner-chosen reviewer)
+# is never read, so no reviewer name can make it a built-in check.
 _SKILL_PHASE_ORDER: tuple[tuple[str, str], ...] = (
+    ("factonio:verify-specialist", "verify-specialist"),
     ("factonio:verify-diff", "verify-code"),
     ("factonio:verify-code", "verify-code"),
     ("factonio:verify-blackbox", "verify-behavior"),
@@ -171,6 +174,37 @@ _TITLE_PHASE_RULES: tuple[tuple[str, Optional[str], str], ...] = (
     ("[implement]", None, "build"),
     ("[build]", None, "build"),
 )
+
+
+_SPECIALIST_STAMP_RE = re.compile(
+    r"^- Specialist reviewer: `([a-z][a-z0-9-]{0,39})` \(role=`(required|advisory)`, policy=`([0-9a-f]{64}|none)`, "
+    r"brief=`([0-9a-f]{64})`\)[ \t]*$", re.MULTILINE)
+
+
+def specialist_stamp_line(reviewer_id: str, role: str, policy_revision: Optional[str], brief_sha256: str) -> str:
+    """The ``- Specialist reviewer: ...`` card header stamp; ``ValueError`` unless `parse_specialist_stamp` reads it
+    back exactly (so a writer can never emit a stamp the readers would drop)."""
+    line = (f"- Specialist reviewer: `{reviewer_id}` (role=`{role}`, policy=`{policy_revision or 'none'}`, "
+            f"brief=`{brief_sha256}`)\n")
+    parsed = parse_specialist_stamp(line)
+    if parsed != {"reviewer_id": reviewer_id, "role": role, "policy_revision": policy_revision,
+                  "brief_sha256": brief_sha256}:
+        raise ValueError("specialist stamp fields must be a reviewer id, a role, a 64-hex revision or None, "
+                         "and a 64-hex brief digest")
+    return line
+
+
+def parse_specialist_stamp(body: Any) -> Optional[dict[str, Any]]:
+    """The one ``- Specialist reviewer:`` stamp of the trusted card header, else ``None`` (none, or more than one).
+
+    Only `card_header_block` is read: the reviewer brief is rendered after the header, so its text cannot forge one.
+    """
+    found = _SPECIALIST_STAMP_RE.findall(card_header_block(body))
+    if len(found) != 1:
+        return None
+    reviewer_id, role, policy, brief = found[0]
+    return {"reviewer_id": reviewer_id, "role": role, "policy_revision": None if policy == "none" else policy,
+            "brief_sha256": brief}
 
 
 def classify_phase(task: dict[str, Any]) -> str:

@@ -110,6 +110,7 @@ from .commands_repos import (
     retry_limit_kwargs,
     UPDATE_FIELDS,
 )
+from .commands_specialists import build_specialists_parser, handle_specialists
 from .commands_workstreams import (
     build_archive_parser,
     build_change_gate_parser,
@@ -288,6 +289,14 @@ def _parser_panel(sub: Any) -> Any:
         help="Evaluate a high-rigor Verification Panel's fail-closed consensus (read-only Kanban).",
     )
     return build_panel_parser(p)
+
+
+def _parser_specialists(sub: Any) -> Any:
+    p = sub.add_parser(
+        "specialists",
+        help="Show a Repository's owner-configured specialist reviewers and their digests (read-only).",
+    )
+    return build_specialists_parser(p)
 
 
 def _parser_start(sub: Any) -> Any:
@@ -731,6 +740,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
     CommandSpec("list", _parser_list, handle_list),
     CommandSpec("models", _parser_models, handle_models),
     CommandSpec("panel", _parser_panel, handle_panel),
+    CommandSpec("specialists", _parser_specialists, handle_specialists),
     CommandSpec("start", _parser_start, handle_start),
     CommandSpec("status", _parser_status, handle_status),
     CommandSpec("verify", _parser_verify, handle_verify),
@@ -758,7 +768,8 @@ _COMMANDS_BY_NAME: dict[str, CommandSpec] = {
 }
 
 _USAGE = (
-    "Usage: hermes factonio {init|add|update|remove|list|models|start|status|verify|panel|change-gate|publish-change"
+    "Usage: hermes factonio {init|add|update|remove|list|models|start|status|verify|panel|specialists|change-gate"
+    "|publish-change"
     "|land-change|countersign|close-change|archive|restack-change|worktrees|cache"
     "|harness|eval|issues|trail|metrics|arena|telemetry|doctor} [--json]"
 )
@@ -789,7 +800,7 @@ def register_cli(ctx: Any, plugin_dir: Path) -> None:
         "factonio",
         help=(
             "Manage the Factonio pure-Hermes software factory "
-            "(init, add, update, models, start, status, verify, panel, change-gate, publish-change, land-change, countersign, close-change, archive, restack-change, worktrees, cache, "
+            "(init, add, update, models, start, status, verify, panel, specialists, change-gate, publish-change, land-change, countersign, close-change, archive, restack-change, worktrees, cache, "
             "harness, "
             "eval, issues, "
             "trail, metrics, arena, telemetry, doctor)."

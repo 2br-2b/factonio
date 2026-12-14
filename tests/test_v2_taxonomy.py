@@ -167,7 +167,8 @@ class TestTaxonomy(unittest.TestCase):
             ("escape", "Escape"), ("watchdog", "Watchdog"), ("retro", "Retro")])
         self.assertEqual(pairs("card_phases"), [
             ("define", "Define"), ("design", "Design"), ("build", "Build"), ("verify-code", "Code Check"),
-            ("verify-behavior", "Behavior Check"), ("verify-formal", "Formal Check")])
+            ("verify-behavior", "Behavior Check"), ("verify-formal", "Formal Check"),
+            ("verify-specialist", "Specialist review")])
         self.assertEqual(payload["decision_types"][0], {"code": "change_gate", "label": "Merge Gate check",
                                                         "category": "gate", "importance": "routine",
                                                         "aliases": ["pr_gate"]})

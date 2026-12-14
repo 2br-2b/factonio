@@ -21,12 +21,12 @@ from tests._env import PLUGIN_ROOT, isolated_hermes_home
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
 
-# Port and cold-read fast-path suites: the `mutation-core` manifest runs only this module, so it re-exports them.
+# Port, cold-read fast-path and specialist stamp suites: the `mutation-core` manifest runs only this module, so it re-exports them.
 from tests.test_mutation_hardening_cold_read import TestColdReadFastPathHardening as TestColdReadFastPathHardening
 from tests.test_foundation_layer import TestReportAndFormalPorts as TestReportAndFormalPorts
 from tests.test_formal_backend_contracts import TestValidateFormalConfig as TestValidateFormalConfig
-from tests.test_report_parser_contracts import TestValidateReportConfig as TestValidateReportConfig
-from tests.test_report_parser_contracts import TestValidateReportParser as TestValidateReportParser
+from tests.test_report_parser_contracts import TestValidateReportConfig as TestValidateReportConfig, TestValidateReportParser as TestValidateReportParser
+from tests.test_specialist_reviewers import TestCardIdentity as TestCardIdentity
 from tests.test_harness_schema_v4_core import TestVocabularyV4 as TestVocabularyV4
 
 SHA = "a" * 40

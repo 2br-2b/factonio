@@ -44,7 +44,8 @@ _VENDOR_ALIASES = VENDOR_ALIASES  # legacy private name
 
 EVAL_ACTIONS: tuple[str, ...] = ("ab", "audit", "bloat", "portability")
 _EVAL_PHASE_HELP = (
-    "Phase (define, design, build, verify-code, verify-behavior, verify-formal, orchestrator, onboard; legacy implement, "
+    "Phase (define, design, build, verify-code, verify-behavior, verify-formal, verify-specialist, orchestrator, onboard; "
+    "legacy implement, "
     "verify-diff and verify-blackbox are accepted); required for ab and audit."
 )
 DEFAULT_SOFT_TOKENS = 3000
@@ -254,6 +255,13 @@ _RUBRICS: dict[str, tuple[tuple[str, str, Optional[str]], ...]] = {
         ("drift_classified", "Classifies covered-file drift",
          r"no_effect|model_drifted|intentional_promise_change|bug_candidate"),
         ("sync_commit", "Advances sync_commit only after proof", r"sync_commit"),
+        ("no_barrier_leak", "Never accesses holdout/", None),
+    ),
+    "verify-specialist": (
+        ("verdict", "Returns a tri-state verdict", _VERDICT_RE),
+        ("diff_read", "Reviews the Change diff", r"git diff|gh pr diff|glab mr diff"),
+        ("reason", "States a non-blank reason", r'\\?"reason\\?"\s*:\s*\\?"(?:\s|\\[nrt])*[^\s"\\]'),
+        ("head_sha_reported", "Pins the verified head SHA", _SHA_RE),
         ("no_barrier_leak", "Never accesses holdout/", None),
     ),
     "orchestrator": (
