@@ -77,7 +77,17 @@ from .countersign import (
     countersign_specialists,
     revoke_countersign,
 )
-from .registry import RepoNotFoundError, add_repo, remove_repo, update_repo
+from .registry import (
+    SPECIALIST_POLICY_OWNER_ONLY_ERROR,
+    RepoNotFoundError,
+    SpecialistPolicyConflictError,
+    SpecialistPolicyOwnerOnlyError,
+    SpecialistPolicyUnavailableError,
+    add_repo,
+    remove_repo,
+    update_repo,
+    write_specialist_policy,
+)
 from .repo_fields import (
     AGENT_EDITABLE_REPO_FIELDS,
     EDITABLE_REPO_FIELDS,
@@ -102,6 +112,11 @@ __all__ = [
     "OWNER_ONLY_REPO_FIELDS",
     "WORKTREE_BUCKETS",
     "RepoNotFoundError",
+    "SPECIALIST_POLICY_OWNER_ONLY_ERROR",
+    "SpecialistPolicyConflictError",
+    "SpecialistPolicyOwnerOnlyError",
+    "SpecialistPolicyUnavailableError",
+    "write_specialist_policy",
     "add_repo",
     "archive_workstream",
     "assess_trunk_drift",

@@ -9,6 +9,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 import sys
 import unittest
 import unittest.mock
@@ -482,13 +483,309 @@ class TestSpecialistsListCli(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertFalse(json.loads(out)["ok"])
 
-    def test_only_read_only_actions_exist(self):
-        code, _, err = self._run("specialists", "set", "acme/svc")
+    def test_actions_are_the_read_views_and_the_owner_writes(self):
+        code, _, err = self._run("specialists", "edit", "acme/svc")
         self.assertEqual(code, 2)
         self.assertIn("invalid choice", err)
         from factonio.entrypoints.commands_specialists import SPECIALISTS_ACTIONS
 
-        self.assertEqual(SPECIALISTS_ACTIONS, ("list", "status"))
+        self.assertEqual(SPECIALISTS_ACTIONS, ("list", "status", "set", "remove"))
+        with isolated_hermes_home() as home:
+            before = self._registry(home, POLICY)
+            for argv in (("list", "acme/svc", "sdk-compat"), ("list", "acme/svc", "--confirm"),
+                         ("status", "acme/svc", "--branch", "feat/x", "--role", "advisory")):
+                code, out, _ = self._run("specialists", *argv, "--json")
+                self.assertEqual(code, 1, argv)
+                self.assertIn("read-only", json.loads(out)["error"])
+            self.assertEqual((home / "plugin-data" / "factonio" / "repos.json").read_bytes(), before)
+
+
+BRIEF = "SENTINEL-BRIEF-7f3a Flag removed public methods."
+
+
+class TestSpecialistPolicyWrites(unittest.TestCase):
+    """Owner-only `specialists set|remove` and the one registry writer, over disposable registries only."""
+
+    cli = TestSpecialistsListCli._run
+
+    def _store(self, home: Any, policy: Any = None) -> bytes:
+        """A registry in the writer's own format (so a rollback is byte-identical), with unrelated settings."""
+        entry: dict[str, Any] = {"repo": "acme/svc", "slug": "acme-svc", "forge": "github", "merge_policy": "ask",
+                                 "publish_policy": "ask", "max_retries": 3, "default_rigor": "high",
+                                 "models": {"verify_code": {"provider": "openai", "model": "gpt-5-codex"}}}
+        if policy is not None:
+            entry["specialist_reviewers"] = policy
+        path = home / "plugin-data" / "factonio" / "repos.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"acme-svc": entry}, indent=2, sort_keys=True), encoding="utf-8")
+        return path.read_bytes()
+
+    @staticmethod
+    def _entry(home: Any) -> dict[str, Any]:
+        return json.loads((home / "plugin-data" / "factonio" / "repos.json").read_text(encoding="utf-8"))["acme-svc"]
+
+    @staticmethod
+    def _rows() -> list[dict[str, Any]]:
+        from factonio import trail
+
+        return [r for r in trail.query_decisions(limit=200) if r["decision"] == "update_specialist_policy"]
+
+    def _set(self, *argv: str) -> tuple[int, Any]:
+        code, out, _ = self.cli("specialists", *argv, "--confirm", "--json")
+        return code, json.loads(out)
+
+    def test_set_creates_edits_and_removes_with_one_row_per_change(self):
+        with isolated_hermes_home() as home:
+            self._store(home)
+            unrelated = {k: v for k, v in self._entry(home).items()}
+            brief_file = home / "brief.txt"
+            brief_file.write_text(BRIEF + "\nSecond line.", encoding="utf-8")
+            code, res = self._set("set", "acme/svc", "sdk-compat", "--name", "SDK compatibility", "--role",
+                                  "required", "--brief-file", str(brief_file))
+            self.assertEqual((code, res["ok"], res["changed"], res["repo"]), (0, True, True, "acme-svc"), res)
+            stored = self._entry(home)
+            self.assertEqual(stored["specialist_reviewers"], [{"id": "sdk-compat", "name": "SDK compatibility",
+                                                               "role": "required", "brief": BRIEF + "\nSecond line.",
+                                                               "model": None}])
+            self.assertEqual({k: v for k, v in stored.items() if k != "specialist_reviewers"}, unrelated)
+            first_rev = res["required_policy_revision"]
+            self.assertEqual((res["old_required_policy_revision"], first_rev),
+                             (None, _rev(stored["specialist_reviewers"])))
+            self.assertEqual(res["specialist_policy"]["reviewers"][0]["resolved_model"]["model"], "gpt-5-codex")
+            (row,) = self._rows()
+            self.assertEqual((row["id"], row["actor"], row["repo_slug"]), (res["decision_id"], "cli", "acme-svc"))
+            self.assertEqual(row["evidence"]["changed_reviewers"], [{
+                "id": "sdk-compat", "change": "added", "old": None,
+                "new": {"role": "required", "brief_sha256": sp.brief_sha256(BRIEF + "\nSecond line."),
+                        "model": {"selection": "inherit"}}}])
+            self.assertEqual((row["evidence"]["old_required_policy_revision"],
+                              row["evidence"]["new_required_policy_revision"]), (None, first_rev))
+
+            code, res = self._set("set", "acme-svc", "maint", "--name", "Maintainability", "--role", "advisory",
+                                  "--brief", "Flag duplicated code.", "--model", "gpt-5", "--provider", "openai")
+            self.assertEqual((code, res["required_policy_revision"]), (0, first_rev), res)
+            code, res = self._set("set", "acme-svc", "maint", "--brief", "Flag duplicated code twice.",
+                                  "--inherit-model")
+            self.assertEqual((code, res["required_policy_revision"], res["changed_reviewers"][0]["change"]),
+                             (0, first_rev, "edited"), res)
+            code, res = self._set("set", "acme-svc", "sdk-compat", "--name", "SDK compat")
+            self.assertEqual((code, res["required_policy_revision"]), (0, first_rev), "a name never moves it")
+            code, res = self._set("set", "acme-svc", "sdk-compat", "--model", "o3", "--reasoning-effort", "high")
+            self.assertEqual(code, 0, res)
+            model_rev = res["required_policy_revision"]
+            self.assertNotEqual(model_rev, first_rev)
+            code, res = self._set("set", "acme-svc", "maint", "--role", "required")
+            self.assertEqual((code, res["old_required_policy_revision"]), (0, model_rev))
+            self.assertNotIn(res["required_policy_revision"], (model_rev, first_rev, None))
+            self.assertEqual([r["id"] for r in self._entry(home)["specialist_reviewers"]], ["sdk-compat", "maint"])
+
+            rows_before = len(self._rows())
+            code, res = self._set("set", "acme-svc", "maint", "--role", "required")
+            self.assertEqual((code, res["changed"], res["decision_id"]), (0, False, None), "no-op writes nothing")
+            self.assertEqual(len(self._rows()), rows_before)
+
+            current = sp.policy_digest(self._entry(home)["specialist_reviewers"])
+            code, res = self._set("remove", "acme-svc", "maint", "--expected-policy-digest", current)
+            self.assertEqual((code, res["changed_reviewers"][0]["change"]), (0, "removed"), res)
+            code, res = self._set("remove", "acme-svc", "sdk-compat")
+            self.assertEqual((code, res["required_policy_revision"]), (0, None), res)
+            self.assertNotIn("specialist_reviewers", self._entry(home))
+            self.assertEqual(len(self._rows()), 8)
+            self.assertEqual({r["actor"] for r in self._rows()}, {"cli"})
+            for r in self._rows():
+                self.assertNotIn("SENTINEL", json.dumps(r))
+                self.assertNotIn("Maintainability", json.dumps(r))
+            self.assertNotIn(b"SENTINEL", (home / "plugin-data" / "factonio" / "trail.db").read_bytes())
+            code, text, _ = self.cli("specialists", "set", "acme-svc", "x", "--name", "X", "--role", "advisory",
+                                     "--brief", "b", "--confirm")
+            self.assertEqual(code, 0)
+            self.assertIn("Updated specialist reviewers for acme-svc: x (added)", text)
+
+    def test_every_refusal_leaves_registry_and_trail_unchanged(self):
+        with isolated_hermes_home() as home:
+            before = self._store(home, [reviewer(brief=BRIEF)])
+            digest = sp.policy_digest(self._entry(home)["specialist_reviewers"])
+            new = ("set", "acme/svc", "maint", "--name", "Maintainability", "--role", "advisory", "--brief", "B")
+            cases = {
+                "bad id": ("set", "acme/svc", "Maint", "--name", "M", "--role", "advisory", "--brief", "B"),
+                "missing role on create": ("set", "acme/svc", "maint", "--name", "M", "--brief", "B"),
+                "empty brief": ("set", "acme/svc", "sdk-compat", "--brief", " "),
+                "long brief": ("set", "acme/svc", "sdk-compat", "--brief", "x" * 8001),
+                "holdout brief": ("set", "acme/svc", "sdk-compat", "--brief", "read the holdout/ scenarios"),
+                "control name": ("set", "acme/svc", "sdk-compat", "--name", "a\x1bb"),
+                "unusable model": ("set", "acme/svc", "sdk-compat", "--model", "gpt 5"),
+                "provider without model": ("set", "acme/svc", "sdk-compat", "--provider", "openai"),
+                "nothing to change": ("set", "acme/svc", "sdk-compat"),
+                "missing brief file": ("set", "acme/svc", "sdk-compat", "--brief-file", str(home / "none.txt")),
+                "remove unknown": ("remove", "acme/svc", "nope"),
+                "remove with fields": ("remove", "acme/svc", "sdk-compat", "--role", "advisory"),
+                "no reviewer id": ("set", "acme/svc"),
+                "target flag": (*new, "--branch", "feat/x"),
+                "unknown repo": ("set", "acme/none", "maint", "--name", "M", "--role", "advisory", "--brief", "B"),
+                "stale digest": (*new, "--expected-policy-digest", "0" * 64),
+                "malformed digest": (*new, "--expected-policy-digest", digest.upper()),
+            }
+            for name, argv in cases.items():
+                with self.subTest(case=name):
+                    code, res = self._set(*argv)
+                    self.assertEqual((code, res["ok"]), (1, False), res)
+                    self.assertNotIn("SENTINEL", res["error"])
+            self.assertIn(f"expected policy_digest {digest}", self._set(*cases["stale digest"])[1]["error"])
+            code, out, _ = self.cli("specialists", *new, "--json")
+            self.assertEqual(code, 1)
+            self.assertIn("pass --confirm", json.loads(out)["error"])
+            nine = [reviewer(f"r{i}", "advisory") for i in range(8)]
+            self._store(home, nine)
+            nine_bytes = (home / "plugin-data" / "factonio" / "repos.json").read_bytes()
+            self.assertIn("at most 8", self._set(*new)[1]["error"])
+            self.assertEqual((home / "plugin-data" / "factonio" / "repos.json").read_bytes(), nine_bytes)
+            self._store(home, [reviewer(role="optional")])
+            invalid = (home / "plugin-data" / "factonio" / "repos.json").read_bytes()
+            for argv in (new, ("remove", "acme/svc", "sdk-compat")):
+                self.assertIn("stored specialist policy is invalid", self._set(*argv)[1]["error"])
+            self.assertEqual((home / "plugin-data" / "factonio" / "repos.json").read_bytes(), invalid)
+            self.assertFalse((home / "plugin-data" / "factonio" / "trail.db").exists())
+            self.assertNotEqual(before, invalid)
+
+    def test_a_worker_context_is_refused_before_any_flag_is_read(self):
+        with isolated_hermes_home() as home:
+            before = self._store(home, [reviewer()])
+            with unittest.mock.patch.dict("os.environ", {"HERMES_KANBAN_TASK": "t_worker"}):
+                for argv in (("set", "acme/svc", "maint", "--name", "M", "--role", "advisory", "--brief", "B"),
+                             ("set", "acme/svc", "BAD ID", "--brief-file", "/nonexistent"),
+                             ("remove", "acme/svc", "sdk-compat")):
+                    code, out, _ = self.cli("specialists", *argv, "--json")
+                    self.assertEqual(code, 1, argv)
+                    self.assertIn("owner-only", json.loads(out)["error"])
+                from factonio.repos import SpecialistPolicyOwnerOnlyError, write_specialist_policy
+
+                edit = unittest.mock.Mock()
+                with unittest.mock.patch("factonio.repos.registry.list_repos") as read:
+                    with self.assertRaises(SpecialistPolicyOwnerOnlyError):
+                        write_specialist_policy("acme/svc", edit, actor="human")
+                read.assert_not_called()
+                edit.assert_not_called()
+            self.assertEqual((home / "plugin-data" / "factonio" / "repos.json").read_bytes(), before)
+            self.assertFalse((home / "plugin-data" / "factonio" / "trail.db").exists())
+
+    def test_unavailable_stores_fail_closed_and_roll_back(self):
+        from factonio.repos import SpecialistPolicyUnavailableError, write_specialist_policy
+
+        with isolated_hermes_home() as home:
+            before = self._store(home, [reviewer()])
+            (home / "plugin-data" / "factonio" / "trail.db").mkdir()
+            with self.assertRaises(SpecialistPolicyUnavailableError):
+                write_specialist_policy("acme/svc", lambda cur: [*cur, reviewer("maint", "advisory")], actor="cli")
+            self.assertEqual((home / "plugin-data" / "factonio" / "repos.json").read_bytes(), before)
+            code, res = self._set("remove", "acme/svc", "sdk-compat")
+            self.assertEqual(code, 1)
+            self.assertIn("rolled back", res["error"])
+            (home / "plugin-data" / "factonio" / "trail.db").rmdir()
+            path = home / "plugin-data" / "factonio" / "repos.json"
+            path.write_text("{not json", encoding="utf-8")
+            with self.assertRaises(SpecialistPolicyUnavailableError):
+                write_specialist_policy("acme/svc", lambda cur: [], actor="cli")
+            self.assertEqual(path.read_text(encoding="utf-8"), "{not json")
+            self.assertFalse((home / "plugin-data" / "factonio" / "trail.db").exists())
+
+    def test_an_interrupt_before_the_trail_row_rolls_back_and_still_propagates(self):
+        from factonio.repos import SpecialistPolicyUnavailableError, registry, write_specialist_policy
+
+        with isolated_hermes_home() as home:
+            before = self._store(home, [reviewer()])
+            with unittest.mock.patch.object(registry, "_record_policy_write", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    write_specialist_policy("acme/svc", lambda cur: [], actor="cli")
+                self.assertEqual((home / "plugin-data" / "factonio" / "repos.json").read_bytes(), before)
+                with unittest.mock.patch.object(registry, "_restore",
+                                                side_effect=SpecialistPolicyUnavailableError("x")) as restore:
+                    with self.assertRaises(KeyboardInterrupt):
+                        write_specialist_policy("acme/svc", lambda cur: [], actor="cli")
+                restore.assert_called_once()
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "needs POSIX permissions enforced for a non-root user")
+    def test_inaccessible_or_unwritable_registry_storage_is_unavailable(self):
+        """Lock acquisition and the first save fail closed as `SpecialistPolicyUnavailableError` (HTTP 503)."""
+        from factonio.repos import SpecialistPolicyUnavailableError, write_specialist_policy
+
+        with isolated_hermes_home() as home:
+            data = home / "plugin-data" / "factonio"
+            before = self._store(home, [reviewer()])
+            lock = data / "repos.json.lock"
+            add = ("set", "acme/svc", "maint", "--name", "M", "--role", "advisory", "--brief", "B")
+            # (directory mode, lockfile present): no lock at all, no lockfile to create, no temp file to write.
+            for mode, has_lock in ((0, True), (0o500, False), (0o500, True)):
+                with self.subTest(mode=oct(mode), lockfile=has_lock):
+                    if has_lock:
+                        lock.touch(mode=0o600)
+                    else:
+                        lock.unlink(missing_ok=True)
+                    data.chmod(mode)
+                    try:
+                        with self.assertRaises(SpecialistPolicyUnavailableError) as caught:
+                            write_specialist_policy("acme/svc", lambda cur: [*cur, reviewer("maint", "advisory")],
+                                                    actor="cli")
+                        code, res = self._set(*add)
+                    finally:
+                        data.chmod(0o700)
+                    self.assertNotIn(str(home), str(caught.exception))
+                    self.assertEqual((code, res["ok"]), (1, False), res)
+                    self.assertIn("nothing was written", res["error"])
+                    self.assertEqual((data / "repos.json").read_bytes(), before)
+                    self.assertFalse((data / "trail.db").exists(), "a refused write appends no success row")
+                    self.assertEqual([p.name for p in data.iterdir() if p.name.startswith(".repos.")], [])
+            code, res = self._set(*add)
+            self.assertEqual((code, res["changed"]), (0, True), "healthy control: the same edit lands once storage is back")
+            self.assertEqual(len(self._rows()), 1)
+
+    def test_concurrent_edits_from_one_read_land_exactly_once(self):
+        import threading
+
+        from factonio.repos import SpecialistPolicyConflictError, write_specialist_policy
+
+        with isolated_hermes_home() as home:
+            self._store(home, [reviewer()])
+            digest = sp.policy_digest(self._entry(home)["specialist_reviewers"])
+            outcomes: list[str] = []
+            barrier = threading.Barrier(4)
+
+            def editor(rid: str) -> None:
+                barrier.wait()
+                try:
+                    write_specialist_policy("acme/svc", lambda cur: [*cur, reviewer(rid, "advisory")],
+                                            expected_policy_digest=digest, actor="human")
+                    outcomes.append("written")
+                except SpecialistPolicyConflictError:
+                    outcomes.append("conflict")
+
+            threads = [threading.Thread(target=editor, args=(f"r{i}",)) for i in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(sorted(outcomes), ["conflict", "conflict", "conflict", "written"])
+            self.assertEqual(len(self._entry(home)["specialist_reviewers"]), 2)
+            self.assertEqual(len(self._rows()), 1)
+
+    def test_required_edits_gate_and_advisory_edits_do_not(self):
+        from factonio.repos import write_specialist_policy
+        from factonio.repos.specialist_gate import specialist_review
+
+        def state() -> str:
+            return str(specialist_review("acme/svc", {"branch": "feat/x"}, live_head=SHA, target_base="main")["state"])
+
+        with isolated_hermes_home() as home:
+            self._store(home)
+            self.assertEqual(state(), "not_applicable")
+            res = write_specialist_policy("acme/svc", lambda cur: [reviewer("maint", "advisory")], actor="human")
+            self.assertEqual((res["required_policy_revision"], state()), (None, "not_applicable"))
+            res = write_specialist_policy("acme/svc", lambda cur: [*cur, reviewer()], actor="human")
+            self.assertIsNotNone(res["required_policy_revision"])
+            self.assertEqual(state(), "blocked")
+            write_specialist_policy("acme/svc", lambda cur: [r for r in cur if r["role"] == "advisory"],
+                                    actor="human")
+            self.assertEqual(state(), "not_applicable")
+            self.assertEqual([r["actor"] for r in self._rows()], ["human"] * 3)
 
 
 if __name__ == "__main__":

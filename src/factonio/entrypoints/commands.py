@@ -295,7 +295,8 @@ def _parser_panel(sub: Any) -> Any:
 def _parser_specialists(sub: Any) -> Any:
     p = sub.add_parser(
         "specialists",
-        help="Show a Repository's owner-configured specialist reviewers and their digests (read-only).",
+        help="Show a Repository's owner-configured specialist reviewers and their review, or (owner-only) set or "
+             "remove one reviewer.",
     )
     return build_specialists_parser(p)
 

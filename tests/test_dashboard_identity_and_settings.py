@@ -896,6 +896,112 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestSpecialistPolicyPatchRoute(unittest.TestCase):
+    """Owner `PATCH /repos/{slug}` of the full `specialist_reviewers` list: 403 first, 422 / 404 / 409 / 503, 200."""
+
+    def test_status_codes_owner_only_and_unchanged_state_on_refusal(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from dashboard import plugin_api
+        from factonio import trail
+        from factonio.config.config import specialists as sp
+        from factonio.repos import add_repo, registry
+
+        def reviewer(rid: str, role: str, brief: str = "Flag removed public methods.") -> dict:
+            return {"id": rid, "name": rid.upper(), "role": role, "brief": brief, "model": None}
+
+        with isolated_hermes_home() as home, mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HERMES_KANBAN_TASK", None)
+            (home / "dev" / "sample").mkdir(parents=True)
+            add_repo("acme/sample", local_path=str(home / "dev" / "sample"), clone=False, inspect_remote=False)
+            patch = TestClient(FastAPI(routes=plugin_api.router.routes)).patch
+            store = home / "plugin-data" / "factonio" / "repos.json"
+            empty = sp.policy_digest([])
+            advisory = [reviewer("maint", "advisory")]
+            good = {"confirmed": True, "specialist_reviewers": advisory, "expected_specialist_policy_digest": empty}
+
+            def rows() -> list[dict]:
+                return [r for r in trail.query_decisions(limit=50) if r["decision"] == "update_specialist_policy"]
+
+            before = store.read_bytes()
+            with mock.patch.object(registry, "list_repos", side_effect=AssertionError("read")) as read:
+                with mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_worker"}):
+                    for body in (good, {"specialist_reviewers": "x"}, {"expected_specialist_policy_digest": 1}):
+                        res = patch("/repos/acme-sample", json=body)
+                        self.assertEqual(res.status_code, 403, res.text)
+                        self.assertIn("owner-only", res.json()["detail"])
+                with mock.patch("factonio.config.config._ancestor_environs",
+                                return_value=[{"HERMES_KANBAN_TASK": "t_parent"}]):
+                    res = patch("/repos/acme-sample", json={"specialist_reviewers": []})
+                    self.assertEqual((res.status_code, "owner-only" in res.json()["detail"]), (403, True), res.text)
+                read.assert_not_called()
+            res = patch("/repos/acme-sample", json={**good, "\x1b[31mholdout/x": 1})
+            self.assertEqual(res.status_code, 422, res.text)
+            self.assertNotIn("\x1b", res.json()["detail"])
+            self.assertNotIn("holdout", res.json()["detail"])
+            bad_policy = [reviewer("maint", "optional")]
+            for bad in ({**good, "confirmed": "true"}, {k: v for k, v in good.items() if k != "confirmed"},
+                        {k: v for k, v in good.items() if k != "expected_specialist_policy_digest"},
+                        {"confirmed": True, "expected_specialist_policy_digest": empty},
+                        {**good, "merge_policy": "auto"}, {**good, "expected_specialist_policy_digest": "abc"},
+                        {**good, "expected_specialist_policy_digest": None},
+                        {**good, "specialist_reviewers": bad_policy},
+                        {**good, "specialist_reviewers": [reviewer("maint", "advisory", "see holdout/ files")]},
+                        {**good, "specialist_reviewers": [reviewer(f"r{i}", "advisory") for i in range(9)]},
+                        {**good, "specialist_reviewers": advisory * 2}, {**good, "specialist_reviewers": {}}):
+                with self.subTest(bad=bad):
+                    self.assertEqual(patch("/repos/acme-sample", json=bad).status_code, 422)
+            self.assertEqual(patch("/repos/nope-missing", json=good).status_code, 404)
+            self.assertEqual((store.read_bytes(), rows()), (before, []))
+
+            ok = patch("/repos/acme-sample", json=good)
+            self.assertEqual(ok.status_code, 200, ok.text)
+            body = ok.json()
+            self.assertEqual((body["changed"], body["repo"]["slug"], body["required_policy_revision"]),
+                             (True, "acme-sample", None))
+            self.assertEqual(body["repo"]["merge_policy"], json.loads(before)["acme-sample"]["merge_policy"])
+            (row,) = rows()
+            self.assertEqual((row["id"], row["actor"]), (body["decision_id"], "human"))
+            digest = body["specialist_policy"]["policy_digest"]
+
+            stale = patch("/repos/acme-sample", json=good)
+            self.assertEqual(stale.status_code, 409, stale.text)
+            self.assertEqual(stale.json()["detail"]["expected"], {"policy_digest": digest})
+            required = {**good, "specialist_reviewers": [*advisory, reviewer("sdk", "required")],
+                        "expected_specialist_policy_digest": digest}
+            after = patch("/repos/acme-sample", json=required).json()
+            self.assertIsNotNone(after["required_policy_revision"])
+            self.assertEqual([r["id"] for r in after["changed_reviewers"]], ["sdk"])
+            self.assertEqual(len(rows()), 2)
+
+            written = store.read_bytes()
+            store.write_text("{not json", encoding="utf-8")
+            self.assertEqual(patch("/repos/acme-sample", json=required).status_code, 503)
+            store.write_bytes(written)
+            db = trail.trail_db_path()
+            db.unlink()
+            db.mkdir()
+            clear = {**good, "specialist_reviewers": [], "expected_specialist_policy_digest": after["specialist_policy"][
+                "policy_digest"]}
+            self.assertEqual(patch("/repos/acme-sample", json=clear).status_code, 503)
+            self.assertEqual(store.read_bytes(), written)
+            db.rmdir()
+            rows_before = rows()
+            if os.name == "posix" and os.geteuid() != 0:
+                for mode in (0, 0o500):  # an inaccessible, then a readable but unwritable, registry directory
+                    store.parent.chmod(mode)
+                    try:
+                        res = patch("/repos/acme-sample", json=clear)
+                    finally:
+                        store.parent.chmod(0o700)
+                    self.assertEqual(res.status_code, 503, res.text)
+                    self.assertNotIn(str(home), res.text)
+                    self.assertEqual((store.read_bytes(), rows()), (written, rows_before))
+            ok = patch("/repos/acme-sample", json=clear)
+            self.assertEqual((ok.status_code, len(rows())), (200, len(rows_before) + 1), ok.text)
+
+
 class TestCardsMetricsAndPanelRouteBarrier(unittest.TestCase):
     """`GET /cards` scrubs its whole payload, `GET /metrics/history` errors are opaque, `panel_id` is strict."""
 

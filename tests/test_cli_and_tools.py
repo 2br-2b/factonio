@@ -256,6 +256,7 @@ class TestUpdateRepoTool(unittest.TestCase):
 
         self.assertEqual(set(AGENT_EDITABLE_REPO_FIELDS) | OWNER_ONLY_REPO_FIELDS, set(EDITABLE_REPO_FIELDS))
         self.assertFalse(set(AGENT_EDITABLE_REPO_FIELDS) & OWNER_ONLY_REPO_FIELDS)
+        self.assertIn("specialist_reviewers", OWNER_ONLY_REPO_FIELDS)
         tools = self._tools()
         schema = tools["factonio_update_repo"]["schema"]
         props = schema["parameters"]["properties"]

@@ -171,7 +171,46 @@ def repo_detail(slug: str) -> Any:
     return {"ok": True, "repo": serialize_repo(str(entry["slug"]), entry, settings)}
 
 
+_SPECIALIST_POLICY = "specialist_reviewers"
+_SPECIALIST_DIGEST = "expected_specialist_policy_digest"
+
+
+def _patch_specialist_policy(slug: str, body: dict[str, Any]) -> Any:
+    """The owner's full ``specialist_reviewers`` list, saved on its own against the digest the editor read."""
+    if any(k not in ("confirmed", _SPECIALIST_POLICY, _SPECIALIST_DIGEST) for k in body):
+        # Request keys are untrusted and never echoed back.
+        raise validation.unprocessable(
+            f"{_SPECIALIST_POLICY} is saved on its own: send only confirmed, {_SPECIALIST_POLICY} and {_SPECIALIST_DIGEST}.")
+    if _SPECIALIST_POLICY not in body or _SPECIALIST_DIGEST not in body:
+        raise validation.unprocessable(f"{_SPECIALIST_POLICY} and {_SPECIALIST_DIGEST} are sent together.")
+    validation.require_confirmed(body)
+    if not isinstance(body[_SPECIALIST_DIGEST], str):
+        raise validation.unprocessable(f"{_SPECIALIST_DIGEST} must be the policy_digest the edit was based on.")
+    reviewers = body[_SPECIALIST_POLICY]
+    try:
+        res = _repos.write_specialist_policy(slug, lambda _current: reviewers,
+                                             expected_policy_digest=body[_SPECIALIST_DIGEST], actor="human")
+    except _repos.SpecialistPolicyOwnerOnlyError as exc:
+        raise validation.forbidden(str(exc)) from exc
+    except _repos.SpecialistPolicyConflictError as exc:
+        raise HTTPException(status_code=409, detail={"ok": False, "error": str(exc), "code": "conflict",
+                                                     "message": str(exc), "expected": exc.expected}) from exc
+    except _repos.SpecialistPolicyUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except _repos.RepoNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise validation.unprocessable(validation.scrub_public(str(exc))) from exc
+    entry = validation.registered_repo(res["repo"]) or {}
+    settings = _config.load_settings(use_root=True)
+    return {**res, "repo": serialize_repo(res["repo"], entry, settings)}
+
+
 def patch_repo(slug: str, payload: Any) -> Any:
+    if isinstance(payload, dict) and (_SPECIALIST_POLICY in payload or _SPECIALIST_DIGEST in payload):
+        if _config.in_worker_context():
+            raise validation.forbidden(_repos.SPECIALIST_POLICY_OWNER_ONLY_ERROR)
+        return _patch_specialist_policy(slug, payload)
     body = validation.require_json_object(payload)
     unknown = sorted(str(k) for k in body if k != "confirmed" and k not in _repos.EDITABLE_REPO_FIELDS)
     if unknown:

@@ -263,3 +263,56 @@ def specialist_policy_view(raw: Any, code_check_model: Mapping[str, Any]) -> dic
                        "brief_sha256": brief_sha256(r["brief"]), "model": model_selection(r),
                        "resolved_model": resolve_reviewer_model(r, code_check_model)} for r in reviewers],
     }
+
+
+_EDIT_FIELDS = frozenset({"name", "role", "brief", "model"})
+
+
+def upsert_reviewer(current: list[SpecialistReviewer], rid: Any, fields: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The raw list with reviewer ``rid`` edited in place (only the given ``fields`` change; the ``id`` never does)
+    or, when absent, appended (it then needs ``name``, ``role`` and ``brief``; an omitted ``model`` inherits). The
+    caller validates the result with `validate_policy`."""
+    unknown = sorted(str(k) for k in fields if k not in _EDIT_FIELDS)
+    if unknown:
+        raise ValueError(f"unknown reviewer field(s); allowed: {', '.join(sorted(_EDIT_FIELDS))}")
+    out: list[dict[str, Any]] = [dict(r) for r in current]
+    for reviewer in out:
+        if reviewer["id"] == rid:
+            if not fields:
+                raise ValueError(f"nothing to change for reviewer {rid!r}: pass at least one field")
+            reviewer.update(fields)
+            return out
+    missing = [k for k in ("name", "role", "brief") if k not in fields]
+    if missing:
+        raise ValueError(f"a new reviewer needs {', '.join(missing)}")
+    return [*out, {"id": rid, "model": None, **fields}]
+
+
+def remove_reviewer(current: list[SpecialistReviewer], rid: Any) -> list[dict[str, Any]]:
+    """The raw list without reviewer ``rid``; ``ValueError`` when no reviewer has that id."""
+    if all(r["id"] != rid for r in current):
+        raise ValueError(f"no specialist reviewer has id {rid!r}")
+    return [dict(r) for r in current if r["id"] != rid]
+
+
+def _audit_row(reviewer: Optional[SpecialistReviewer]) -> Optional[dict[str, Any]]:
+    if reviewer is None:
+        return None
+    return {"role": reviewer["role"], "brief_sha256": brief_sha256(reviewer["brief"]),
+            "model": model_selection(reviewer)}
+
+
+def policy_change(old: list[SpecialistReviewer], new: list[SpecialistReviewer]) -> dict[str, Any]:
+    """The Decision Trail evidence of one policy write: each added, removed or edited reviewer (by ``id``) with its
+    old and new role, brief digest and model selection, and the old and new ``required_policy_revision``. Brief
+    text and names are never included."""
+    before, after = {r["id"]: r for r in old}, {r["id"]: r for r in new}
+    changed = []
+    for rid in sorted(before.keys() | after.keys()):
+        if before.get(rid) == after.get(rid):
+            continue
+        kind = "added" if rid not in before else "removed" if rid not in after else "edited"
+        changed.append({"id": rid, "change": kind, "old": _audit_row(before.get(rid)),
+                        "new": _audit_row(after.get(rid))})
+    return {"changed_reviewers": changed, "old_required_policy_revision": required_policy_revision(old),
+            "new_required_policy_revision": required_policy_revision(new)}

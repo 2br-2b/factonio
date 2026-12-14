@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
+import re
+import sqlite3
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from ..config.config import (
     DESIGN_APPROVAL_POLICIES,
     DESIGN_PROVIDERS,
     get_repo,
+    in_worker_context,
     list_repos,
     load_settings,
+    resolve_phase_model,
     repos_store_lock,
     resolve_publish_policy,
     save_settings,
 )
+from ..config.config import specialists as _specialists
 from ..foundation.ports import ForgeError, RepoIdentity
+from ..foundation.store_kanban import require_reasoning_effort_support
 from ..foundation.registries import FORGE_REGISTRY, infer_forge_from_url_host, resolve_repo_forge_id
 from ..foundation.validators import (
     LOCAL_REPO_OWNER,
@@ -666,6 +673,151 @@ def update_repo(
         result="updated",
     )
     return {"ok": True, "repo": entry, "updated_fields": updated}
+
+
+SPECIALIST_POLICY_DECISION = "update_specialist_policy"
+SPECIALIST_POLICY_ACTORS: tuple[str, ...] = ("cli", "human")
+SPECIALIST_POLICY_OWNER_ONLY_ERROR = (
+    "Specialist reviewer policy writes are owner-only: run `hermes factonio specialists set|remove` or the Dashboard "
+    "Repository settings outside the factonio worker profile and outside any Kanban worker run (HERMES_KANBAN_TASK)."
+)
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+
+
+class SpecialistPolicyOwnerOnlyError(PermissionError):
+    """A worker origin tried to write the specialist policy (HTTP ``403``); nothing was read or written."""
+
+
+class SpecialistPolicyConflictError(ValueError):
+    """``expected_policy_digest`` is not the stored policy's digest (a stale or concurrent edit, HTTP ``409``);
+    ``expected`` names the current ``policy_digest``. Nothing was written."""
+
+    def __init__(self, message: str, expected: Mapping[str, Any]) -> None:
+        super().__init__(message)
+        self.expected = dict(expected)
+
+
+class SpecialistPolicyUnavailableError(RuntimeError):
+    """The registry or `trail.db` could not be read or written (HTTP ``503``); the registry is left unchanged."""
+
+
+def _record_policy_write(slug: str, full_repo: Any, actor: str, evidence: dict[str, Any]) -> dict[str, Any]:
+    from ..trail import log_decision
+
+    ids = ", ".join(r["id"] for r in evidence["changed_reviewers"]) or "order only"
+    return log_decision(SPECIALIST_POLICY_DECISION, repo_slug=slug, phase="gate", actor=actor,
+                        why=f"Owner changed the specialist reviewer policy: {ids}",
+                        evidence={"repo": full_repo, **evidence}, result="updated")
+
+
+def _check_policy_write(actor: Any, expected_policy_digest: Any) -> None:
+    if in_worker_context():
+        raise SpecialistPolicyOwnerOnlyError(SPECIALIST_POLICY_OWNER_ONLY_ERROR)
+    if actor not in SPECIALIST_POLICY_ACTORS:
+        raise ValueError(f"actor must be one of {', '.join(SPECIALIST_POLICY_ACTORS)}")
+    if expected_policy_digest is not None and not (
+            isinstance(expected_policy_digest, str) and _DIGEST_RE.fullmatch(expected_policy_digest)):
+        raise ValueError("expected_specialist_policy_digest must be a 64-character lowercase hex SHA-256 digest")
+
+
+def _locked_registry(stack: contextlib.ExitStack) -> dict[str, Any]:
+    """Take the registry lock on ``stack`` and read the registry; a storage failure leaves nothing written."""
+    try:
+        stack.enter_context(repos_store_lock())
+    except OSError as exc:
+        raise SpecialistPolicyUnavailableError("the repository registry cannot be locked: nothing was written") from exc
+    try:
+        return list_repos()
+    except (OSError, ValueError) as exc:
+        raise SpecialistPolicyUnavailableError("the repository registry is unreadable: nothing was written") from exc
+
+
+def _restore(repos: dict[str, Any]) -> None:
+    try:
+        save_settings({"repos": repos})
+    except OSError as exc:
+        raise SpecialistPolicyUnavailableError(
+            "the specialist policy change was not recorded and could not be rolled back: restore repos.json") from exc
+
+
+def _save_recorded(repos: dict[str, Any], slug: str, entry: dict[str, Any], actor: str,
+                   evidence: dict[str, Any]) -> dict[str, Any]:
+    """Save ``entry`` and append its Decision Trail row; restore ``repos`` when the row cannot be written."""
+    try:
+        save_settings({"repos": {**repos, slug: entry}})
+    except OSError as exc:  # the store is replaced atomically, so a failed save changed nothing
+        raise SpecialistPolicyUnavailableError("the repository registry is unwritable: nothing was written") from exc
+    try:
+        return _record_policy_write(slug, entry.get("repo"), actor, evidence)
+    except (sqlite3.Error, OSError) as exc:
+        _restore(repos)
+        raise SpecialistPolicyUnavailableError(
+            "trail.db is unwritable: the specialist policy change was not recorded and was rolled back") from exc
+    except BaseException as exc:  # an interrupt rolls back too, and still propagates when the rollback fails
+        try:
+            _restore(repos)
+        except SpecialistPolicyUnavailableError:
+            if isinstance(exc, Exception):
+                raise
+        raise
+
+
+def write_specialist_policy(
+    slug_or_full: Any, edit: Callable[[Optional[list[Any]]], Any], *, expected_policy_digest: Any = None,
+    actor: Any,
+) -> dict[str, Any]:
+    """The one writer of a Repository's specialist reviewer policy (registry key ``specialist_reviewers``).
+
+    Owner-only: a worker context raises `SpecialistPolicyOwnerOnlyError` before anything is read. Under the registry
+    lock it reads the stored policy (a registry that cannot be locked, read or saved raises
+    `SpecialistPolicyUnavailableError` with nothing written), computes the new list with ``edit(current)`` (``current`` is ``None`` when the stored policy is invalid),
+    validates all of it (``ValueError``) and refuses a mismatching ``expected_policy_digest``
+    (`SpecialistPolicyConflictError`) before writing; ``None`` skips that check only for the CLI's locked
+    read-modify-write. Only that key changes, and an empty list removes it. Each change appends one
+    ``update_specialist_policy`` Decision Trail row (ids, roles, brief digests, model selections and the old and new
+    ``required_policy_revision``; never brief text); when that row cannot be written the registry is restored and
+    `SpecialistPolicyUnavailableError` is raised. An edit that changes nothing writes nothing (``changed: False``).
+    """
+    _check_policy_write(actor, expected_policy_digest)
+    with contextlib.ExitStack() as stack:
+        repos = _locked_registry(stack)
+        found = get_repo(slug_or_full, repos) if isinstance(slug_or_full, str) else None
+        if found is None:
+            raise RepoNotFoundError(f"Repository {slug_or_full!r} is not registered.")
+        slug = str(found["slug"])
+        entry = dict(repos[slug])
+        stored = _specialists.stored_policy(entry)
+        try:
+            current: Optional[list[Any]] = _specialists.validate_policy(stored)
+        except ValueError:
+            current = None
+        new = _specialists.validate_policy(edit(current))
+        require_reasoning_effort_support(r["model"]["reasoning_effort"] for r in new if r["model"])
+        digest = _specialists.policy_digest(stored)
+        if expected_policy_digest is not None and expected_policy_digest != digest:
+            raise SpecialistPolicyConflictError(
+                "The specialist policy changed since it was read: reload it and edit again", {"policy_digest": digest})
+        evidence = _specialists.policy_change(current or [], new)
+        if new == stored:
+            return _policy_result(slug, entry, evidence, changed=False, decision_id=None)
+        evidence.update(old_policy_digest=digest, new_policy_digest=_specialists.policy_digest(new),
+                        old_policy_valid=current is not None)
+        if new:
+            entry[_specialists.POLICY_KEY] = new
+        else:
+            entry.pop(_specialists.POLICY_KEY, None)
+        row = _save_recorded(repos, slug, entry, str(actor), evidence)
+    return _policy_result(slug, entry, evidence, changed=True, decision_id=row["id"])
+
+
+def _policy_result(slug: str, entry: Mapping[str, Any], evidence: Mapping[str, Any], *, changed: bool,
+                   decision_id: Optional[str]) -> dict[str, Any]:
+    code_check = resolve_phase_model("verify", repo_slug=slug, subphase="verify_code")
+    view = _specialists.specialist_policy_view(_specialists.stored_policy(entry), code_check)
+    return {"ok": True, "repo": slug, "changed": changed, "decision_id": decision_id,
+            "changed_reviewers": evidence["changed_reviewers"] if changed else [],
+            "old_required_policy_revision": evidence["old_required_policy_revision"],
+            "required_policy_revision": view["required_policy_revision"], "specialist_policy": view}
 
 
 def remove_repo(slug_or_full: str) -> dict[str, Any]:

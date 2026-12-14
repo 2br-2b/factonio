@@ -83,6 +83,8 @@ RESERVED_SYSTEM_DECISIONS: frozenset[str] = frozenset({
     "bootstrap_verify", "update_repo", "issue_intake_triage", "issue_intake_verify_fix", "skill_eval",
     # Owner-only: written by the countersign CLI / Desktop action (`trail.countersign`), never by an agent tool.
     "countersign_rejection", "countersign_specialist",
+    # Owner-only: written by `repos.registry.write_specialist_policy` (`specialists set|remove`, `PATCH /repos/{slug}`).
+    "update_specialist_policy",
     # Owner-only: written by `hermes factonio harness approve --accept-journey-loosening`, never by an agent tool.
     JOURNEY_ACCEPTANCE_DECISION,
     # Written only by the role-drift guard in the worker's `pre_tool_call` hook (`entrypoints.agent_tools`).

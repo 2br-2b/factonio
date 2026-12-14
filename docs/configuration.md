@@ -104,7 +104,7 @@ hermes factonio edit owner/repo --merge-policy auto --json    # `edit` is an ali
 
 - Also `factonio_update_repo` from chat, or `/factonio` (`PATCH /api/plugins/factonio/repos/<slug>`, which requires `"confirmed": true`).
 - Each update appends an immutable `update_repo` row to `trail.db` with the changed fields and the actor (`human` Dashboard, `cli`, `orchestrator` agent tool).
-- **Owner-only:** `merge_policy`, `publish_policy`, `generated_rebuild_command`, `gate_verify_on_ci`, `overlap_rebase_policy`, `default_rigor`, `design_approval`, `o11y_check` and `flag_audit`. Agent tools (`factonio_add_repo` / `factonio_update_repo`) and CLI runs in the `factonio` worker profile refuse them, the owner CLI and `PATCH /repos/{slug}` do not.
+- **Owner-only:** `merge_policy`, `publish_policy`, `generated_rebuild_command`, `gate_verify_on_ci`, `overlap_rebase_policy`, `default_rigor`, `design_approval`, `o11y_check`, `flag_audit` and `specialist_reviewers` ([written separately](#writing-the-policy-owner-only)). Agent tools (`factonio_add_repo` / `factonio_update_repo`) and CLI runs in the `factonio` worker profile refuse them, the owner CLI and `PATCH /repos/{slug}` do not.
 - **Retry limits:** only `--max-retries N` / `max_retries` (an integer `>= 1`) on `add`, `update` / `edit`, `factonio_add_repo`, `factonio_update_repo` and `PATCH /repos/{slug}`, persisted as `max_retries` in `repos.json`.
 - The default is the global `default_max_retries` (3) Retries (re-runs) per Unit (scoped task) after a rejected Verdict (check result), CI failure, crash or timeout.
 - The retired `--max-fix-rounds` / `max_fix_rounds` input and invalid values fail closed with no write (CLI exit `2` / `1`, tool `ok: false`, HTTP `422`).
@@ -118,7 +118,7 @@ hermes factonio edit owner/repo --merge-policy auto --json    # `edit` is an ali
 
 ## Specialist reviewers
 
-A Repository owner can name extra reviewers, each with a stable `id` and its own brief. They are stored in the Repository registry under the Hermes home (`repos.json`, key `specialist_reviewers`), never in a checkout or branch. Read it with `hermes factonio specialists list <repo> --json`. No supported surface writes it yet. Only an owner [specialist countersign](#owner-countersign-of-failing-specialist-reviewers) accepts a failing required result. Verify rounds spawn one Card per reviewer, and required reviewers gate publication and landing (below).
+A Repository owner can name extra reviewers, each with a stable `id` and its own brief. They are stored in the Repository registry under the Hermes home (`repos.json`, key `specialist_reviewers`), never in a checkout or branch. Read it with `hermes factonio specialists list <repo> --json`. Only the owner [writes it](#writing-the-policy-owner-only). Only an owner [specialist countersign](#owner-countersign-of-failing-specialist-reviewers) accepts a failing required result. Verify rounds spawn one Card per reviewer, and required reviewers gate publication and landing (below).
 
 Stored fields (the key is absent when there are no reviewers):
 
@@ -136,6 +136,26 @@ Stored fields (the key is absent when there are no reviewers):
 - `policy_digest` is the SHA-256 of the compact, key-sorted JSON of the whole stored list. It only detects a concurrent edit.
 - A reviewer with `model: null` reports `model.selection: inherit` and the Code Check model in `resolved_model`. A chosen model reports `chosen`.
 - Specialist reviewer Cards have their own Card phase, `verify-specialist`, chosen by the `factonio:verify-specialist` skill and the `- Specialist reviewer:` header stamp, never by the Card title. They are never counted as a Code Check, Behavior Check or Verification Panel lane.
+
+### Writing the policy (owner-only)
+
+One registry writer (`repos.registry.write_specialist_policy`) serves both owner surfaces:
+
+```bash
+hermes factonio specialists set <repo> <id> [--name N] [--role required|advisory] [--brief TEXT | --brief-file F] \
+  [--model M [--provider P] [--reasoning-effort E] | --inherit-model] [--expected-policy-digest D] --confirm
+hermes factonio specialists remove <repo> <id> [--expected-policy-digest D] --confirm
+```
+
+- `set` edits the reviewer with that `id` (only the flags given change) or adds it (then `--name`, `--role` and `--brief` are needed, and the model inherits unless `--model` is given). The `id` never changes. `remove` deletes the reviewer.
+- `PATCH /repos/{slug}` takes the full list as `specialist_reviewers` with `expected_specialist_policy_digest` (the `policy_digest` the edit started from) and `"confirmed": true`, and no other field. An empty list removes the key.
+- A worker context, an agent tool (`factonio_update_repo` / `factonio_add_repo` refuse `specialist_reviewers`) and a worker-origin request (`403`) get an `owner-only` refusal before anything is read. `hermes factonio update` has no flag for it.
+- The whole new list is validated before any write (`422` / exit `1`). A different `policy_digest` is a stale or concurrent edit: `409` (exit `1`) naming the `expected` `policy_digest`. Edits run under the registry lock, so two edits from one read land exactly once.
+- Only the `specialist_reviewers` key changes. Every other Repository setting is kept. An edit that changes nothing writes nothing (`changed: false`).
+- Each change appends one reserved `update_specialist_policy` Decision Trail row (actor `cli` or `human`) with `changed_reviewers[]` (`id`, `change` `added` / `edited` / `removed`, old and new `role`, `brief_sha256` and model selection), the old and new `required_policy_revision` and `policy_digest`. Brief text and names are never recorded. The result also reports `decision_id`, `changed_reviewers`, both revisions and `specialist_policy`.
+- An unreadable registry or `trail.db` fails closed (`503` / exit `1`). When the trail row cannot be written, the registry is restored.
+- A stored policy that is invalid can only be replaced as a whole with `PATCH /repos/{slug}`. `set` and `remove` refuse it.
+- Advisory-only edits keep `required_policy_revision`, so they never stale a round. Any required change makes earlier rounds `stale` until a fresh Verify.
 
 ### Specialist Cards on every Verify round
 

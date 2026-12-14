@@ -1,4 +1,5 @@
-"""Real `hermes factonio` CLI subprocesses on the owner-only surfaces (`harness approve`, `cache prune`).
+"""Real `hermes factonio` CLI subprocesses on the owner-only surfaces (`harness approve`, `cache prune`,
+`specialists set|remove`).
 
 The worker-context refusal controls always run, Kanban workers included (the worker-ancestor ones need Linux
 `/proc`). The owner-context flows (register ->
@@ -221,6 +222,22 @@ class TestWorkerContextRefusal(unittest.TestCase):
             self.assertEqual((_tree(h.data), _tree(h.repo)), before)
             self.assertFalse((h.data / "trail.db").exists())
 
+    def test_a_worker_marker_or_ancestor_refuses_specialist_policy_writes_with_zero_mutations(self) -> None:
+        with _hermes() as h:
+            before = (_tree(h.data), _tree(h.repo))
+            writes = (("specialists", "set", h.slug, "sdk", "--name", "SDK", "--role", "required", "--brief", "B",
+                       "--confirm"), ("specialists", "remove", h.slug, "sdk", "--confirm"))
+            runners: list[tuple[str, Any]] = [("env marker", lambda *argv: h.run(*argv, HERMES_KANBAN_TASK="t_probe"))]
+            if os.path.isdir("/proc"):  # without /proc there is no ancestry to probe (see the skips above)
+                runners.append(("ancestor marker", h.via_worker_ancestor))
+            for name, run in runners:
+                for argv in writes:
+                    code, res = run(*argv)
+                    self.assertEqual((code, res["ok"]), (1, False), (name, argv, res))
+                    self.assertIn("owner-only", res["error"], (name, argv))
+            self.assertEqual((_tree(h.data), _tree(h.repo)), before)
+            self.assertFalse((h.data / "trail.db").exists())
+
     def test_ci_never_skips_the_owner_context_flows(self) -> None:
         ci = (PLUGIN_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn('FACTONIO_REQUIRE_OWNER_CLI_TESTS: "1"', ci)
@@ -239,6 +256,21 @@ class TestOwnerContextCli(unittest.TestCase):
         def git(*argv: str) -> str:
             return subprocess.run(["git", *argv], cwd=repo, capture_output=True, text=True, check=True).stdout
         return git("rev-parse", "HEAD"), git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+
+    def test_specialist_policy_set_list_and_remove(self) -> None:
+        with _hermes() as h:
+            code, res = h.run("specialists", "set", h.slug, "sdk", "--name", "SDK", "--role", "required", "--brief",
+                              "Flag removed public methods.", "--confirm")
+            self.assertEqual((code, res["ok"], res["changed"]), (0, True, True), res)
+            revision = res["required_policy_revision"]
+            code, listed = h.run("specialists", "list", h.slug)
+            self.assertEqual((code, listed["specialist_policy"]["required_policy_revision"]), (0, revision), listed)
+            code, res = h.run("specialists", "remove", h.slug, "sdk", "--expected-policy-digest",
+                              listed["specialist_policy"]["policy_digest"], "--confirm")
+            self.assertEqual((code, res["old_required_policy_revision"], res["required_policy_revision"]),
+                             (0, revision, None), res)
+            code, listed = h.run("specialists", "list", h.slug)
+            self.assertEqual((code, listed["specialist_policy"]["reviewers"]), (0, []))
 
     def test_approve_setup_check_and_lock_safe_prune(self) -> None:
         with _hermes() as h:

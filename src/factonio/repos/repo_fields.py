@@ -13,6 +13,9 @@ from ..config.config import (
 from ..foundation.validators import validate_default_branch, validate_opt_in, validate_retry_limit
 from ..foundation.vocabulary import REPO_OPT_IN_FIELDS
 
+# `config.specialists.POLICY_KEY`: written only by `registry.write_specialist_policy`, never by `update_repo`.
+SPECIALIST_POLICY_FIELD = "specialist_reviewers"
+
 
 EDITABLE_REPO_FIELDS: tuple[str, ...] = (
     "merge_policy",
@@ -27,13 +30,14 @@ EDITABLE_REPO_FIELDS: tuple[str, ...] = (
     "overlap_rebase_policy",
     "generated_rebuild_command",
     *REPO_OPT_IN_FIELDS,
+    SPECIALIST_POLICY_FIELD,
 )
 
 # Safety/policy fields only the owner may set (owner CLI and Dashboard `PATCH /repos/{slug}`); agent tools and
 # worker-profile CLI runs refuse them. Every other EDITABLE_REPO_FIELDS entry stays agent-editable.
 OWNER_ONLY_REPO_FIELDS: frozenset[str] = frozenset({
     "merge_policy", "publish_policy", "generated_rebuild_command", "gate_verify_on_ci", "overlap_rebase_policy",
-    "default_rigor", "design_approval", *REPO_OPT_IN_FIELDS,
+    "default_rigor", "design_approval", *REPO_OPT_IN_FIELDS, SPECIALIST_POLICY_FIELD,
 })
 AGENT_EDITABLE_REPO_FIELDS: tuple[str, ...] = (
     "merge_method", "max_retries", "default_branch", "design_provider",
@@ -47,8 +51,9 @@ def owner_only_fields_error(fields: Any) -> Optional[str]:
         return None
     return (
         f"Owner-only field(s) {', '.join(found)} cannot be set by an agent or from the factonio worker profile: "
-        "the owner sets them with `hermes factonio add|update <repo>` (outside the worker profile) or the "
-        "Dashboard Repository settings (PATCH /repos/{slug}). Agent-editable fields: "
+        "the owner sets them with `hermes factonio add|update <repo>` (specialist reviewers: `hermes factonio "
+        "specialists set|remove`) outside the worker profile, or the Dashboard Repository settings "
+        "(PATCH /repos/{slug}). Agent-editable fields: "
         f"{', '.join(AGENT_EDITABLE_REPO_FIELDS)}."
     )
 
