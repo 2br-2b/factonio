@@ -444,48 +444,64 @@ def _revision(policy: list[dict[str, Any]]) -> Any:
     return sp.required_policy_revision(sp.validate_policy(policy))
 
 
-def _specialist_card(reviewer: dict[str, Any], revision: Any, target: str, *, title: str = "") -> str:
+def _specialist_card(reviewer: dict[str, Any], revision: Any, target: str, *, title: str = "", repo: str = REPO,
+                     workstream: str = "t-sp") -> str:
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect_closing
     from factonio.config.config.specialists import brief_sha256
     from factonio.verification.panel_parts.stamps import specialist_stamp_line
 
-    body = (f"## Factonio Specialist Review Card\n- Repository: `{REPO}`\n{target}"
+    body = (f"## Factonio Specialist Review Card\n- Repository: `{repo}`\n{target}- Workstream: `{workstream}`\n"
             f"{specialist_stamp_line(reviewer['id'], reviewer['role'], revision, brief_sha256(reviewer['brief']))}")
     with connect_closing() as conn:
-        return kb.create_task(conn, title=title or f"[specialist:{reviewer['id']}] {REPO}", body=body,
+        return kb.create_task(conn, title=title or f"[specialist:{reviewer['id']}] {repo}", body=body,
                               assignee="factonio", tenant="t-sp", skills=["factonio:verify-specialist"])
+
+
+def _pr_lines(pr: int = 21, head: str = SHA, repo: str = REPO) -> str:
+    return f"- Pull Request: `{repo}#{pr}`\n- Expected HEAD SHA: `{head}`\n"
+
+
+def _local_lines(branch: Any, base: Any = "main", head: str = SHA) -> str:
+    return f"- Local branch target: `{branch}` (base=`{base}`, head=`{head}`)\n"
 
 
 def _finish(card_id: str, verdict: str, reviewer_id: str, head: str = SHA, **meta: Any) -> None:
     from tests._repo_fixtures import _complete
 
-    _complete(card_id, verdict, reviewer_id=reviewer_id, head_sha=head, reason="checked the diff", findings=[], **meta)
+    _complete(card_id, verdict, **{"reviewer_id": reviewer_id, "head_sha": head, "reason": "checked the diff",
+                                   "findings": [], **meta})
 
 
 def _round(policy: list[dict[str, Any]], *, head: str = SHA, base: Any = "main", pr: Any = 21,
-           branch: Any = None, ids: dict[str, Any] | None = None, revision: Any = "auto") -> dict[str, str]:
+           branch: Any = None, ids: dict[str, Any] | None = None, revision: Any = "auto", repo: str = REPO,
+           slug: str = "acme-sample", workstream: str = "t-sp", **evidence: Any) -> dict[str, str]:
     """A ``spawn_verify`` row carrying a roster of ``policy`` (one specialist Card per reviewer unless ``ids``)."""
     from factonio import trail
     from factonio.config.config.specialists import brief_sha256
 
     rev = _revision(policy) if revision == "auto" else revision
-    target = f"- Pull Request: `{REPO}#{pr}`\n" if pr else f"- Local branch target: `{branch}` (base=`{base}`)\n"
-    cards = ids if ids is not None else {r["id"]: _specialist_card(r, rev, target) for r in policy}
+    target = _pr_lines(pr, head, repo) if pr else _local_lines(branch, base, head)
+    cards = ids if ids is not None else {r["id"]: _specialist_card(r, rev, target, repo=repo, workstream=workstream)
+                                         for r in policy}
     roster = {"schema_version": 1, "policy_revision": rev, "base_branch": base, "reviewers": [
         {"id": r["id"], "name": r["name"], "role": r["role"], "brief_sha256": brief_sha256(r["brief"]),
          "model_selection": "inherit", "model": {}, "card_id": cards.get(r["id"]), "start_error": None}
         for r in policy]}
-    trail.log_decision("spawn_verify", workstream="t-sp", repo_slug="acme-sample", phase="verify", why="spawned",
+    trail.log_decision("spawn_verify", workstream=workstream, repo_slug=slug, phase="verify", why="spawned",
                        evidence={"pr_number": pr, "branch": branch, "base_branch": base if branch else None,
-                                 "head_sha": head, "specialists": roster}, result="spawned")
+                                 "head_sha": head, "specialists": roster, **evidence}, result="spawned")
     return cards
 
 
-def _review(target: dict[str, Any], head: str = SHA, base: str = "main") -> dict[str, Any]:
+def _round_id() -> str:
+    return str(_trail_rows("spawn_verify")[0]["id"])
+
+
+def _review(target: dict[str, Any], head: str = SHA, base: str = "main", **kw: Any) -> dict[str, Any]:
     from factonio.repos.specialist_gate import specialist_review
 
-    return specialist_review(REPO, target, live_head=head, target_base=base)
+    return specialist_review(REPO, target, live_head=head, target_base=base, **kw)
 
 
 class TestSpecialistReviewEvidence(unittest.TestCase):
@@ -585,7 +601,7 @@ class TestSpecialistReviewEvidence(unittest.TestCase):
 
         code = _verify_card("code")
         _finish(code, "pass", "sdk")
-        for card in (code, _specialist_card(POLICY[0], "f" * 64, f"- Pull Request: `{REPO}#21`\n",
+        for card in (code, _specialist_card(POLICY[0], "f" * 64, _pr_lines(),
                                             title="[verify:code] Code Check black-box")):
             _finish(card, "pass", "sdk") if card != code else None
             _round(POLICY, ids={"sdk": card, "maint": None})
@@ -609,6 +625,104 @@ class TestSpecialistReviewEvidence(unittest.TestCase):
                            result="published")
         self.assertEqual(_review({"pr_number": 21})["state"], "pass")
         self.assertEqual(_review({"pr_number": 22})["state"], "blocked")
+
+    def test_cards_bind_their_repository_target_base_head_workstream_and_one_round(self):
+        # PR #500 review: a roster naming a Card of another Repository, Change, branch, base, head, Workstream or
+        # round never passes; the Card's trusted header must match the round that rosters it.
+        rev = _revision(POLICY)
+        for target, kw in ((_pr_lines(99), {}), (_pr_lines(head=OTHER), {}), (_pr_lines(repo="other/repository"), {}),
+                           (_pr_lines(), {"repo": "other/repository"}), (_pr_lines(), {"workstream": "t-other"}),
+                           (_local_lines("feat/a"), {}), ("", {})):
+            card = _specialist_card(POLICY[0], rev, target, **kw)
+            _finish(card, "pass", "sdk")
+            _round(POLICY, ids={"sdk": card, "maint": None})
+            self.assertEqual(_review({"pr_number": 21})["reviewers"][0]["state"], "malformed", (target, kw))
+        for base, branch in (("release", "feat/a"), ("main", "feat/b")):
+            card = _specialist_card(POLICY[0], rev, _local_lines(branch, base))
+            _finish(card, "pass", "sdk")
+            _round(POLICY, pr=None, branch="feat/a", ids={"sdk": card, "maint": None})
+            self.assertEqual(_review({"branch": "feat/a"})["reviewers"][0]["state"], "malformed", (base, branch))
+        fresh = _round(POLICY)
+        _finish(fresh["sdk"], "pass", "sdk")
+        self.assertEqual(_review({"pr_number": 21})["state"], "pass")
+        _round(POLICY, ids=fresh)  # a later round at the same head reuses the passing Card
+        review = _review({"pr_number": 21})
+        self.assertEqual((review["state"], review["reviewers"][0]["state"]), ("blocked", "malformed"))
+        self.assertEqual(review["history"][0]["reviewers"][0]["state"], "malformed")  # no round owns a reused Card
+
+    def test_removing_reviewers_keeps_recorded_verdicts_in_history(self):
+        from factonio.config.config.specialists import brief_sha256
+        from factonio.repos.specialist_gate import review_applies
+        from tests._repo_fixtures import _set_repo_field
+
+        cards = _round(POLICY)
+        _finish(cards["sdk"], "pass", "sdk")
+        _finish(cards["maint"], "reject", "maint", findings=["duplicated parser"])
+        round_id = _round_id()
+        _set_repo_field("acme-sample", specialist_reviewers=[])  # the last required reviewer removed
+        review = _review({"pr_number": 21})
+        self.assertEqual((review["state"], review["reviewers"], review_applies(review)), ("blocked", [], True))
+        self.assertIn("required policy revision changed", review["reason"])
+        [old] = review["history"]
+        self.assertEqual((old["id"], old["head_sha"], old["base_branch"], old["policy_revision"], old["pr_number"]),
+                         (round_id, SHA, "main", _revision(POLICY), 21))
+        self.assertEqual([(r["id"], r["state"], r["verdict"], r["findings"], r["brief_sha256"], r["card_id"])
+                          for r in old["reviewers"]],
+                         [("sdk", "pass", "pass", [], brief_sha256(POLICY[0]["brief"]), cards["sdk"]),
+                          ("maint", "reject", "reject", ["duplicated parser"], brief_sha256(POLICY[1]["brief"]),
+                           cards["maint"])])
+        _set_repo_field("acme-sample", specialist_reviewers=[POLICY[1]])
+        advisory = _round([POLICY[1]])
+        _finish(advisory["maint"], "reject", "maint")
+        _set_repo_field("acme-sample", specialist_reviewers=[])  # the last advisory reviewer removed
+        review = _review({"pr_number": 21})
+        self.assertEqual((review["state"], review_applies(review)), ("not_applicable", True))
+        self.assertEqual([r["verdict"] for h in review["history"][:1] for r in h["reviewers"]], ["reject"])
+
+    def test_a_shown_verdict_reports_the_brief_it_reviewed(self):
+        from factonio.config.config.specialists import brief_sha256
+        from tests._repo_fixtures import _set_repo_field
+
+        cards = _round(POLICY)
+        _finish(cards["sdk"], "pass", "sdk")
+        _finish(cards["maint"], "reject", "maint")
+        _set_repo_field("acme-sample", specialist_reviewers=[POLICY[0], {**POLICY[1], "brief": "Flag copies."}])
+        review = _review({"pr_number": 21})
+        self.assertEqual(review["state"], "pass")  # an advisory edit never blocks a required pass
+        self.assertEqual([(r["verdict"], r["brief_sha256"]) for r in review["reviewers"]],
+                         [("pass", brief_sha256(POLICY[0]["brief"])), ("reject", brief_sha256(POLICY[1]["brief"]))])
+
+    def test_a_gate_refuses_a_specialist_round_other_than_the_built_in_round(self):
+        from tests._repo_fixtures import _set_repo_field
+
+        cards = _round(POLICY)
+        _finish(cards["sdk"], "pass", "sdk")
+        rid = _round_id()
+        self.assertEqual(_review({"pr_number": 21}, verify_round_id=rid)["state"], "pass")
+        for built_in in ("d_other", None):
+            review = _review({"pr_number": 21}, verify_round_id=built_in)
+            self.assertEqual(review["state"], "blocked", built_in)
+            self.assertIn("not the Verify round the built-in checks judged", review["reason"])
+        local = _round(POLICY, pr=None, branch="feat/a")
+        _finish(local["sdk"], "pass", "sdk")
+        self.assertEqual(_review({"branch": "feat/a"}, verify_round_id=None)["state"], "blocked")
+        self.assertEqual(_review({"branch": "feat/a"}, verify_round_id=_round_id())["state"], "pass")
+        _set_repo_field("acme-sample", specialist_reviewers=[])
+        _round([])
+        self.assertEqual(_review({"pr_number": 21}, verify_round_id="d_other")["state"], "not_applicable")
+
+    def test_roster_schema_is_exact(self):
+        from factonio.config.config.specialists import parse_roster
+
+        row = {"id": "sdk", "role": "required", "brief_sha256": "a" * 64, "card_id": "t_1"}
+        good = {"schema_version": 1, "policy_revision": "b" * 64, "base_branch": "main", "reviewers": [row]}
+        self.assertIsNotNone(parse_roster(good))
+        for bad in ({**good, "schema_version": True}, {**good, "schema_version": 1.0},
+                    {**good, "policy_revision": None}):
+            self.assertIsNone(parse_roster(bad), bad)
+        advisory = {**good, "policy_revision": None, "reviewers": [{**row, "role": "advisory"}]}
+        self.assertIsNotNone(parse_roster(advisory))
+        self.assertIsNotNone(parse_roster({**good, "policy_revision": None, "reviewers": []}))
 
 
 class TestGatesObeyTheSpecialistReview(unittest.TestCase):
@@ -638,10 +752,8 @@ class TestGatesObeyTheSpecialistReview(unittest.TestCase):
         with mock.patch("factonio.repos._run_gh", gh):
             res = merge_pr(REPO, 21, expected_head_sha=SHA)
         self.assertEqual((res["merged"], res["check"]), (False, "specialist_review"), res)  # a round without roster
-        cards = _round(POLICY)
+        cards = _round(POLICY, verify_code_task_id=code, verify_behavior_task_id=behavior)
         _finish(cards["sdk"], "pass", "sdk")
-        _spawn_row(verify_code_task_id=code, verify_behavior_task_id=behavior, head_sha=SHA,
-                   specialists=_trail_rows("spawn_verify")[0]["evidence"]["specialists"])
         with mock.patch("factonio.repos._run_gh", gh):
             res = merge_pr(REPO, 21, expected_head_sha=SHA)
         self.assertTrue(res["merged"], res)
@@ -678,6 +790,76 @@ class TestGatesObeyTheSpecialistReview(unittest.TestCase):
             self.assertEqual((landed["merged"], landed["check"]), (False, "specialist_review"), landed)
             self.assertIn("specialist review blocks landing", landed["error"])
             self.assertEqual(_git(repo, "rev-parse", "refs/heads/main").strip(), base)
+
+    def test_landing_never_combines_built_ins_and_specialists_of_different_rounds(self):
+        from factonio.repos import merge_pr
+        from factonio.repos import publish_verify
+        from tests._repo_fixtures import _complete
+        from tests.test_merge_method_and_ask_defaults import _spawn_row, _verify_card
+
+        code, behavior = _verify_card("code"), _verify_card("behavior")
+        _complete(code, "pass")
+        _complete(behavior, "pass")
+        _spawn_row(verify_code_task_id=code, verify_behavior_task_id=behavior, head_sha=SHA)
+        older = _trail_rows("spawn_verify")[0]  # round A: built-in checks pass, no roster
+        code_b = _verify_card("code")
+        _complete(code_b, "reject")
+        cards = _round(POLICY, verify_code_task_id=code_b)  # round B at the same head: specialist pass
+        _finish(cards["sdk"], "pass", "sdk")
+        gh = FakeGh()
+        with mock.patch("factonio.repos._run_gh", gh), \
+                mock.patch.object(publish_verify, "_latest_spawn_verify", return_value=(True, older)):
+            res = merge_pr(REPO, 21, expected_head_sha=SHA)  # a round recorded between the two reads
+        self.assertEqual((res["merged"], res["check"], _merges(gh)), (False, "specialist_review", []), res)
+        self.assertIn("not the Verify round the built-in checks judged", res["error"])
+
+    def test_local_landing_binds_the_round_of_its_built_in_cards(self):
+        from factonio.repos import add_repo, land_change
+
+        with isolated_hermes_home() as home, _git_env():
+            repo = _local_git(home, branch="main")
+            _git(repo, "checkout", "-q", "-b", "feat/y")
+            sha = _commit(repo, {"y.txt": "y\n"}, "feat")
+            _git(repo, "checkout", "-q", "main")
+            add_repo("local/app", local_path=str(repo))
+            from tests._repo_fixtures import _set_repo_field
+
+            _set_repo_field("local-app", specialist_reviewers=POLICY)
+            code, behavior = seed_local_verification("local/app", "feat/y", sha, "main")
+            cards = _round(POLICY, pr=None, branch="feat/y", head=sha, repo="local/app", slug="local-app")
+            _finish(cards["sdk"], "pass", "sdk", head=sha)
+            with mock.patch("factonio.repos._run_gh", _NoGh()):
+                refused = land_change("local-app", "feat/y", expected_head_sha=sha, delete_branch=False,
+                                      workstream="t-pub")
+            self.assertEqual((refused["merged"], refused["check"]), (False, "specialist_review"), refused)
+            self.assertIn("not the Verify round the built-in checks judged", refused["error"])
+            cards = _round(POLICY, pr=None, branch="feat/y", head=sha, repo="local/app", slug="local-app",
+                           workstream="t-pub", verify_code_task_id=code, verify_behavior_task_id=behavior)
+            _finish(cards["sdk"], "pass", "sdk", head=sha)
+            with mock.patch("factonio.repos._run_gh", _NoGh()):
+                landed = land_change("local-app", "feat/y", expected_head_sha=sha, delete_branch=False,
+                                     workstream="t-pub")
+            self.assertTrue(landed["merged"], landed)
+            self.assertEqual(landed["specialist_review"]["state"], "pass")
+
+    def test_specialists_status_refuses_a_bad_branch_target_as_json(self):
+        import subprocess
+        from tests._repo_fixtures import _cli
+
+        with mock.patch("factonio.repos.specialist_gate.verify_commit") as git:
+            for argv in (("--branch", "main"), ("--branch", "feat/a", "--base-branch", "feat/a")):
+                code, out, _ = _cli()("specialists", "status", REPO, *argv, "--json")
+                res = json.loads(out)
+                self.assertEqual((code, res["ok"]), (1, False), argv)
+                self.assertIn("must differ from the base branch", res["error"])
+            git.assert_not_called()
+        for exc in (OSError("gone"), subprocess.TimeoutExpired("git", 5)):
+            with mock.patch("factonio.repos.specialist_gate.entry_checkout", return_value=Path("/nonexistent")), \
+                    mock.patch("factonio.repos.specialist_gate.verify_commit", side_effect=exc):
+                code, out, _ = _cli()("specialists", "status", REPO, "--branch", "feat/a", "--json")
+            res = json.loads(out)
+            self.assertEqual((code, res["ok"]), (1, False), exc)
+            self.assertIn("could not read refs/heads/feat/a", res["error"])
 
     def test_specialists_status_cli_reports_the_same_review(self):
         from tests._repo_fixtures import _cli

@@ -403,8 +403,10 @@ def verify_state_outcome(
     if row is not None:
         outcome = _active_round_outcome(row, mine, bind)
         refs = _receipt_refs(row["evidence"], [r for t, r in mine if str(t["id"]) in _round_card_ids(row["evidence"])])
-        return _mechanical_verify_hold(outcome, full_repo, pr_number, live_head=head_sha, base_branch=base_branch,
-                                       refs=refs, workstreams=(str(row.get("workstream") or ""), *outcome.workstreams))
+        return replace(_mechanical_verify_hold(outcome, full_repo, pr_number, live_head=head_sha,
+                                               base_branch=base_branch, refs=refs,
+                                               workstreams=(str(row.get("workstream") or ""), *outcome.workstreams)),
+                       round_id=str(row["id"]))
     panels = _card_panel_ids(mine)
     if panels:
         return VerifyOutcome(f"Verification panel(s) {', '.join(panels)} have no active spawn_verify roster for this "
@@ -666,8 +668,11 @@ def local_verify_outcome(
     """`local_verification_refusal` as a `VerifyOutcome` (round head ``sha``) with its countersignable failing set,
     held by a failing latest exact-target Mechanical Verification receipt."""
     refusal, status = local_verification_refusal(full_repo, branch, sha, target_base, workstream)
+    lane_ids = _lane_ids(status)
+    row = _local_round_row(lane_ids, branch=branch, workstream=workstream)
+    round_id = None if row is None else str(row["id"])
     if refusal is None:
-        return VerifyOutcome(None)
+        return VerifyOutcome(None, round_id=round_id)
     if target_base != status.get("base_branch"):
         return VerifyOutcome(refusal)
     _, tasks, runs = query_local_verify_cards(resolve_kanban_db_path(), branch=branch, workstream=workstream)
@@ -677,20 +682,29 @@ def local_verify_outcome(
                                             workstream=workstream)
 
     outcome = replace(_local_failing_outcome(refusal, status, tasks, mechanical), round_head_sha=sha)
-    lane_ids = {str(lane.get("task_id")) for lane in status.get("lanes") or [] if isinstance(lane, Mapping)}
-    refs = _receipt_refs(_local_round_evidence(lane_ids, branch=branch, workstream=workstream),
-                         [runs.get(card, []) for card in sorted(lane_ids)])
-    return _mechanical_verify_hold(outcome, full_repo, branch, live_head=sha, base_branch=target_base, refs=refs,
-                                   workstreams=(workstream or "", *outcome.workstreams))
+    refs = _receipt_refs({} if row is None else row["evidence"], [runs.get(card, []) for card in sorted(lane_ids)])
+    return replace(_mechanical_verify_hold(outcome, full_repo, branch, live_head=sha, base_branch=target_base,
+                                           refs=refs, workstreams=(workstream or "", *outcome.workstreams)),
+                   round_id=round_id)
 
 
-def _local_round_evidence(lane_ids: set[str], *, branch: str, workstream: Optional[str]) -> Mapping[str, Any]:
-    """Evidence of the newest unsuperseded ``spawn_verify`` row of ``branch`` naming one of ``lane_ids`` (``{}``
-    when there is none; an unreadable `trail.db` is caught by `_receipt_integrity`)."""
+def _lane_ids(status: Mapping[str, Any]) -> set[str]:
+    return {str(lane.get("task_id")) for lane in status.get("lanes") or [] if isinstance(lane, Mapping)}
+
+
+def _local_round_row(lane_ids: set[str], *, branch: str, workstream: Optional[str]) -> Optional[Mapping[str, Any]]:
+    """The newest unsuperseded ``spawn_verify`` row of ``branch`` naming one of ``lane_ids`` (``None`` when there is
+    none; an unreadable `trail.db` is caught by `_receipt_integrity` and reads as no round)."""
     rows = query_decisions_by_name_safe("spawn_verify", workstream=workstream or None, phase="verify",
                                         include_superseded=False)
     for row in rows or []:
         ev = row.get("evidence")
         if isinstance(ev, Mapping) and ev.get("branch") == branch and _round_card_ids(ev) & lane_ids:
-            return ev
-    return {}
+            return row
+    return None
+
+
+def local_round_id(status: Mapping[str, Any], *, branch: str, workstream: Optional[str]) -> Optional[str]:
+    """The ``spawn_verify`` round whose Cards a local verification ``status`` judged (``None``: none)."""
+    row = _local_round_row(_lane_ids(status), branch=branch, workstream=workstream)
+    return None if row is None else str(row["id"])

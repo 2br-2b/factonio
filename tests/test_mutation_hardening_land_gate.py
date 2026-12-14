@@ -403,16 +403,19 @@ class TestSpecialistTables(unittest.TestCase):
 def card(verdict: Any = "pass", **over: Any) -> dict[str, Any]:
     meta = {"verdict": verdict, "reviewer_id": "sdk", "head_sha": SHA, "reason": "ok", "findings": []}
     base = {"status": "done", "phase": "verify-specialist", "outcome": "completed", "metadata": meta,
-            "stamp": {"reviewer_id": "sdk", "role": "required", "policy_revision": REV, "brief_sha256": BRIEF}}
+            "stamp": {"reviewer_id": "sdk", "role": "required", "policy_revision": REV, "brief_sha256": BRIEF},
+            "identity": IDENTITY}
     return {**base, **over}
 
 
 ENTRY = {"id": "sdk", "role": "required", "brief_sha256": BRIEF, "card_id": "t_1"}
+IDENTITY = {"repo": "acme/sample", "workstream": "ws", "target": ("change", 21, None, SHA), "round_id": "d_1"}
 
 
 def rstate(entry: Any = None, c: Any = "default", **kw: Any) -> str:
     return lg.specialist_reviewer_state(ENTRY if entry is None else entry, card() if c == "default" else c,
-                                        **{"role": "required", "policy_revision": REV, "head_sha": SHA, **kw})
+                                        **{"role": "required", "policy_revision": REV, "head_sha": SHA,
+                                           "round_identity": IDENTITY, **kw})
 
 
 class TestSpecialistReviewerState(unittest.TestCase):
@@ -450,6 +453,11 @@ class TestSpecialistReviewerState(unittest.TestCase):
         self.assertEqual(rstate({**ENTRY, "role": "advisory"}), "malformed")
         self.assertEqual(rstate(head_sha=OTHER), "malformed")
         self.assertEqual(rstate(policy_revision=None), "malformed")
+        for key, value in (("repo", "acme/other"), ("workstream", "ws2"), ("target", ("change", 22, None, SHA)),
+                           ("round_id", "d_2"), ("round_id", None)):
+            self.assertEqual(rstate(c=card(identity={**IDENTITY, key: value})), "malformed", key)
+        self.assertEqual(rstate(c=card(identity=None)), "malformed")
+        self.assertEqual(rstate(c=card(identity={}), round_identity={}), "malformed")  # an empty binding never matches
 
 
 def gate(**over: Any) -> lg.SpecialistDecision:

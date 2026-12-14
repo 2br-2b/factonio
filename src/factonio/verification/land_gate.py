@@ -237,13 +237,15 @@ def _malformed_result(meta: Mapping[str, Any], reviewer_id: str, head_sha: Any) 
 
 
 def specialist_reviewer_state(entry: Mapping[str, Any], card: Optional[Mapping[str, Any]], *, role: str,
-                              policy_revision: Optional[str], head_sha: Any) -> str:
+                              policy_revision: Optional[str], head_sha: Any,
+                              round_identity: Mapping[str, Any]) -> str:
     """One rostered reviewer's state on a round recorded for ``head_sha`` under ``policy_revision``: ``not_started``
     without a Card id, ``missing`` when its Card is gone, ``pending`` while active, ``crashed`` when it ended without
     a completed run, ``malformed`` when the roster names another ``role``, the Card is not this reviewer's specialist
-    Card (phase or header stamp) or its completion is not this reviewer's result at ``head_sha``, else its verdict.
-    ``card`` is ``None`` (gone) or ``{status, phase, stamp, outcome, metadata}`` (its latest run). Titles are never
-    read."""
+    Card (phase or header stamp), its trusted ``identity`` (Repository, Change or branch, base, head, Workstream and
+    the one round rostering it) is not exactly the round's non-empty ``round_identity`` or its completion is not this
+    reviewer's result at ``head_sha``, else its verdict. ``card`` is ``None`` (gone) or ``{status, phase, stamp,
+    identity, outcome, metadata}`` (its latest run). Titles are never read."""
     if not entry.get("card_id"):
         return "not_started"
     if card is None:
@@ -256,7 +258,8 @@ def specialist_reviewer_state(entry: Mapping[str, Any], card: Optional[Mapping[s
              "brief_sha256": entry.get("brief_sha256")}
     meta = card.get("metadata")
     if entry.get("role") != role or not isinstance(meta, Mapping) or card.get("phase") != SPECIALIST_PHASE \
-            or card.get("stamp") != stamp or _malformed_result(meta, str(entry.get("id")), head_sha):
+            or card.get("stamp") != stamp or not round_identity or card.get("identity") != round_identity \
+            or _malformed_result(meta, str(entry.get("id")), head_sha):
         return "malformed"
     return str(meta["verdict"])
 
@@ -420,7 +423,8 @@ class VerifyOutcome:
     names a Mechanical Verification failure that no countersign covers (the outcome then carries no failing set);
     ``panel_round`` is the consensus of the Verification Panel round that decided it (``None``: a standard round).
     ``untracked`` (only with no ``refusal``) marks a Change with no Verify cards and no active ``spawn_verify`` round:
-    nothing refuses it, but nothing proved it either."""
+    nothing refuses it, but nothing proved it either. ``round_id`` is the ``spawn_verify`` round whose built-in Cards
+    decided it (``None``: no round), so the specialist review is read from that same round."""
 
     refusal: Optional[str]
     hold: Optional[str] = None
@@ -431,6 +435,7 @@ class VerifyOutcome:
     workstreams: tuple[str, ...] = ()
     panel_round: Optional[str] = None
     untracked: bool = False
+    round_id: Optional[str] = None
 
     @property
     def failing_card_ids(self) -> list[str]:

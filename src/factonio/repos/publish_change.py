@@ -36,7 +36,7 @@ from .git_ops import (
 )
 from .forge import FORGE_ERRORS, entry_checkout, is_github, repo_forge, repo_forge_id, repo_identity
 from .pr_gate import comment_id
-from .publish_verify import local_verification_refusal
+from .publish_verify import local_round_id, local_verification_refusal
 from .specialist_gate import review_applies, specialist_review, specialist_summary
 from ..verification.land_gate import approval_status, publish_authorization
 
@@ -230,7 +230,8 @@ def _publish_authorization_refusal(
     refusal, status = local_verification_refusal(full_repo, branch, sha, target_base, workstream)
     result["verification"] = {k: status.get(k) for k in ("verified", "mode", "consensus", "reason", "panel_id",
                                                           "base_branch")}
-    review = specialist_review(full_repo, {"branch": branch}, live_head=result.get("head_sha"), target_base=target_base)
+    review = specialist_review(full_repo, {"branch": branch}, live_head=result.get("head_sha"), target_base=target_base,
+                               verify_round_id=local_round_id(status, branch=branch, workstream=workstream))
     if review_applies(review):
         result["specialist_review"] = review
     decision = publish_authorization(head_status="exact" if result.get("head_sha") == sha else "stale",

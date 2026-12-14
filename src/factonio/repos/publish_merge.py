@@ -504,7 +504,7 @@ def _merge_pr(
         )
         verify_refusal = held_refusal(outcome)
         review = specialist_review(str(gate["repo"]), {"pr_number": int(pr_number)}, live_head=gate["head_sha"],
-                                   target_base=gate.get("base_branch"))
+                                   target_base=gate.get("base_branch"), verify_round_id=outcome.round_id)
         decision = land_authorization(**facts, **verify_facts(outcome, countersigned=countersign_id is not None),
                                       specialist_state=review["state"])
     refusal = merge_refusal(decision, gate, pr_number, expected_head_sha=expected_head_sha,
@@ -643,7 +643,7 @@ def _authorization_refusal(
     target: dict[str, Any] = {"branch": str(gate["change_id"])} if gate.get("forge") == "local" else \
         {"pr_number": int(gate["change_id"])}
     review = specialist_review(str(entry["repo"]), target, live_head=gate.get("head_sha"),
-                               target_base=gate.get("base_branch"))
+                               target_base=gate.get("base_branch"), verify_round_id=outcome.round_id)
     if review_applies(review):
         res["specialist_review"] = review
     decision = land_authorization(**facts, **verify_facts(outcome, countersigned=bool(accepted)),
