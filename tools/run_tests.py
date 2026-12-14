@@ -70,6 +70,7 @@ _EXPAND_MODULES: frozenset[str] = frozenset({
 # Heaviest targets first, in descending order of mean measured seconds (4 workers pinned to 4 CPUs), so
 # the snake split of --shard I/N spreads them evenly; the rest follow by estimated weight in order_targets.
 _PRIORITY_TARGETS: tuple[str, ...] = (
+    "tests.test_journey_dogfood",
     "tests.test_worktree_audit",
     "tests.test_formal_verification",
     "tests.test_trail",
