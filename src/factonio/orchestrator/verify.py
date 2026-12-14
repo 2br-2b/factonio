@@ -46,6 +46,7 @@ from .verify_cards import (
 )
 from .contracts import format_journey_section
 from .mechanical_verify import mv_blocked, mv_spawn_inputs, mv_spawned, mv_summary, mechanical_verify_sections
+from .specialists import policy_reviewers, spawn_specialist_cards, specialist_plan
 
 
 def scrub_mechanical_checks_receipt(fast_path: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
@@ -196,8 +197,22 @@ def blackbox_fields(bb_id: Optional[str], receipt: Optional[dict[str, Any]]) -> 
     return {"blackbox_card_id": None, "blackbox_mode": BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY, "mechanical_checks_receipt": receipt}
 
 
+def specialist_round(ctx: dict[str, Any], plan: Optional[dict[str, Any]],
+                     subscribed: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``(spawn_verify evidence, result)`` additions after the built-in Cards exist: one specialist Card per planned
+    reviewer, recorded as the roster. ``subscribed`` (the built-in Cards' aggregate) turns ``False`` when any specialist
+    subscription failed. With no reviewer only ``subscribed`` is returned, so legacy keys stay byte-identical."""
+    if plan is None:
+        return {}, {"subscribed": bool(subscribed)}
+    out = spawn_specialist_cards(ctx, plan, create_verify_card)
+    return {"specialists": out["roster"]}, {"specialists": out["specialists"],
+                                            "specialist_cards": out["specialist_cards"],
+                                            "subscribed": bool(subscribed) and out["subscribed"]}
+
+
 def spawn_standard_verify(ctx: dict[str, Any], mode: Optional[dict[str, Any]],
-                          receipt: Optional[dict[str, Any]]) -> dict[str, Any]:
+                          receipt: Optional[dict[str, Any]],
+                          specialists: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """One Code Check + Behavior Check pair, or only Code Check when a Mechanical Checks ``receipt`` replaces it."""
     from hermes_cli.kanban_db_connect import connect_closing
 
@@ -223,8 +238,9 @@ def spawn_standard_verify(ctx: dict[str, Any], mode: Optional[dict[str, Any]],
     fields = blackbox_fields(bb_id, receipt)
     diff_mode = {"diff_mode": mode["diff_mode"]} if mode is not None else {}
     models = verify_models(code_lane_model["resolved"], behavior_lane_model["resolved"] if behavior_lane_model is not None else None)
+    sp_evidence, sp_result = specialist_round(ctx, specialists, subscribed)
     record_spawn_verify(ctx, why=ctx["target_why"], evidence={
-        **verify_task_ids(diff_id, bb_id), **models, "rigor": "standard", **fields, **diff_mode,
+        **verify_task_ids(diff_id, bb_id), **models, "rigor": "standard", **fields, **diff_mode, **sp_evidence,
     })
     return {
         **base_result(ctx, "standard"),
@@ -234,6 +250,7 @@ def spawn_standard_verify(ctx: dict[str, Any], mode: Optional[dict[str, Any]],
         "panel": None,
         **fields,
         **mode_result(mode),
+        **sp_result,
     }
 
 
@@ -300,7 +317,8 @@ def spawn_panel_lane(ctx: dict[str, Any], conn: Any, panel: dict[str, Any], entr
     }
 
 
-def spawn_panel_verify(ctx: dict[str, Any], panel: dict[str, Any], mode: Optional[dict[str, Any]]) -> dict[str, Any]:
+def spawn_panel_verify(ctx: dict[str, Any], panel: dict[str, Any], mode: Optional[dict[str, Any]],
+                       specialists: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """One Code Check + Behavior Check pair per panel member under a shared ``panel_id`` (rigor=high)."""
     from hermes_cli.kanban_db_connect import connect_closing
 
@@ -317,6 +335,7 @@ def spawn_panel_verify(ctx: dict[str, Any], panel: dict[str, Any], mode: Optiona
     first = lanes[0]
     fields = blackbox_fields(first["verify_behavior_task_id"], None)
     models = verify_models(first["model_resolved"], first["model_resolved"])
+    sp_evidence, sp_result = specialist_round(ctx, specialists, all_subscribed)
     record_spawn_verify(ctx, why=ctx["target_why"] + f"; high-rigor panel {panel_id} ({', '.join(panel['vendors'])})",
                         evidence={
         **verify_task_ids(first["verify_code_task_id"], first["verify_behavior_task_id"]),
@@ -330,6 +349,7 @@ def spawn_panel_verify(ctx: dict[str, Any], panel: dict[str, Any], mode: Optiona
             {k: lane[k] for k in ("vendor", "label", *LANE_ID_KEYS, *LANE_MODEL_KEYS)}
             for lane in lanes
         ],
+        **sp_evidence,
     })
     return {
         **base_result(ctx, "high"),
@@ -345,6 +365,7 @@ def spawn_panel_verify(ctx: dict[str, Any], panel: dict[str, Any], mode: Optiona
         },
         **fields,
         **mode_result(mode),
+        **sp_result,
     }
 
 
@@ -405,6 +426,13 @@ def spawn_verification_pair(
     ``unit`` (validated before any side effect) stamps ``- Unit:`` on every Diff and Black-Box card and is returned
     and recorded in the ``spawn_verify`` row additively. It also scopes Mechanical Verification and points every Black-Box card's
     hidden scenario directory at ``holdout/<unit>`` when that directory exists (Diff cards stay holdout-blind).
+
+    The Repository's specialist reviewer policy is validated first (invalid: ``ValueError``, nothing runs). After a
+    passing Mechanical Verification and the built-in Cards, every round (any rigor, fast path or not) creates one
+    `factonio:verify-specialist` Card per configured reviewer, required first (`orchestrator.specialists`): the
+    ``spawn_verify`` row gains the ``specialists`` roster and the result gains ``specialists`` (``policy_revision``,
+    ``reviewers[]`` of ``id``, ``role``, ``card_id``, ``status`` ``pending`` / ``not_started``, ``model``) and
+    ``specialist_cards``; ``spawned_cards`` still lists only built-in Cards. No reviewer: no new key, no extra Card.
     """
     validate_workstream_slug(workstream)
     clean_unit = optional_unit(unit)
@@ -414,6 +442,7 @@ def spawn_verification_pair(
         raise ValueError(f"Repository {repo_spec!r} is not registered with Factonio.")
 
     pr, local = resolve_verify_target(repo, pr_number, branch, base_branch, head_sha)
+    reviewers = policy_reviewers(repo)  # an invalid stored policy stops Verify before anything runs
     slug = str(repo["slug"])
     effective_rigor = resolve_rigor(repo_slug=slug, override=rigor)
     if fast_path is not None:
@@ -441,7 +470,8 @@ def spawn_verification_pair(
     ctx = verify_context(repo, workstream, pr, local, head_sha=pinned, impl_card_id=impl_card_id, run_hint=run_hint,
                          session_id=session_id, board=board, gate=gate if gate["decision_id"] else None,
                          unit=clean_unit)
+    plan = specialist_plan(ctx, reviewers, local["base_branch"] if local is not None else gate.get("base_branch"))
     if panel is not None:
-        return mv_spawned(spawn_panel_verify(ctx, panel, mode), gate)
+        return mv_spawned(spawn_panel_verify(ctx, panel, mode, plan), gate)
     receipt = mechanical_only_receipt(panel, effective_rigor, mode, evidence, pinned)
-    return mv_spawned(spawn_standard_verify(ctx, mode, receipt), gate)
+    return mv_spawned(spawn_standard_verify(ctx, mode, receipt, plan), gate)

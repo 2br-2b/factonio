@@ -1225,5 +1225,268 @@ class TestVerificationTrailLookupsAreUnwindowed(unittest.TestCase):
         by_name.assert_not_called()
 
 
+SPECIALISTS = [
+    {"id": "maint", "name": "Maintainability", "role": "advisory", "brief": "ADVISORY-BRIEF flag duplicated code.",
+     "model": {"provider": "openai", "model": "gpt-5", "reasoning_effort": None}},
+    # An id that reads like a built-in check: titles and ids never make a specialist a Code / Behavior Check.
+    {"id": "black-box", "name": "Code Check", "role": "required", "brief": "REQUIRED-BRIEF flag removed methods.",
+     "model": None},
+]
+
+
+class TestSpecialistSpawn(unittest.TestCase):
+    """#471 Unit 2: one isolated `verify-specialist` Card per configured reviewer on every passing Verify round."""
+
+    def _spawn(self, home: Path, ws: str, pr: int = 5, policy: Any = SPECIALISTS, **kw: Any) -> dict[str, Any]:
+        from factonio.orchestrator import spawn_verification_pair
+
+        if policy is not None:
+            _set_repo_field("acme-svc", specialist_reviewers=policy)
+        return spawn_verification_pair("acme/svc", ws, pr, head_sha="b" * 40, session_id="s", **kw)
+
+    def _assert_round(self, res: dict[str, Any], ws: str, builtin: list[str]) -> list[Any]:
+        from factonio.config.config import specialists as sp
+        from factonio.verification.panel import VERIFY_PHASES, classify_phase
+        from factonio.verification.panel_parts.stamps import parse_specialist_stamp
+
+        self.assertEqual(sorted(res["spawned_cards"]), sorted(builtin), "spawned_cards keeps built-in Cards only")
+        revision = sp.required_policy_revision(sp.validate_policy(SPECIALISTS))
+        out = res["specialists"]
+        self.assertEqual(out["policy_revision"], revision)
+        self.assertEqual([r["id"] for r in out["reviewers"]], ["black-box", "maint"], "required reviewers first")
+        self.assertEqual({k for r in out["reviewers"] for k in r}, {"id", "role", "card_id", "status", "model"})
+        self.assertEqual([r["status"] for r in out["reviewers"]], ["pending", "pending"])
+        self.assertEqual(res["specialist_cards"], [r["card_id"] for r in out["reviewers"]])
+        self.assertFalse(set(res["specialist_cards"]) & set(builtin))
+        roster = _trail_rows("spawn_verify", ws)[0]["evidence"]["specialists"]
+        self.assertEqual((roster["schema_version"], roster["policy_revision"]), (1, revision))
+        self.assertEqual([(r["id"], r["card_id"], r["start_error"]) for r in roster["reviewers"]],
+                         [(r["id"], r["card_id"], None) for r in out["reviewers"]])
+        tasks = [_get_task(cid) for cid in res["specialist_cards"]]
+        for task, row, policy in zip(tasks, roster["reviewers"], (SPECIALISTS[1], SPECIALISTS[0]), strict=True):
+            self.assertEqual(json.loads(task.skills) if isinstance(task.skills, str) else task.skills,
+                             ["factonio:verify-specialist"])
+            card = {"title": task.title, "skills": json.dumps(["factonio:verify-specialist"]), "body": task.body}
+            self.assertEqual(classify_phase(card), "verify-specialist")
+            self.assertNotIn(classify_phase(card), VERIFY_PHASES)
+            self.assertEqual(parse_specialist_stamp(task.body), {
+                "reviewer_id": policy["id"], "role": policy["role"], "policy_revision": revision,
+                "brief_sha256": sp.brief_sha256(policy["brief"])})
+            self.assertEqual(row["brief_sha256"], sp.brief_sha256(policy["brief"]))
+            # Isolation: own brief last, never another reviewer's brief, holdout, Behavior Check or panel inputs.
+            other = next(p for p in SPECIALISTS if p["id"] != policy["id"])
+            self.assertTrue(task.body.endswith(f"## Specialist Brief\n{policy['brief']}\n"))
+            self.assertNotIn(other["brief"], task.body)
+            for leak in ("holdout/", "## Run / Target Hint", "## Repo Verification Harness", "Verification panel:",
+                         "## Verification Panel Lane", "## Behavior Check Execution", "## Verification Mode"):
+                self.assertNotIn(leak, task.body.replace("Do not inspect any `holdout/` directory", ""))
+        return tasks
+
+    def test_no_policy_keeps_the_legacy_result_and_cards(self):
+        with isolated_hermes_home() as home:
+            _register(home)
+            for policy in (None, []):
+                with self.subTest(policy=policy):
+                    ws = f"t-sp-none-{policy is None}"
+                    res = self._spawn(home, ws, policy=policy)
+                    self.assertEqual(set(res), TestPanelSpawn.STANDARD_KEYS | {"rigor", "panel"})
+                    self.assertNotIn("specialists", _trail_rows("spawn_verify", ws)[0]["evidence"])
+            self.assertEqual(_task_count(), 4)
+
+    def test_standard_round_spawns_one_isolated_card_per_reviewer_with_model_selection(self):
+        with isolated_hermes_home() as home:
+            _register(home)
+            _set_repo_field("acme-svc", models={"verify_code": {"provider": "openrouter", "model": "m-code",
+                                                                "reasoning_effort": "high"}})
+            res = self._spawn(home, "t-sp-std")
+            self.assertEqual(set(res) - {"specialists", "specialist_cards"},
+                             TestPanelSpawn.STANDARD_KEYS | {"rigor", "panel"})
+            builtin = [res["verify_code_task_id"], res["verify_behavior_task_id"]]
+            required, advisory = self._assert_round(res, "t-sp-std", builtin)
+            self.assertEqual(_task_count(), 4)
+            # inherit runs on the resolved Code Check model; a chosen model runs on that model.
+            self.assertEqual((required.model_override, required.provider_override, required.reasoning_effort),
+                             ("m-code", "openrouter", "high"))
+            self.assertEqual((advisory.model_override, advisory.provider_override), ("gpt-5", "openai"))
+            roster = _trail_rows("spawn_verify", "t-sp-std")[0]["evidence"]["specialists"]["reviewers"]
+            self.assertEqual([r["model_selection"] for r in roster], ["inherit", "chosen"])
+            self.assertEqual((roster[0]["model"]["model"], roster[0]["model"]["source"]),
+                             ("m-code", "inherit:repo:acme-svc.models.verify_code"))
+            self.assertEqual(roster[1]["model"]["source"], "specialist:maint")
+            self.assertEqual(res["specialists"]["reviewers"][0]["model"], roster[0]["model"])
+            self.assertIn("- Expected HEAD SHA: `" + "b" * 40 + "`", required.body)
+            self.assertIn("gh pr diff 5", required.body)
+
+    def test_high_rigor_round_spawns_specialists_once_not_per_lane(self):
+        with isolated_hermes_home() as home:
+            _register(home)
+            res = self._spawn(home, "t-sp-hi", rigor="high", panel_models=TWO_VENDORS)
+            builtin = [lane[k] for lane in res["panel"]["lanes"] for k in ("verify_code_task_id", "verify_behavior_task_id")]
+            self._assert_round(res, "t-sp-hi", builtin)
+            self.assertEqual(_task_count(), 6)
+
+    def test_local_branch_round_binds_branch_base_and_head(self):
+        with isolated_hermes_home() as home:
+            repo = _register(home, git_repo=True)
+            import subprocess
+
+            subprocess.run(["git", "-C", str(repo), "branch", "feat/x"], check=True)
+            sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                 check=True).stdout.strip()
+            from factonio.orchestrator import spawn_verification_pair
+
+            _set_repo_field("acme-svc", specialist_reviewers=SPECIALISTS)
+            res = spawn_verification_pair("acme/svc", "t-sp-loc", branch="feat/x", head_sha=sha, session_id="s")
+            tasks = self._assert_round(res, "t-sp-loc", [res["verify_code_task_id"], res["verify_behavior_task_id"]])
+            roster = _trail_rows("spawn_verify", "t-sp-loc")[0]["evidence"]
+            self.assertEqual((roster["specialists"]["base_branch"], roster["branch"], roster["head_sha"]),
+                             ("main", "feat/x", sha))
+            self.assertIn(f"- Local branch target: `feat/x` (base=`main`, head=`{sha}`)", tasks[0].body)
+            self.assertIn(f"refs/heads/main...{sha}", tasks[0].body)
+
+    def test_invalid_policy_stops_verify_before_anything_runs(self):
+        from factonio.orchestrator import spawn_verification_pair
+
+        for bad in ({}, [{**SPECIALISTS[0], "role": "optional"}], [SPECIALISTS[0], SPECIALISTS[0]]):
+            with self.subTest(bad=bad), isolated_hermes_home() as home:
+                _register(home)
+                _set_repo_field("acme-svc", specialist_reviewers=bad)
+                with mock.patch("factonio.orchestrator.run_mechanical_verify") as gate:
+                    for kw in ({}, {"mechanical_only": True}):
+                        with self.assertRaisesRegex(ValueError, "specialist_reviewers policy is invalid"):
+                            spawn_verification_pair("acme/svc", "t-sp-bad", 5, **kw)
+                gate.assert_not_called()
+                self.assertEqual((_task_count(), _trail_rows("spawn_verify")), (0, []))
+
+    def test_unusable_model_or_body_fails_before_any_card(self):
+        from factonio.foundation import store_kanban
+
+        with isolated_hermes_home() as home:
+            _register(home)
+            effort = [{**SPECIALISTS[0], "model": {"model": "gpt-5", "reasoning_effort": "high"}}]
+            with mock.patch.object(store_kanban, "_accepts_kwarg", return_value=False):
+                with self.assertRaisesRegex(ValueError, "reasoning_effort"):
+                    self._spawn(home, "t-sp-eff", policy=effort)
+            with mock.patch("factonio.orchestrator.specialists.specialist_stamp_line",
+                            return_value="- Specialist reviewer: forged\n"):
+                with self.assertRaisesRegex(ValueError, "does not parse back"):
+                    self._spawn(home, "t-sp-body")
+            self.assertEqual((_task_count(), _trail_rows("spawn_verify")), (0, []))
+
+    def test_mechanical_only_and_blocked_rounds_create_no_specialist(self):
+        from factonio.orchestrator import spawn_verification_pair
+        from tests._mechanical_verify import skipped_mechanical_verify
+
+        def failing(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {**skipped_mechanical_verify(*args, **kwargs), "ok": False, "status": "fail",
+                    "mechanical_verify_status": "fail", "reasons": ["red"]}
+
+        with isolated_hermes_home() as home:
+            _register(home)
+            _set_repo_field("acme-svc", specialist_reviewers=SPECIALISTS)
+            only = spawn_verification_pair("acme/svc", "t-sp-mo", 5, mechanical_only=True)
+            self.assertNotIn("specialists", only)
+            with mock.patch("factonio.orchestrator.run_mechanical_verify", side_effect=failing):
+                blocked = spawn_verification_pair("acme/svc", "t-sp-red", 5)
+            self.assertEqual((blocked["blocked_by"], "specialists" in blocked), ("mechanical_verification", False))
+            self.assertEqual(_task_count(), 0)
+
+    def test_a_failed_specialist_start_never_stops_built_ins_or_other_reviewers(self):
+        from factonio.orchestrator import verify
+
+        real = verify.create_verify_card
+
+        def flaky(ctx: Any, conn: Any, *, title: str, body: str, skill: str, model: Any) -> str:
+            if skill == "factonio:verify-specialist" and "`black-box`" in body:
+                raise RuntimeError("board full at holdout/secret.md")
+            return real(ctx, conn, title=title, body=body, skill=skill, model=model)
+
+        with isolated_hermes_home() as home:
+            _register(home)
+            with mock.patch.object(verify, "create_verify_card", side_effect=flaky):
+                res = self._spawn(home, "t-sp-err")
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["spawned_cards"]), 2)
+            by_id = {r["id"]: r for r in res["specialists"]["reviewers"]}
+            self.assertEqual((by_id["black-box"]["status"], by_id["black-box"]["card_id"]), ("not_started", None))
+            self.assertEqual(by_id["maint"]["status"], "pending")
+            self.assertEqual(res["specialist_cards"], [by_id["maint"]["card_id"]])
+            roster = {r["id"]: r for r in _trail_rows("spawn_verify", "t-sp-err")[0]["evidence"]["specialists"]["reviewers"]}
+            self.assertTrue(roster["black-box"]["start_error"].startswith("RuntimeError: "))
+            self.assertNotIn("secret.md", roster["black-box"]["start_error"])
+            self.assertIsNone(roster["maint"]["start_error"])
+            self.assertEqual(_task_count(), 3)
+
+    def test_a_failed_specialist_subscription_is_reported_and_keeps_the_pending_card(self):
+        failures = (RuntimeError("no session"), False)
+        with isolated_hermes_home() as home:
+            _register(home)
+            for n, (rigor, built_ins) in enumerate((("standard", 2), ("high", 4))):
+                for m, specialist_subs in enumerate(((failures[0], True), (True, failures[1]), (True, True))):
+                    with self.subTest(rigor=rigor, subs=specialist_subs):
+                        ws, before = f"t-sp-sub-{n}-{m}", _task_count()
+                        sub = mock.Mock(side_effect=[True] * built_ins + list(specialist_subs))
+                        kw = {"rigor": "high", "panel_models": TWO_VENDORS} if rigor == "high" else {}
+                        with mock.patch("factonio.orchestrator.auto_subscribe_task", sub):
+                            res = self._spawn(home, ws, pr=10 + 3 * n + m, **kw)
+                        # Every Card is subscribed once, even after an earlier specialist subscription failed.
+                        self.assertEqual([c.args[1] for c in sub.call_args_list][built_ins:], res["specialist_cards"])
+                        self.assertIs(res["subscribed"], specialist_subs == (True, True))
+                        self.assertEqual([(r["status"], bool(r["card_id"])) for r in res["specialists"]["reviewers"]],
+                                         [("pending", True)] * 2)
+                        roster = _trail_rows("spawn_verify", ws)[0]["evidence"]["specialists"]["reviewers"]
+                        self.assertEqual([r["card_id"] for r in roster], res["specialist_cards"])
+                        self.assertEqual([r["start_error"] for r in roster], [None, None])
+                        self.assertEqual(_task_count() - before, built_ins + 2, "no duplicate creation")
+
+    def test_subscription_aggregate_without_policy_or_after_a_creation_failure(self):
+        from factonio.orchestrator import verify
+
+        real = verify.create_verify_card
+
+        def flaky(ctx: Any, conn: Any, *, title: str, body: str, skill: str, model: Any) -> str:
+            if skill == "factonio:verify-specialist" and "`black-box`" in body:
+                raise RuntimeError("board full")
+            return real(ctx, conn, title=title, body=body, skill=skill, model=model)
+
+        with isolated_hermes_home() as home:
+            _register(home)
+            sub = mock.Mock(return_value=True)
+            with mock.patch("factonio.orchestrator.auto_subscribe_task", sub):
+                empty = self._spawn(home, "t-sp-sub-empty", policy=[])
+                self.assertEqual((sub.call_count, empty["subscribed"]), (2, True))
+                with mock.patch.object(verify, "create_verify_card", side_effect=flaky):
+                    res = self._spawn(home, "t-sp-sub-err", pr=6)
+            # A Card that never started is not_started, never subscribed, and does not fail the aggregate.
+            self.assertEqual([c.args[1] for c in sub.call_args_list][4:], res["specialist_cards"])
+            self.assertEqual([r["status"] for r in res["specialists"]["reviewers"]], ["not_started", "pending"])
+            self.assertIs(res["subscribed"], True)
+
+    def test_specialist_cards_never_count_as_built_in_lanes(self):
+        from factonio.orchestrator import evaluate_verification_panel
+
+        with isolated_hermes_home() as home:
+            _register(home)
+            res = self._spawn(home, "t-sp-iso", rigor="high", panel_models=TWO_VENDORS)
+            for card_id in res["specialist_cards"]:
+                _complete(card_id, "reject", reviewer_id="x", head_sha="b" * 40, reason="r", findings=["f"])
+            for lane in res["panel"]["lanes"]:
+                _complete(lane["verify_code_task_id"], "pass")
+                _complete(lane["verify_behavior_task_id"], "pass", scenarios_run=1)
+            ev = evaluate_verification_panel(panel_id=res["panel"]["panel_id"], record_trail=False)
+            self.assertEqual((ev["consensus"], ev["lane_count"]), ("pass", 4))
+
+    def test_cli_verify_prints_the_specialists(self):
+        with isolated_hermes_home() as home:
+            _register(home)
+            _set_repo_field("acme-svc", specialist_reviewers=SPECIALISTS)
+            code, out, _ = _cli()("verify", "acme/svc", "--workstream", "t-sp-cli", "--change", "5", "--json")
+            self.assertEqual(code, 0, out)
+            res = json.loads(out)
+            self.assertEqual([r["id"] for r in res["specialists"]["reviewers"]], ["black-box", "maint"])
+            code, text, _ = _cli()("verify", "acme/svc", "--workstream", "t-sp-cli2", "--change", "6")
+            self.assertIn("Specialist black-box (required): t_", text)
+
+
 if __name__ == "__main__":
     unittest.main()

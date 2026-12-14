@@ -271,6 +271,8 @@ def _print_verify(res: dict[str, Any]) -> None:
         print("Blocked: no Verify Cards were spawned.")
     elif res.get("spawned_cards"):
         print("Spawned: " + ", ".join(res["spawned_cards"]))
+    for reviewer in (res.get("specialists") or {}).get("reviewers") or []:
+        print(f"Specialist {reviewer['id']} ({reviewer['role']}): {reviewer['card_id'] or 'not started'}")
 
 
 def handle_verify(args: Any, as_json: bool, plugin_dir: Path) -> None:

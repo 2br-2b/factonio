@@ -1372,6 +1372,23 @@ class TestSpawnVerificationFastPath(unittest.TestCase):
                     spawn_verification_pair("acme/svc", "t-bad", 5, head_sha=SHA, fast_path=bad)
 
 
+    def test_earned_fast_path_and_docs_only_rounds_still_spawn_every_specialist(self):
+        from tests._repo_fixtures import _register, _set_repo_field, _task_count
+        from tests.test_verify_panel import SPECIALISTS
+
+        with isolated_hermes_home() as home:
+            _register(home)
+            _set_repo_field("acme-svc", specialist_reviewers=SPECIALISTS)
+            for pr, changed in ((5, ["validators.py"]), (6, ["docs/guide.md"])):
+                with self.subTest(changed=changed):
+                    evidence = _eligible(changed_files=changed, pure_core_globs=[*changed])
+                    res, _, bb = self._spawn(home, register=False, pr=pr, fast_path=evidence)
+                    self.assertEqual((res["blackbox_mode"], bb), ("mechanical_only", None))
+                    self.assertEqual(res["spawned_cards"], [res["verify_code_task_id"]])
+                    self.assertEqual([r["id"] for r in res["specialists"]["reviewers"]], ["black-box", "maint"])
+                    self.assertEqual(len(res["specialist_cards"]), 2)
+            self.assertEqual(_task_count(), 6)
+
     def test_malformed_or_conflicting_hook_evidence_never_stamps_the_fast_path(self):
         # One isolated home (a fresh Kanban DB costs ~2s); each case spawns its own PR's cards.
         with isolated_hermes_home() as home:

@@ -118,7 +118,7 @@ hermes factonio edit owner/repo --merge-policy auto --json    # `edit` is an ali
 
 ## Specialist reviewers
 
-A Repository owner can name extra reviewers, each with a stable `id` and its own brief. They are stored in the Repository registry under the Hermes home (`repos.json`, key `specialist_reviewers`), never in a checkout or branch. This release only reads and reports the policy: `hermes factonio specialists list <repo> --json`. No supported surface writes it yet, and no Verify round, gate or countersign uses it yet.
+A Repository owner can name extra reviewers, each with a stable `id` and its own brief. They are stored in the Repository registry under the Hermes home (`repos.json`, key `specialist_reviewers`), never in a checkout or branch. Read it with `hermes factonio specialists list <repo> --json`. No supported surface writes it yet, and no gate or countersign uses it yet. Verify rounds spawn one Card per reviewer (below).
 
 Stored fields (the key is absent when there are no reviewers):
 
@@ -136,6 +136,17 @@ Stored fields (the key is absent when there are no reviewers):
 - `policy_digest` is the SHA-256 of the compact, key-sorted JSON of the whole stored list. It only detects a concurrent edit.
 - A reviewer with `model: null` reports `model.selection: inherit` and the Code Check model in `resolved_model`. A chosen model reports `chosen`.
 - Specialist reviewer Cards have their own Card phase, `verify-specialist`, chosen by the `factonio:verify-specialist` skill and the `- Specialist reviewer:` header stamp, never by the Card title. They are never counted as a Code Check, Behavior Check or Verification Panel lane.
+
+### Specialist Cards on every Verify round
+
+- `hermes factonio verify` validates the stored policy before anything runs. An invalid policy exits non-zero with no receipt and no Card, also with `--mechanical-only`.
+- After Mechanical Verification passes and the built-in Cards exist, every round creates one `factonio:verify-specialist` Card per reviewer, required reviewers first. This holds at `standard` and `high` rigor (once per round, never per Panel lane), on an earned fast path and for a docs-only Change. A failed or pending Mechanical Verification, or `--mechanical-only`, creates none.
+- A specialist Card carries the Code Check inputs (Specification, approved design, diff command, Mechanical Verification receipt), its `- Specialist reviewer:` stamp and its own brief last, under `## Specialist Brief`. It never carries `holdout/`, the Behavior Check hint or Harness playbook, a Panel stamp, another reviewer's brief or any Card's findings.
+- `model: null` runs on the Repository's resolved Code Check model (`verify_code`). A chosen model runs on that model. Bodies and models are validated before any Card exists.
+- The `verify` result gains `specialists` (`policy_revision`, `reviewers[]` of `id`, `role`, `card_id`, `status` `pending` or `not_started`, and the resolved `model`) and `specialist_cards`. `spawned_cards` still lists only built-in Cards. The `spawn_verify` row gains the roster `specialists` (`schema_version`, `policy_revision`, `base_branch`, `reviewers[]` of `id`, `name`, `role`, `brief_sha256`, `model_selection`, `model`, `card_id`, `start_error`).
+- A reviewer whose Card fails to start is recorded with `card_id: null` and a scrubbed `start_error` (status `not_started`). The built-in Cards and the other reviewers are unaffected.
+- Every created specialist Card is subscribed for completion wakes. A failed subscription keeps the Card `pending` with its `card_id` and turns the round's `subscribed` to `false`. Recheck that Card's status instead of waiting for a wake.
+- With no reviewers, the result, the `spawn_verify` row and the Cards are exactly as before: no `specialists` key.
 
 ## Harness (schema v4)
 
