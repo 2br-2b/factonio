@@ -640,7 +640,7 @@ def _authorization_refusal(
     """Why `land_authorization` over the gate / consent ``facts`` and the Verify state at exactly ``sha`` refuses the
     landing (``None``: it allows); an owner countersign covering the failing set marks ``res`` ``countersigned``."""
     accepted, outcome = _verify_outcome(entry, gate, sha, res["workstream"])
-    target = {"branch": str(gate["change_id"])} if gate.get("forge") == "local" else \
+    target: dict[str, Any] = {"branch": str(gate["change_id"])} if gate.get("forge") == "local" else \
         {"pr_number": int(gate["change_id"])}
     review = specialist_review(str(entry["repo"]), target, live_head=gate.get("head_sha"),
                                target_base=gate.get("base_branch"))
