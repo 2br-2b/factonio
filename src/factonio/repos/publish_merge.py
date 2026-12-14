@@ -52,7 +52,7 @@ from .pr_gate import (
     record_change_gate,
     record_gate_row,
 )
-from .specialist_gate import specialist_review, specialist_summary
+from .specialist_gate import review_applies, specialist_review, specialist_summary
 from .worktrees import WorktreeCleanup, guarded_cleanup, housekeep_branch, release_local_cleanup
 from ..verification.land_gate import VerifyOutcome as VerifyOutcome
 from ..verification.land_gate import (
@@ -523,7 +523,7 @@ def _specialist_reason(review: Optional[dict[str, Any]]) -> Optional[str]:
 
 def _with_review(res: dict[str, Any], review: Optional[dict[str, Any]]) -> dict[str, Any]:
     """``res`` with the specialist review it was decided on (recorded in its ``land_change`` row)."""
-    return res if review is None else {**res, "specialist_review": review}
+    return {**res, "specialist_review": review} if review_applies(review) else res
 
 
 def _run_merge_and_readback(
@@ -644,7 +644,8 @@ def _authorization_refusal(
         {"pr_number": int(gate["change_id"])}
     review = specialist_review(str(entry["repo"]), target, live_head=gate.get("head_sha"),
                                target_base=gate.get("base_branch"))
-    res["specialist_review"] = review
+    if review_applies(review):
+        res["specialist_review"] = review
     decision = land_authorization(**facts, **verify_facts(outcome, countersigned=bool(accepted)),
                                   specialist_state=review["state"])
     if accepted and decision.allowed:

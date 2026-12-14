@@ -53,8 +53,14 @@ def _trail_rows(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
         return []
     repo = str(entry.get("repo") or "")
     with closing(query_trail_ro(path)) as conn, read_trail_snapshot(conn):
-        cursor = conn.execute(_ROUND_SQL, ["spawn_verify", "publish_change", str(entry.get("slug") or ""), repo,
-                                           repo.lower()])
+        try:
+            cursor = conn.execute(_ROUND_SQL, ["spawn_verify", "publish_change", str(entry.get("slug") or ""), repo,
+                                               repo.lower()])
+        except sqlite3.OperationalError as exc:
+            # A `trail.db` whose schema is not created yet holds no round; any other error is unreadable.
+            if str(exc) == "no such table: decisions":
+                return []
+            raise
         return [row_to_dict(r) for r in cursor]
 
 
@@ -160,18 +166,24 @@ def _gather(entry: Mapping[str, Any], target: Target) -> tuple[Optional[str], li
     return None, rounds, cards
 
 
+def _repo_policy(repo_spec: str) -> tuple[Optional[dict[str, Any]], Optional[str], list[dict[str, Any]],
+                                          Optional[str]]:
+    """``(entry, error, reviewers, required revision)``. An unreadable registry is an error. A Repository the readable
+    registry does not list has no stored policy, so only its recorded rounds can require a review."""
+    try:
+        entry = get_repo(repo_spec)
+    except ValueError:
+        return None, "the Repository registry is unreadable", [], None
+    entry = entry or {"repo": repo_spec, "slug": ""}
+    return (entry, *_policy(entry))
+
+
 def specialist_review(repo_spec: str, target: Target, *, live_head: Any, target_base: Any) -> dict[str, Any]:
     """The required specialist review of ``target`` at ``live_head`` against ``target_base``: ``state``
     (`land_gate.SPECIALIST_STATES`), ``reason``, ``policy_revision``, the deciding ``round`` (the target's newest,
     never an older passing one), ``countersignable``, ``failing_reviewer_ids``, ``countersign_id``, every current
     policy reviewer's row and the earlier rounds in ``history``. Strictly read-only."""
-    try:
-        entry = get_repo(repo_spec)
-    except ValueError:
-        entry = None
-    error, reviewers, revision = _policy(entry) if entry is not None else ("the Repository registry is unreadable "
-                                                                          "or the Repository is not registered", [],
-                                                                          None)
+    entry, error, reviewers, revision = _repo_policy(repo_spec)
     rounds: list[tuple[dict[str, Any], Any]] = []
     cards: dict[str, Any] = {}
     if error is None and entry is not None:
@@ -227,6 +239,13 @@ def specialist_status(repo_spec: str, *, change: Optional[int] = None, branch: O
     review = specialist_review(str(entry.get("repo") or repo_spec), target, live_head=head, target_base=base)
     return {"ok": True, "repo": str(entry.get("slug") or repo_spec), "target": target, "head_sha": head,
             "base_branch": base, "specialist_review": review}
+
+
+def review_applies(review: Optional[Mapping[str, Any]]) -> bool:
+    """Whether a gate result and its trail row carry ``review``: not with no policy and no roster, so both gates stay
+    exactly as before for a Repository without specialist reviewers."""
+    return review is not None and (review["state"] != "not_applicable" or bool(review["reviewers"])
+                                   or review.get("round") is not None and review["round"]["policy_revision"] is not None)
 
 
 def specialist_summary(review: Mapping[str, Any]) -> dict[str, Any]:

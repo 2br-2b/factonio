@@ -348,7 +348,7 @@ class TestLandShellRecordsOnlyAuthorizedCountersigns(unittest.TestCase):
             res: dict[str, Any] = {"workstream": "w"}
             with self.subTest(approval=approval), \
                     mock.patch(f"{PM}._verify_outcome", return_value=("d_1", outcome)), \
-                    mock.patch(f"{PM}.specialist_review", return_value={"state": "not_applicable", "reason": ""}):
+                    mock.patch(f"{PM}.specialist_review", return_value={"state": "not_applicable", "reason": "", "reviewers": [], "round": None}):
                 why = publish_merge._authorization_refusal(res, {"repo": REPO}, {"change_id": 21}, SHA,
                                                            {**facts, "approval": approval})
                 self.assertEqual(why is not None, refused, why)
