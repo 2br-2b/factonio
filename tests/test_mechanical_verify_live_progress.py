@@ -195,7 +195,25 @@ class TestLiveSnapshotCore(unittest.TestCase):
         self.assertEqual(entry["counts"]["harness_passed"], 1)
         self.assertEqual(entry["counts"]["formal_hooks"], 1)
         self.assertEqual(set(entry["hooks"][0]), {"name", "kind", "optional", "status", "started_at", "duration_s",
-                                                  "timeout_s"})
+                                                  "timeout_s", "waiting_message"})
+
+    def test_hook_waiting_shows_its_message_until_the_hook_starts(self):
+        from factonio.trail.live_progress import apply_progress_event, normalize_live_snapshot
+
+        t0, t1, t2 = _iso(NOW), _iso(NOW + timedelta(seconds=5)), _iso(NOW + timedelta(seconds=9))
+        snap = apply_progress_event(_snap(), _planned(("e2e", "static_check", False, 600)), t0)
+        self.assertIsNone(snap["hooks"][0]["waiting_message"])
+        msg = "Waiting for browser resource: 1 ahead in the queue"
+        snap = apply_progress_event(snap, {"event": "hook_waiting", "name": "e2e", "resource": "browser",
+                                           "message": msg}, t1)
+        self.assertEqual((snap["hooks"][0]["status"], snap["hooks"][0]["waiting_message"]), ("pending", msg))
+        self.assertEqual(normalize_live_snapshot(snap)["hooks"][0]["waiting_message"], msg)
+        for bad in ("", "Waiting for " + "x" * 200, 7, "Not a wait", "Waiting for a\x00b"):
+            same = apply_progress_event(snap, {"event": "hook_waiting", "name": "e2e", "message": bad}, t1)
+            self.assertIsNone(same["hooks"][0]["waiting_message"], bad)
+            self.assertIsNone(normalize_live_snapshot({**snap, "hooks": [{**snap["hooks"][0], "waiting_message": bad}]}))
+        snap = apply_progress_event(snap, {"event": "hook_started", "name": "e2e"}, t2)
+        self.assertEqual((snap["hooks"][0]["status"], snap["hooks"][0]["waiting_message"]), ("running", None))
 
     def test_failed_formal_hook_fails_the_check_group_and_no_formal_hooks_skip_it(self):
         from factonio.trail.live_progress import apply_progress_event

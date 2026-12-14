@@ -112,6 +112,16 @@ def _opt_clean_str(value: Any) -> bool:
     return value is None or _clean_str(value)
 
 
+WAITING_MESSAGE_MAX = 200
+
+
+def waiting_message_or_none(value: Any) -> Optional[str]:
+    """A server-written resource wait message (`resource_slots.wait_message`), else None."""
+    ok = (_clean_str(value) and isinstance(value, str) and value.startswith("Waiting for ")
+          and len(value) <= WAITING_MESSAGE_MAX)
+    return value if ok else None
+
+
 def _opt_iso(value: Any) -> bool:
     return value is None or parse_iso_utc(value) is not None
 
@@ -142,9 +152,12 @@ def _norm_hook(raw: Any) -> Optional[dict[str, Any]]:
         return None
     if not (_opt_iso(raw.get("started_at")) and _opt_duration(raw.get("duration_s")) and _opt_timeout(raw.get("timeout_s"))):
         return None
+    waiting = raw.get("waiting_message")
+    if waiting is not None and waiting_message_or_none(waiting) is None:
+        return None
     return {"name": raw["name"], "kind": kind, "optional": optional, "status": raw["status"],
             "started_at": raw.get("started_at"), "duration_s": duration_or_none(raw.get("duration_s")),
-            "timeout_s": timeout_or_none(raw.get("timeout_s"))}
+            "timeout_s": timeout_or_none(raw.get("timeout_s")), "waiting_message": waiting}
 
 
 def _norm_target(raw: Mapping[str, Any]) -> Optional[dict[str, Any]]:
@@ -242,7 +255,7 @@ def _hook_index(hooks: list[dict[str, Any]], name: Any) -> Optional[int]:
 
 def _planned_hooks(event: Mapping[str, Any]) -> list[dict[str, Any]]:
     raw = event.get("hooks")
-    planned = [_norm_hook({**h, "status": "pending", "started_at": None, "duration_s": None})
+    planned = [_norm_hook({**h, "status": "pending", "started_at": None, "duration_s": None, "waiting_message": None})
                for h in (raw if isinstance(raw, list) else [])[:MAX_LIVE_HOOKS] if isinstance(h, Mapping)]
     out: list[dict[str, Any]] = []
     for hook in planned:
@@ -270,12 +283,14 @@ def _on_hook_event(snap: dict[str, Any], event: Mapping[str, Any], now_iso: str)
     idx = _hook_index(hooks, event.get("name"))
     if idx is None:
         return
-    if event.get("event") == "hook_started":
-        hooks[idx].update(status="running", started_at=now_iso, duration_s=None)
+    if event.get("event") == "hook_waiting":
+        hooks[idx].update(waiting_message=waiting_message_or_none(event.get("message")))
+    elif event.get("event") == "hook_started":
+        hooks[idx].update(status="running", started_at=now_iso, duration_s=None, waiting_message=None)
         snap["active_timeout_s"] = hooks[idx]["timeout_s"]
     else:
         hooks[idx].update(status="pass" if event.get("ok") is True else "fail",
-                          duration_s=duration_or_none(event.get("duration_s")))
+                          duration_s=duration_or_none(event.get("duration_s")), waiting_message=None)
         snap["active_timeout_s"] = None
     snap["hooks"] = hooks
     _formal_rollup(snap, now_iso)
@@ -288,7 +303,7 @@ def apply_progress_event(snapshot: Mapping[str, Any], event: Any, now_iso: str) 
     if kind == "hooks_planned":
         snap.update(hooks=_planned_hooks(event), harness_present=True)
         _formal_rollup(snap, now_iso)
-    elif kind in ("hook_started", "hook_finished"):
+    elif kind in ("hook_waiting", "hook_started", "hook_finished"):
         _on_hook_event(snap, event, now_iso)
     return snap
 
