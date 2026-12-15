@@ -180,31 +180,48 @@ def read_ready_details(kind: str, entity_keys: Optional[Iterable[str]] = None, *
     return {} if keys == [] else _read_ready_rows(kind, keys, db_path)
 
 
+_TOKEN_SELECT = "SELECT kind, entity_key, input_digest, status, updated_at FROM summaries"
+
+
+def _token_rows(conn: sqlite3.Connection, wanted: list[tuple[str, str]]) -> dict[tuple[str, str], list[tuple[Any, ...]]]:
+    """Every row of each ``wanted`` key, ``input_digest`` order: chunked ``IN``, or one sequential scan once there are
+    at least as many keys as store pages (random row reads of a cold file cost more), sorting only the kept rows
+    (``input_digest`` is unique within a key)."""
+    rows: dict[tuple[str, str], list[tuple[Any, ...]]] = {k: [] for k in wanted}
+    if len(wanted) >= int(conn.execute("PRAGMA page_count").fetchone()[0]):
+        for row in conn.execute(_TOKEN_SELECT):
+            if (found := rows.get((row[0], row[1]))) is not None:
+                found.append(tuple(row))
+        for found in rows.values():
+            found.sort(key=lambda r: r[2])
+        return rows
+    by_kind: dict[str, list[str]] = {}
+    for kind, key in wanted:
+        by_kind.setdefault(kind, []).append(key)
+    for kind, ents in by_kind.items():
+        for start in range(0, len(ents), _KEY_CHUNK):
+            chunk = ents[start:start + _KEY_CHUNK]
+            for row in conn.execute(f"{_TOKEN_SELECT} WHERE kind = ? AND entity_key IN ({', '.join('?' * len(chunk))}) "
+                                    "ORDER BY input_digest", (kind, *chunk)):
+                rows.setdefault((row[0], row[1]), []).append(tuple(row))
+    return rows
+
+
 def read_set_tokens(keys: Iterable[tuple[str, str]], *, db_path: Optional[Path] = None
                     ) -> dict[tuple[str, str], str]:
     """Freshness token of every ``(kind, entity_key)`` in ``keys``: a digest of the file identity ``(dev, ino)`` and
     every row of that key (``kind, entity_key, input_digest, status, updated_at``); ``absent`` without the file,
-    ``unreadable`` when it will not open or query (a recovered store re-keys). Read-only, chunked ``IN``."""
+    ``unreadable`` when it will not open or query (a recovered store re-keys). Read-only (`_token_rows`)."""
     wanted = sorted(set(keys))
     if not wanted:
         return {}
     path = resolve_db_path(db_path)
-    rows: dict[tuple[str, str], list[tuple[Any, ...]]] = {k: [] for k in wanted}
     try:
         st = path.stat()
         with _reading(db_path) as conn:
             if conn is None:
                 return dict.fromkeys(wanted, "unreadable")
-            by_kind: dict[str, list[str]] = {}
-            for kind, key in wanted:
-                by_kind.setdefault(kind, []).append(key)
-            for kind, ents in by_kind.items():
-                for start in range(0, len(ents), _KEY_CHUNK):
-                    chunk = ents[start:start + _KEY_CHUNK]
-                    for row in conn.execute("SELECT kind, entity_key, input_digest, status, updated_at FROM summaries "
-                                            f"WHERE kind = ? AND entity_key IN ({', '.join('?' * len(chunk))}) "
-                                            "ORDER BY input_digest", (kind, *chunk)):
-                        rows.setdefault((row[0], row[1]), []).append(tuple(row))
+            rows = _token_rows(conn, wanted)
     except FileNotFoundError:
         return dict.fromkeys(wanted, "absent")
     except (OSError, sqlite3.Error):

@@ -1392,6 +1392,30 @@ class TestLightweightStatusCounts(unittest.TestCase):
             self.assertEqual((counts["attention"], counts["unresolved_attention"]), (5, 3))  # merged PR #7 settled
             self.assertLess(metrics.thread_cards(home / "kanban.db", limit=200)["counts"]["total"], counts["total"])
 
+    def test_status_counts_decode_each_run_metadata_once(self):
+        from factonio import metrics
+        from factonio.metrics import card_memo
+        from factonio.verification import panel
+
+        with isolated_hermes_home() as home:
+            _seed_status_board(home / "kanban.db")
+            decoded: list[str] = []
+            real = card_memo.parse_json_dict
+
+            def parse(raw: Any) -> Any:
+                if isinstance(raw, str):
+                    decoded.append(raw)
+                return real(raw)
+
+            with mock.patch.object(card_memo, "parse_json_dict", side_effect=parse), \
+                    mock.patch.object(panel, "parse_json_dict", side_effect=parse):
+                counts = metrics.status_counts(home / "kanban.db", repos={})
+            with contextlib.closing(sqlite3.connect(home / "kanban.db")) as conn:
+                runs = conn.execute("SELECT COUNT(*) FROM task_runs").fetchone()[0]
+            self.assertEqual(counts["rejected"], 2)
+            self.assertIn('{"verdict": "reject"}', decoded)
+            self.assertLessEqual(len(decoded), runs)  # the tally's verdict decodes are shared, never repeated
+
     def test_clean_board_reads_kanban_once_and_never_touches_trail_summaries_or_arena(self):
         from factonio import metrics, trail
 

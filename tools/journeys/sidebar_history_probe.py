@@ -16,6 +16,7 @@ import threading
 import time
 import tempfile
 import platform
+import re
 import statistics
 from pathlib import Path
 from typing import Any
@@ -66,8 +67,9 @@ def read_set(client: Any, expected: dict[str, Any], kind: str) -> dict[str, Any]
     return {**bodies, "inbox": inbox}
 
 
-def trial(kind: str, expected: dict[str, Any]) -> dict[str, Any]:
+def trial(kind: str, expected: dict[str, Any], names: bool = False) -> dict[str, Any]:
     from factonio import metrics
+    from factonio.projections import store
 
     clients = [_client() for _ in range(8 if kind == "batch" else 1)]
     projected: set[str] = set()
@@ -103,8 +105,10 @@ def trial(kind: str, expected: dict[str, Any]) -> dict[str, Any]:
     success = all(bodies) and all(body == bodies[0] for body in bodies)
     signals = {"first-useful": "sidebar.workstreams", "complete": "sidebar.inbox", "batch": "sidebar.batch"}
     return {"outcome": "success" if success else "failure", "signal": signals[kind] if success else "sidebar.incomplete",
-            "duration_ms": elapsed, "projected_workstreams": len(projected), "store_entries_used": 0,
-            "store_entries_rejected": 0, "digests": {k: digest(v) for k, v in (bodies[0] or {}).items()}}
+            "duration_ms": elapsed, "projected_workstreams": len(projected),
+            "store_entries_used": store.STATS["used"], "store_entries_rejected": store.STATS["rejected"],
+            "digests": {k: digest(v) for k, v in (bodies[0] or {}).items()},
+            **({"projected": sorted(projected)} if names else {})}
 
 
 def child(command: list[str], directory: Path, cache: Path | None = None) -> dict[str, Any]:
@@ -170,6 +174,18 @@ def copy_home(source: Path, target: Path) -> None:
         raise ValueError("symlinked input home is unsupported")
 
 
+def precondition(case: str, sample: dict[str, Any]) -> dict[str, Any]:
+    """A restart sample that projects any workstream, or a rebuild sample that finds or uses a stored entry, is not
+    a sample of its case: it is recorded as a failure (never dropped)."""
+    if sample.get("outcome") != "success":
+        return sample
+    restart = case.startswith("restart")
+    found = sample.get("store_entries_used", 0) + sample.get("store_entries_rejected", 0)
+    if (restart and sample.get("projected_workstreams", 0)) or (not restart and found):
+        return {**sample, "outcome": "failure", "signal": "sidebar.precondition"}
+    return sample
+
+
 def take_samples(contract: dict[str, Any], case: str, kind: str, seeded_home: Path,
                  expected: dict[str, Any], cache: Path, root: Path, smoke: bool) -> list[dict[str, Any]]:
     count, warmup = (1, 0) if smoke else (contract["samples"]["min"], contract["samples"]["warmup"])
@@ -183,7 +199,8 @@ def take_samples(contract: dict[str, Any], case: str, kind: str, seeded_home: Pa
             shutil.rmtree(cache, ignore_errors=True)
             copy_home(seeded_home, home)
         try:
-            sample = child(["_read", "--read-set", kind, "--expected", json.dumps(expected)], home, cache)
+            sample = precondition(case, child(["_read", "--read-set", kind, "--expected", json.dumps(expected)],
+                                              home, cache))
             if sample["duration_ms"] >= timeout_ms:
                 sample["outcome"] = "timeout"
         except subprocess.TimeoutExpired:
@@ -310,24 +327,37 @@ def measure(args: Any) -> dict[str, Any]:
     return summary(evidence)
 
 
-def mutate_directory(args: Any, directory: Path, expected: dict[str, Any]) -> dict[str, Any]:
-    if args.change is None:
-        raise ValueError("mutate requires --change")
-    result = child(["_mutate", "--change", args.change], directory / "home")
-    if args.change == "new-workstream":
+def expected_after(change: str, expected: dict[str, Any]) -> dict[str, Any]:
+    """The expected counts once ``change`` was applied to a home holding ``expected``."""
+    expected = json.loads(json.dumps(expected))
+    if change == "new-workstream":
         for key in ("cards", "workstreams", "listed"):
             expected[key] += 1
         for key in ("done", "total"):
             expected["status_counts"][key] += 1
-    if args.change in ("trail-row", "superseding-row"):
+    if change in ("trail-row", "superseding-row"):
         expected["trail_rows"] += 1
     mutations = expected.setdefault("mutated", {})
-    if args.change == "gate-snapshot" and expected["inbox"]["maintenance"] and not mutations.get("gate-snapshot"):
+    if change == "gate-snapshot" and expected["inbox"]["maintenance"] and not mutations.get("gate-snapshot"):
         expected["inbox"]["maintenance"] -= 1
         expected["inbox"]["needs_you"] += 1
-    mutations[args.change] = True
-    (directory / "expected.json").write_text(json.dumps(expected), encoding="utf-8")
+    mutations[change] = True
+    return expected
+
+
+def mutate_directory(args: Any, directory: Path, expected: dict[str, Any]) -> dict[str, Any]:
+    if args.change is None:
+        raise ValueError("mutate requires --change")
+    result = child(["_mutate", "--change", args.change], directory / "home")
+    (directory / "expected.json").write_text(json.dumps(expected_after(args.change, expected)), encoding="utf-8")
     return result
+
+
+def alive(change: str, expected: dict[str, Any]) -> dict[str, Any]:
+    """One process that stays alive across ``change``: a complete read, the change, the same read again."""
+    before = trial("complete", expected, names=True)
+    mutate(change)
+    return {"before": before, "after": trial("complete", expected_after(change, expected), names=True)}
 
 
 def seed_directory(home: Path, scale: str) -> dict[str, Any]:
@@ -337,6 +367,134 @@ def seed_directory(home: Path, scale: str) -> dict[str, Any]:
         result = child(["_seed", "--scale", scale], staging)
         copy_home(staging, home)
     return result
+
+
+# --- Unit 2 controls: restart parity, changed history, rejection --------------------------------------------------
+
+CHANGES = ("card-event", "trail-row", "new-workstream", "gate-snapshot", "summary", "unrelated-summary",
+           "superseding-row", "registry", "replace-store")
+DAMAGES = ("truncated", "one-byte", "not-json", "other-format", "other-code", "other-home", "symlink")
+
+
+def store_path(cache: Path, home: Path) -> Path:
+    import hashlib as _h
+    return cache / "factonio/projections" / _h.sha256(os.fsencode(os.path.realpath(home))).hexdigest()[:16]
+
+
+def damage(directory: Path, name: str, kind: str) -> None:
+    """Make the entry ``directory/name`` unusable in one of the `DAMAGES` ways (synthetic store only)."""
+    path = directory / name
+    raw = path.read_bytes()
+    edits = {"truncated": lambda: raw[: len(raw) // 2], "one-byte": lambda: raw[:-2] + bytes([raw[-2] ^ 1]) + raw[-1:],
+             "not-json": lambda: b"\xff\xfe" + raw[2:], "other-format": lambda: raw.replace(b'"format":1', b'"format":2', 1),
+             "other-code": lambda: re.sub(rb'"code":"[0-9a-f]', b'"code":"x', raw, count=1),
+             "other-home": lambda: raw.replace(b'"home":"', b'"home":"/elsewhere', 1)}
+    if kind == "symlink":
+        shadow = directory.parent / ("shadow-" + name)
+        shadow.write_bytes(raw)
+        path.unlink()
+        path.symlink_to(shadow)
+        return
+    changed = edits[kind]()
+    if changed == raw:
+        raise RuntimeError("damage did not change the entry")
+    path.write_bytes(changed)
+
+
+def matches_live(restarted: dict[str, Any], oracle: dict[str, Any], live: dict[str, Any], want: Any) -> bool:
+    """A changed-history restart passes when it, the empty-store oracle and both live-process reads succeeded, it
+    serves the oracle's digests, projects what the live process projected and (when known) ``want`` workstreams."""
+    return (restarted["outcome"] == oracle["outcome"] == live["before"]["outcome"] == live["after"]["outcome"]
+            == "success" and restarted["digests"] == oracle["digests"]
+            and restarted["projected"] == live["after"]["projected"]
+            and (want is None or restarted["projected_workstreams"] == want))
+
+
+def controls(args: Any) -> dict[str, Any]:
+    """Restart parity, changed-history and rejection controls on a synthetic home; exit 0 only when all pass."""
+    if args.out is None or args.scale not in ("smoke", "1x"):
+        raise ValueError("controls requires --out and --scale smoke|1x")
+    from factonio.projections.store_codec import entry_name
+    checks: list[dict[str, Any]] = []
+
+    def check(name: str, ok: bool, **facts: Any) -> None:
+        checks.append({"check": name, "pass": bool(ok), **facts})
+
+    def read(home: Path, cache: Path, expected: dict[str, Any]) -> dict[str, Any]:
+        return child(["_read", "--read-set", "complete", "--expected", json.dumps(expected)], home, cache)
+
+    parent = "/dev/shm" if Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK) else None
+    with tempfile.TemporaryDirectory(prefix="factonio-history-controls-", dir=parent) as tmp:
+        root = Path(tmp)
+        pristine = root / "seed"
+        expected = child(["_seed", "--scale", args.scale], pristine)
+        home, cache = root / "base/home", root / "base/cache"
+        copy_home(pristine, home)
+        empty = read(home, root / "base/empty", expected)
+        first = read(home, cache, expected)
+        restart = read(home, cache, expected)
+        again = read(home, root / "base/empty-2", expected)
+        listed = expected["listed"]
+        check("empty-store read projects every listed workstream and uses no entry",
+              empty["projected_workstreams"] == listed and empty["store_entries_used"] == 0, read=empty)
+        check("unchanged restart projects nothing and serves the empty-store digests",
+              restart["outcome"] == "success" and restart["projected_workstreams"] == 0
+              and restart["store_entries_used"] >= listed and restart["digests"] == empty["digests"]
+              == first["digests"] == again["digests"], read=restart)
+        for change in CHANGES:
+            base = root / change
+            home_c, cache_c = base / "home", base / "cache"
+            copy_home(pristine, home_c)
+            read(home_c, cache_c, expected)
+            child(["_mutate", "--change", change], home_c)
+            after = expected_after(change, expected)
+            restarted = read(home_c, cache_c, after)
+            oracle = read(home_c, base / "empty", after)
+            live_home = base / "alive"
+            copy_home(pristine, live_home)
+            live = child(["_alive", "--change", change, "--expected", json.dumps(expected)], live_home, base / "alive-cache")
+            want = {"card-event": 1, "unrelated-summary": 0, "registry": after["listed"], "replace-store": after["listed"]}
+            count = restarted["projected_workstreams"]
+            check(f"{change}: restart serves the empty-store digests and projects what a live process projects",
+                  matches_live(restarted, oracle, live, want.get(change)), projected=count,
+                  live_projected=len(live["after"]["projected"]), expected_projected=want.get(change))
+        cached = store_path(cache, home)
+        target = entry_name(("v2_workstream", first["projected"][0]))
+        for kind in DAMAGES:
+            damaged = root / f"damaged-{kind}"
+            shutil.copytree(cache, damaged, symlinks=True)
+            damage(store_path(damaged, home), target, kind)
+            hit = read(home, damaged, expected)
+            repaired = read(home, damaged, expected)
+            check(f"{kind} entry is rejected, the read matches the empty store and the next restart is repaired",
+                  hit["outcome"] == "success" and hit["digests"] == empty["digests"] and hit["store_entries_rejected"] >= 1
+                  and hit["projected"] == first["projected"][:1] and repaired["store_entries_rejected"] == 0
+                  and repaired["projected_workstreams"] == 0 and repaired["digests"] == empty["digests"],
+                  rejected=hit["store_entries_rejected"], projected=hit["projected_workstreams"])
+        for kind, mode in (("unreadable", 0o000), ("unwritable", 0o500), ("non-private", 0o755)):
+            odd = root / f"dir-{kind}"
+            shutil.copytree(cache, odd, symlinks=True)
+            store_path(odd, home).chmod(mode)
+            try:
+                hit = read(home, odd, expected)
+            finally:
+                store_path(odd, home).chmod(0o700)
+            check(f"{kind} store directory behaves like a store this process cannot use, never a failed read",
+                  hit["outcome"] == "success" and hit["digests"] == empty["digests"]
+                  and hit["store_entries_used"] == 0 and hit["projected_workstreams"] == listed, read=hit)
+        linked = root / "dir-symlink"
+        store_path(linked, home).parent.mkdir(parents=True)
+        store_path(linked, home).symlink_to(cached)
+        hit = read(home, linked, expected)
+        check("a symlinked store directory is never used", hit["outcome"] == "success"
+              and hit["store_entries_used"] == 0 and hit["digests"] == empty["digests"], read=hit)
+    report = {"schema_version": 1, "kind": "history_controls", "head_sha": head_sha(), "scale": args.scale,
+              "checks": checks, "passed": all(c["pass"] for c in checks)}
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if not report["passed"]:
+        raise RuntimeError("a store control failed")
+    return {"passed": True, "checks": len(checks)}
 
 
 def directory_command(args: Any) -> dict[str, Any]:
@@ -368,14 +526,15 @@ def dispatch(args: Any) -> dict[str, Any]:
         return seed(args.scale)
     if args.command == "_mutate":
         return mutate(args.change)
-    if args.command == "_read":
-        return trial(args.read_set, json.loads(args.expected))
-    return directory_command(args)
+    children = {"_read": lambda: trial(args.read_set, json.loads(args.expected), names=True),
+                "_alive": lambda: alive(args.change, json.loads(args.expected)), "controls": lambda: controls(args)}
+    return children[args.command]() if args.command in children else directory_command(args)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("seed", "read", "measure", "mutate", "calibrate", "_seed", "_read", "_mutate"))
+    parser.add_argument("command", choices=("seed", "read", "measure", "mutate", "calibrate", "controls", "_seed", "_read",
+                                                "_mutate", "_alive"))
     parser.add_argument("--scale", choices=(*SCALES, "contract"), default="smoke")
     parser.add_argument("--home", type=Path)
     parser.add_argument("--only")

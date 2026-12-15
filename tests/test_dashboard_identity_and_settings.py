@@ -1297,3 +1297,24 @@ class TestRepoViewsConfigReads(unittest.TestCase):
         self.assertEqual(five[1], one[1])  # O(1) per call, never O(repos x phases)
         self.assertLessEqual(five[1], 6)
 
+    def test_config_yaml_is_parsed_once_per_exact_text_never_stale_or_shared_mutably(self):
+        import hermes_yaml
+
+        from factonio.config import config
+
+        with isolated_hermes_home() as home:
+            cfg = home / "config.yaml"
+            cfg.write_text("plugins: {entries: {factonio: {settings: {default_max_retries: 4}}}}\n", encoding="utf-8")
+            with mock.patch.object(hermes_yaml, "safe_load", side_effect=hermes_yaml.safe_load) as parses:
+                first = config.read_plugin_settings_strict()
+                first["default_max_retries"] = 99  # a caller's copy: never reaches the next reader
+                self.assertEqual([config.read_plugin_settings_strict(), parses.call_count],
+                                 [{"default_max_retries": 4}, 1])
+                cfg.write_text("plugins: {entries: {factonio: {settings: {default_max_retries: 6}}}}\n",
+                               encoding="utf-8")
+                self.assertEqual([config.resolve_default_max_retries(), parses.call_count], [6, 2])
+                cfg.write_text(": : bad yaml [", encoding="utf-8")  # a parse error is never cached
+                self.assertEqual([config.read_plugin_settings_strict(), config.read_plugin_settings_strict()],
+                                 [None, None])
+                self.assertEqual(parses.call_count, 4)
+

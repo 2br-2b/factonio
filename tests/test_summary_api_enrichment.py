@@ -45,6 +45,13 @@ def _db(home: Path) -> Path:
 def _seed_cards(home: Path, now: float) -> None:
     from hermes_cli.kanban_db_connect import connect_closing
 
+    with connect_closing(db_path=home / "kanban.db") as conn:
+        _insert_cards(conn, now)
+
+
+def _insert_cards(conn: Any, now: float) -> None:
+    """The `_seed_cards` rows on an open Kanban connection (raw SQL; Hermes only creates the schema)."""
+
     def task(conn: Any, tid: str, title: str, status: str, skill: str, body: str, result: Any = None,
              workstream: str = WORKSTREAM) -> None:
         conn.execute(
@@ -59,18 +66,17 @@ def _seed_cards(home: Path, now: float) -> None:
             " VALUES (?, 'factonio', 'completed', ?, ?, ?, ?)", (tid, started, started + 10, outcome, json.dumps(meta)),
         )
 
-    with connect_closing(db_path=home / "kanban.db") as conn:
-        task(conn, "t_def", "[define] Webhook retries", "done", "factonio:define", "define body")
-        run(conn, "t_def", now - 800, {})
-        task(conn, "t_imp", "[implement] PR 9 Unit 2: webhook-retries", "blocked", "factonio:implement", IMPL_BODY,
-             result="needs_input: missing ACME_KEY secret")
-        run(conn, "t_imp", now - 700, {})
-        run(conn, "t_imp", now - 100, {"repo": "acme/api", "pr_number": 9}, outcome="blocked")
-        task(conn, "t_vd", "[verify:diff] acme/api#9", "done", "factonio:verify-diff", VERIFY_BODY + "acme/api#9")
-        run(conn, "t_vd", now - 90, {"verdict": "reject"})
-        task(conn, "t_run", "[design] Retry dashboard", "running", "factonio:design", "design body")
-        run(conn, "t_run", now - 50, {}, outcome=None)
-        task(conn, "t_other", "[define] Other work", "done", "factonio:define", "other", workstream=OTHER)
+    task(conn, "t_def", "[define] Webhook retries", "done", "factonio:define", "define body")
+    run(conn, "t_def", now - 800, {})
+    task(conn, "t_imp", "[implement] PR 9 Unit 2: webhook-retries", "blocked", "factonio:implement", IMPL_BODY,
+         result="needs_input: missing ACME_KEY secret")
+    run(conn, "t_imp", now - 700, {})
+    run(conn, "t_imp", now - 100, {"repo": "acme/api", "pr_number": 9}, outcome="blocked")
+    task(conn, "t_vd", "[verify:diff] acme/api#9", "done", "factonio:verify-diff", VERIFY_BODY + "acme/api#9")
+    run(conn, "t_vd", now - 90, {"verdict": "reject"})
+    task(conn, "t_run", "[design] Retry dashboard", "running", "factonio:design", "design body")
+    run(conn, "t_run", now - 50, {}, outcome=None)
+    task(conn, "t_other", "[define] Other work", "done", "factonio:define", "other", workstream=OTHER)
 
 
 def _seed_summaries(now: float) -> None:

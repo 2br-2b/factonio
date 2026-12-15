@@ -3470,6 +3470,9 @@ from tests.test_v2_workstreams import TestV2WorkstreamProperties  # noqa: E402,F
 from tests.test_v2_inbox import TestLaneProperties, TestV2InboxProperties  # noqa: E402,F401  (collected by unittest)
 # `/v2` inbox interventions: a Trail request never binds to a block of another run.
 from tests.test_v2_interventions import TestInterventionProperties  # noqa: E402,F401  (collected by unittest)
+# Persisted projection store: the codec is total and exact; restarts serve empty-store bodies and project only what a
+# live process would.
+from tests.test_projection_store import TestStoreProperties  # noqa: E402,F401  (collected by unittest)
 
 
 if __name__ == "__main__":

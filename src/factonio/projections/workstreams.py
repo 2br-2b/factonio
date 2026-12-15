@@ -18,12 +18,11 @@ import json
 import os
 import re
 import sqlite3
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from collections.abc import Mapping
-from typing import Any, Callable, Hashable, NamedTuple, Optional, Sequence
+from typing import Any, Hashable, NamedTuple, Optional, Sequence
 
 from .. import metrics, summaries, trail
 from ..config import config
@@ -47,7 +46,7 @@ from ..metrics.workstream_summary import (
     workstream_projection,
 )
 from ..repos.forge import change_url, repo_forge_id
-from . import actions as actions, framing, interventions, ledger, memo, taxonomy
+from . import actions as actions, framing, interventions, ledger, memo, store, taxonomy
 from .intervention_reads import load_blocks
 from .served import TITLE_MAX_CHARS, ServedLines, safe_lines, served_text
 from .watermark import (
@@ -61,13 +60,25 @@ from .watermark import (
     kanban_anchors,
     open_kanban,
     open_trail,
-    read_fingerprints,
     status_shares_key,
     status_version,
     store_identities,
     trail_anchors,
     watermark_on,
     workstream_maxima,
+)
+from .store_codec import Entry, Header
+from .workstream_grains import (
+    FLAGGED,
+    GRAINS,
+    VIEW,
+    ReadSet,
+    WorkstreamView,
+    grain_versions as _grain_versions,
+    persist,
+    project_grained as _project_grained,
+    restore,
+    stat_token as _stat_token,
 )
 from .workstream_units import (
     Card,
@@ -107,6 +118,7 @@ from .workstream_actions import (
 
 
 # Legacy private names (tests).
+_GRAINS = GRAINS
 _stage = stage_row
 _gate_cells = gate_cells
 
@@ -363,9 +375,6 @@ def _unit_key(key: Any, roots: Sequence[str]) -> Optional[str]:
     return None if key is None else served_text(key, roots=roots) or "unit"
 
 
-WorkstreamView = tuple[dict[str, Any], dict[str, Any]]  # (detail payload, `attention_facts` + ``closed``)
-
-
 def project_workstream(facts: WorkstreamFacts) -> dict[str, Any]:
     """The full `GET /v2/workstreams/{workstream}` payload of one workstream (pure)."""
     return project_view(facts)[0]
@@ -559,18 +568,6 @@ def page_summaries(summaries_: Sequence[Mapping[str, Any]], query: ListQuery) ->
 # --- thin `mode=ro` shell -------------------------------------------------------------------------------------
 
 
-def _stat_token(path: Path) -> str:
-    """``os.stat`` token of a SQLite file and its WAL; an empty WAL (a reader just opened it) reads as absent."""
-    parts = []
-    for p in (path, Path(f"{path}-wal")):
-        try:
-            st = os.stat(p)
-        except (FileNotFoundError, NotADirectoryError):
-            st = None
-        parts.append(f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}" if st is not None and st.st_size else "0")
-    return "|".join(parts)
-
-
 def _slugs(names: Sequence[str]) -> list[str]:
     out = []
     for name in names:
@@ -718,82 +715,6 @@ def _project_batch(names: list[str], registry: Mapping[str, Any], versions: Mapp
     return out
 
 
-ReadSet = tuple[tuple[Mapping[str, Any], ...], frozenset[tuple[str, str]]]  # (gate targets, summary keys) read
-
-
-class _Grain(NamedTuple):
-    """What one memoized view read beyond its key (`ReadSet`) and the state it read them at."""
-
-    base: Hashable  # the memo version without any gate / summary state
-    version: Hashable  # the memo version the view was stored under
-    reads: ReadSet
-    token: Hashable  # `_read_tokens` of ``reads`` as projected; `_UNSURE` when a write may have raced the projection
-    grain: Hashable  # the global (``pr-gates/``, `summaries.db`) `_grain_token` it was last validated at
-
-
-_UNSURE = object()
-_GRAINS: dict[str, _Grain] = {}
-_RACES = [0]  # bumped per projection a gate / summary write raced: a fresh version never repeats a raced one's
-_GRAINS_LOCK = threading.Lock()
-
-
-def _grain_token() -> tuple[str, str]:
-    """``(pr-gates/ fingerprint, summaries.db stat token)``: moves on any gate snapshot or summary write."""
-    return dict(read_fingerprints())["g"], _stat_token(summaries.summaries_db_path())
-
-
-def _read_tokens(sets: Mapping[str, ReadSet]) -> dict[str, Hashable]:
-    """Each `ReadSet`'s gate file stats and summary row digests, read in one batched pass."""
-    rows = summaries.read_set_tokens({k for _, keys in sets.values() for k in keys})
-    return {n: (trail.gate_snapshot_tokens(gates), tuple(sorted((k, rows[k]) for k in keys)))
-            for n, (gates, keys) in sets.items()}
-
-
-def _grain_versions(bases: Mapping[str, Hashable], grain: Hashable) -> dict[str, Hashable]:
-    """The memo version of each workstream: the version its last projection was stored under while that projection's
-    read set is unchanged (re-checked in one batched pass only for those last validated at another ``grain``), else
-    a fresh one, so an unrelated gate / summary write keeps every other workstream cached. A raced projection
-    (`_UNSURE`) is never reused and bumps `_RACES`, so a later fresh version never repeats its key even once the
-    read state (and the ``pr-gates/`` listing in ``grain``) is back to the one it was selected at."""
-    with _GRAINS_LOCK:
-        known = {n: g for n in bases if (g := _GRAINS.get(n)) is not None and g.base == bases[n]}
-        races = _RACES[0]
-    now = _read_tokens({n: g.reads for n, g in known.items() if g.grain != grain and g.token is not _UNSURE})
-    out: dict[str, Hashable] = {}
-    for name, base in bases.items():
-        g = known.get(name)
-        if g is None or g.token is _UNSURE or (g.grain != grain and now[name] != g.token):
-            out[name] = (base, now.get(name, grain), races)
-            continue
-        out[name] = g.version
-        with _GRAINS_LOCK:
-            if g.grain != grain and _GRAINS.get(name) is g:
-                _GRAINS[name] = g._replace(grain=grain)
-    return out
-
-
-def _project_grained(own: list[str], bases: Mapping[str, Hashable], versions: Mapping[str, Hashable],
-                     grain: Hashable, project: Callable[[list[str], dict[str, ReadSet]], dict[str, WorkstreamView]]
-                     ) -> dict[str, WorkstreamView]:
-    """``project(own)``, recording each name's `_Grain`. Its token is read before the projection when the name's
-    previous read set predicts this one, else after it; either only holds when ``grain`` did not move meanwhile."""
-    with _GRAINS_LOCK:
-        predicted = {n: g.reads for n in own if (g := _GRAINS.get(n)) is not None}
-    before, reads = _read_tokens(predicted), dict[str, ReadSet]()
-    views = project(own, reads)
-    after = _read_tokens({n: r for n, r in reads.items() if r != predicted.get(n)})
-    steady = _grain_token() == grain
-    with _GRAINS_LOCK:
-        for name, read in reads.items():
-            token = (before[name] if read == predicted.get(name) else after[name]) if steady else _UNSURE
-            _GRAINS.pop(name, None)
-            _GRAINS[name] = _Grain(bases[name], versions[name], read, token, grain)
-        while len(_GRAINS) > memo.MAX_ENTRIES:
-            del _GRAINS[next(iter(_GRAINS))]
-        _RACES[0] += not steady
-    return views
-
-
 def _registry() -> Mapping[str, Any]:
     try:
         return config.list_repos()
@@ -878,20 +799,28 @@ def _scope_extras(kconn: Optional[sqlite3.Connection], tconn: Optional[sqlite3.C
 
 
 def _flagged(tconn: Optional[sqlite3.Connection], registry: Mapping[str, Any], mark: Watermark, path: str,
-             token: str) -> list[dict[str, Any]]:
+             token: str, fresh: Optional[list[Entry]] = None) -> list[dict[str, Any]]:
     """`ledger.flagged_on`, shared by every read of the same `trail.db` file state and registry (concurrent cold reads
     compute it once). ``token`` is the store's `_stat_token` taken before it was opened; it is in the version, so a
     value an immutable read computed while the file changed under it is only ever shared with readers that opened
     the same, since-changed file (their own `StoreChangedError` discards it). A file that already changed after
     ``token`` is read unshared. The version also carries the newest row, its anchor and the row count (a deletion
-    below the newest row), the redaction prefixes and the registered slugs."""
+    below the newest row), the redaction prefixes and the registered slugs. A value this call computed is appended
+    to ``fresh`` (persisted once the read publishes)."""
     if tconn is None or not has_table(tconn, "decisions") or _stat_token(Path(path)) != token:
         return ledger.flagged_on(tconn, registry)
     count = int(tconn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0])
     lin = mark.lineage()
     version = (token, mark.t, lin["ta"], count, tuple(ledger.path_prefixes(registry)), tuple(sorted(registry)))
-    flagged: list[dict[str, Any]] = memo.get_or_compute(("v2_flagged", path, lin["ti"]), version,
-                                                        lambda: ledger.flagged_on(tconn, registry))
+    key = (FLAGGED, path, lin["ti"])
+
+    def compute() -> list[dict[str, Any]]:
+        value = ledger.flagged_on(tconn, registry)
+        if fresh is not None:
+            fresh.append(Entry(key, version, None, value))
+        return value
+
+    flagged: list[dict[str, Any]] = memo.get_or_compute(key, version, compute)
     return flagged
 
 
@@ -913,21 +842,52 @@ def _scope_reads(kconn: Optional[sqlite3.Connection], tconn: Optional[sqlite3.Co
             {n: (kanchors[maxima[n][0]], tanchors[maxima[n][1] or 0]) for n in names_all})
 
 
+def _scope(kconn: Optional[sqlite3.Connection], tconn: Optional[sqlite3.Connection], mark: Watermark,
+           scope_key: tuple[Any, ...], tokens: tuple[str, str]) -> tuple[Any, ...]:
+    """`_scope_reads` of ``scope_key``, memoized by both stores' `_stat_token` taken before they were opened (the
+    `_flagged` rule: a file that already moved since is read unshared, and a value a torn immutable read stored is
+    only ever met by readers of the same since-changed file). Only the plain global scope is stored (one entry);
+    session, focus and single-workstream scopes are only coalesced, so they never evict views."""
+    _, paths, _, session_id, only, focus_session = scope_key
+
+    def read() -> tuple[Any, ...]:
+        return _scope_reads(kconn, tconn, mark, session_id, only, focus_session)
+
+    if (session_id, only, focus_session) != (None, None, None) \
+            or (_stat_token(Path(paths[0])), _stat_token(Path(paths[1]))) != tokens:
+        return memo.coalesce(("v2_scope", *scope_key), read)
+    scope: tuple[Any, ...] = memo.get_or_compute(("v2_scope", *scope_key[1:]), (mark, tokens), read)
+    return scope
+
+
+def _store_header(kconn: Optional[sqlite3.Connection], tconn: Optional[sqlite3.Connection],
+                  identities: tuple[str, str]) -> Optional[Header]:
+    """The persisted-store `Header` of this process and its two stores (schema cookies read inside their snapshots,
+    `store_identities`)."""
+    cookies = tuple(int(c.execute("PRAGMA schema_version").fetchone()[0]) if c is not None else None
+                    for c in (kconn, tconn))
+    return store.header((cookies[0], cookies[1]), identities)
+
+
 def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Optional[str] = None) -> ScopeRead:
     paths = (os.path.realpath(resolve_kanban_db_path()), os.path.realpath(trail.trail_db_path()))
+    fresh_views: dict[str, WorkstreamView] = {}
+    fresh_extra: list[Entry] = []  # other freshly computed entries persisted with the views
     try:
-        identities, token = store_identities(), _stat_token(Path(paths[1]))
+        identities, tokens = store_identities(), (_stat_token(Path(paths[0])), _stat_token(Path(paths[1])))
+        token = tokens[1]
         with memo.Batch[str]() as batch, open_kanban() as kconn, open_trail() as tconn, read_snapshot(kconn), \
                 trail.read_trail_snapshot(tconn):
             mark = watermark_on(kconn, tconn, identities)
+            head = _store_header(kconn, tconn, identities)
+            restore(head)  # once per process and home: persisted entries enter the memo under their stored versions
             registry = _registry()  # read after the "r" fingerprint: a later change re-keys the next request
             roots = host_roots(registry)
             grain = (mark.fingerprints()["g"], _stat_token(summaries.summaries_db_path()))  # before any gate / summary read
-            flagged = _flagged(tconn, registry, mark, paths[1], token)
+            flagged = _flagged(tconn, registry, mark, paths[1], token, fresh_extra)
             # Concurrent reads of one exact store state (watermark, paths, scope) share one scope read.
             scope_key = (mark, paths, roots, session_id, only, focus_session)
-            names, focused, names_all, versions, anchors = memo.coalesce(
-                ("v2_scope", *scope_key), lambda: _scope_reads(kconn, tconn, mark, session_id, only, focus_session))
+            names, focused, names_all, versions, anchors = _scope(kconn, tconn, mark, scope_key, tokens)
             fp, lin = mark.fingerprints(), mark.lineage()
             extra = (fp["c"], fp["r"], lin["ki"], lin["ti"], paths, roots)
             live, audits = metrics.read_live_check_progress(names_all), audit_by_workstream(flagged)
@@ -942,11 +902,13 @@ def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Op
                 out: dict[str, Any] = _project_grained(names_own, bases, grained, grain, lambda o, reads: _project_batch(
                     o, registry, versions, roots, kconn, tconn, live, audits, reads, shares)) \
                     if kconn is not None and names_own else {}
+                fresh_views.update(out)
                 if _STATUS_SHARES in own and shares:  # published with the views: only a clean read stores it
                     out[_STATUS_SHARES] = MappingProxyType(dict(shares))
+                    fresh_extra.append(Entry(status_shares_key(paths), status_version(mark), None, dict(shares)))
                 return out
 
-            batch.claim({**{n: (("v2_workstream", n), grained[n]) for n in names_all},
+            batch.claim({**{n: ((VIEW, n), grained[n]) for n in names_all},
                          _STATUS_SHARES: (status_shares_key(paths), status_version(mark))}, compute)
             (running, loose), focus_extras = copy.deepcopy(memo.coalesce(("v2_scope_extras", *scope_key), lambda: (
                 _scope_extras(kconn, tconn, session_id, only, roots, registry),
@@ -955,6 +917,7 @@ def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Op
         raise
     except (sqlite3.Error, OSError) as exc:
         raise StoreUnavailableError(STORE_UNAVAILABLE) from exc
+    persist(head, fresh_views, grained, fresh_extra)  # only a read that published cleanly gets here
     cached = batch.values  # stored only once both snapshots closed unchanged; waited-on names included
     focus = None if focused is None or focus_extras is None else \
         FocusRead(frozenset(focused), [cached[n] for n in focused if n in cached], *focus_extras)

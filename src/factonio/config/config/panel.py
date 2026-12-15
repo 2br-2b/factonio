@@ -9,6 +9,7 @@ from ...foundation.validators import single_line
 from ...foundation.vocabulary import REASONING_EFFORT_LEVELS
 from .models import EFFORT_KEY, effort_is_invalid, infer_model_vendor
 from .policies import VERIFY_PANEL_AUX_KEY
+from .settings import load_yaml_text
 
 
 def normalize_panel_entry(raw: Any, *, source: str, index: int) -> Optional[dict[str, Any]]:
@@ -80,9 +81,7 @@ def read_aux_panel() -> Optional[list[Any]]:
     cfg_path = get_root_hermes_home_path() / "config.yaml"
     if cfg_path.is_file():
         try:
-            from hermes_yaml import safe_load
-
-            data = safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            data = load_yaml_text(cfg_path, cfg_path.read_text(encoding="utf-8")) or {}
             if isinstance(data, dict):
                 candidates.append((data.get("auxiliary") or {}).get(VERIFY_PANEL_AUX_KEY))
         except Exception:

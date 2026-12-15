@@ -70,13 +70,18 @@ def with_units(rows: list[dict[str, Any]], memo: Optional[CardMemo]) -> list[dic
     return out
 
 
+def decoded_metadata(run_id: Any, raw: Any, memo: Optional[CardMemo]) -> Any:
+    """`parse_json_dict` of run ``run_id``'s ``metadata`` ``raw``, decoded once per run per read (read-only)."""
+    return _once(memo, ("metadata", run_id), partial(parse_json_dict, raw))
+
+
 def decode_run_metadata(runs_by_task: dict[str, list[dict[str, Any]]], memo: Optional[CardMemo] = None
                         ) -> dict[str, list[dict[str, Any]]]:
     """Replace each run's ``metadata`` JSON text by its `parse_json_dict` value, decoded once per run per read (every
     reader parses it through `parse_json_dict`, which returns a dict as-is); the decoded dicts are read-only."""
     for runs in runs_by_task.values():
         for run in runs:
-            run["metadata"] = _once(memo, ("metadata", run["id"]), partial(parse_json_dict, run.get("metadata")))
+            run["metadata"] = decoded_metadata(run["id"], run.get("metadata"), memo)
     return runs_by_task
 
 

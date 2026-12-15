@@ -830,6 +830,36 @@ class TestV2InboxRoutes(unittest.TestCase):
                     self.assertEqual([audits(), audits(), len(calls)], [2, 2, 4])
             self.assertEqual(len([k for k in memo._ENTRIES if k[0] == "v2_flagged"]), 1)
 
+    def test_scope_sql_is_read_once_per_exact_store_state_and_unshared_once_a_file_moved(self):
+        from factonio import trail
+
+        with _home() as home:
+            _insert(home, "ws-a", [{"id": "t_b", "title": "[build] Done", "status": "done", "skill": "factonio:build",
+                                    "offset": 0}])
+            real, calls = ws._scope_reads, []
+
+            def scope_reads(*args: Any) -> Any:
+                calls.append(args[3:])
+                return real(*args)
+
+            def names() -> list[str]:
+                views: list[Any] = ws.load_scope(None).views
+                return [v[0]["workstream"] for v in views]
+
+            with mock.patch.object(ws, "_scope_reads", side_effect=scope_reads):
+                self.assertEqual([names(), names(), len(calls)], [["ws-a"], ["ws-a"], 1])
+                _insert(home, "ws-b", [{"id": "t_c", "title": "[build] Done", "status": "done",
+                                        "skill": "factonio:build", "offset": 1}])
+                self.assertEqual([names(), len(calls)], [["ws-a", "ws-b"], 2])
+                trail.log_decision("approve_design", workstream="ws-a", phase="design", why="", evidence={})
+                self.assertEqual([names(), len(calls)], [["ws-a", "ws-b"], 3])
+                ws.load_scope("sess_none"), ws.load_scope(None, only="ws-a")  # session / detail scopes: never stored
+                self.assertEqual(len(calls), 5)
+                tokens = iter(range(10**6))
+                with mock.patch.object(ws, "_stat_token", side_effect=lambda _p: str(next(tokens))):
+                    self.assertEqual([names(), names(), len(calls)], [["ws-a", "ws-b"], ["ws-a", "ws-b"], 7])
+            self.assertEqual(len([k for k in memo._ENTRIES if k[0] == "v2_scope"]), 1)
+
     def test_running_count_includes_workstream_less_running_cards(self):
         from hermes_cli.kanban_db_connect import connect_closing
 

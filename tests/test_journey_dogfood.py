@@ -298,30 +298,43 @@ class TestColdSidebarProbe(unittest.TestCase):
             self.assertEqual((raw["head_sha"], [j["id"] for j in raw["journeys"]]), ("e" * 40, [one[0]["id"]]))
 
 
+HISTORY_PROBE = PLUGIN_ROOT / "tools/journeys/sidebar_history_probe.py"
+
+
+def history_trace_env(owner: type[unittest.TestCase]) -> dict[str, str]:
+    """Env under which `sidebar_history_probe.py` children append to this process's coverage data (``{}`` when not
+    under coverage); the trace directory is removed with ``owner``'s class cleanups."""
+    coverage = sys.modules.get("coverage")
+    current = coverage.Coverage.current() if coverage else None
+    if current is None:
+        return {}
+    trace = tempfile.TemporaryDirectory(prefix="factonio-history-coverage-")
+    owner.addClassCleanup(trace.cleanup)
+    directory = Path(trace.name)
+    config = directory / "coverage.ini"
+    config.write_text("[run]\nparallel = true\nsource = " + str(PLUGIN_ROOT)
+                      + "\ndata_file = " + current.config.data_file + "\n")
+    (directory / "sitecustomize.py").write_text("import coverage\ncoverage.process_startup()\n")
+    return {"COVERAGE_PROCESS_START": str(config),
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(directory), os.environ.get("PYTHONPATH")]))}
+
+
+def run_history_probe(case: unittest.TestCase, trace_env: dict[str, str], *args: str, **env: str) -> dict[str, Any]:
+    result = subprocess.run([sys.executable, str(HISTORY_PROBE), *args], env=_env(**{**trace_env, **env}), cwd=PLUGIN_ROOT,
+                            capture_output=True, text=True, timeout=900, check=False)
+    case.assertEqual(result.returncode, 0, result.stderr)
+    return json.loads(result.stdout)
+
+
 class TestHistorySidebarProbe(unittest.TestCase):
-    probe = PLUGIN_ROOT / "tools/journeys/sidebar_history_probe.py"
+    probe = HISTORY_PROBE
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.trace_env: dict[str, str] = {}
-        coverage = sys.modules.get("coverage")
-        current = coverage.Coverage.current() if coverage else None
-        if current is not None:
-            cls.trace = tempfile.TemporaryDirectory(prefix="factonio-history-coverage-")
-            cls.addClassCleanup(cls.trace.cleanup)
-            directory = Path(cls.trace.name)
-            config = directory / "coverage.ini"
-            config.write_text("[run]\nparallel = true\nsource = " + str(PLUGIN_ROOT)
-                              + "\ndata_file = " + current.config.data_file + "\n")
-            (directory / "sitecustomize.py").write_text("import coverage\ncoverage.process_startup()\n")
-            cls.trace_env = {"COVERAGE_PROCESS_START": str(config),
-                             "PYTHONPATH": os.pathsep.join(filter(None, [str(directory), os.environ.get("PYTHONPATH")]))}
+        cls.trace_env = history_trace_env(cls)
 
     def run_probe(self, *args: str, **env: str) -> dict[str, Any]:
-        result = subprocess.run([sys.executable, str(self.probe), *args], env=_env(**{**self.trace_env, **env}), cwd=PLUGIN_ROOT,
-                                capture_output=True, text=True, timeout=900, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        return run_history_probe(self, self.trace_env, *args, **env)
 
     def test_inactive_history_proposal_is_valid_without_changing_live_journeys(self) -> None:
         example = json.loads((PROPOSAL.parent / "factonio-sidebar-history.json").read_text())
@@ -347,8 +360,40 @@ class TestHistorySidebarProbe(unittest.TestCase):
         for j in raw["journeys"]:
             self.assertEqual(len(j["samples"]), 10 if scale == "contract" else 1)
             self.assertTrue(all(s["outcome"] == "success" for s in j["samples"]), j)
-            self.assertTrue(all(s["projected_workstreams"] == j["workload_scale"]["listed"] for s in j["samples"]), j)
+            # A restart reuses the earlier process's stored projections; a rebuild uses none and projects everything.
+            restart = ".restart-" in j["id"]
+            want = (0, None) if restart else (j["workload_scale"]["listed"], 0)
+            for sample in j["samples"]:
+                self.assertEqual(sample["projected_workstreams"], want[0], j)
+                self.assertTrue(sample["store_entries_used"] > 0 if restart else sample["store_entries_used"] == 0, j)
         self.assertLess(raw["probe"]["wall_seconds"], 60)
+
+    def test_precondition_records_a_projecting_restart_or_a_store_using_rebuild_as_a_failure(self) -> None:
+        sys.path.insert(0, str(self.probe.parent))
+        import sidebar_history_probe as probe
+        ok = {"outcome": "success", "duration_ms": 1.0, "projected_workstreams": 0, "store_entries_used": 3,
+              "store_entries_rejected": 0}
+        self.assertEqual(probe.precondition("restart-1x", ok), ok)
+        self.assertEqual(probe.precondition("restart-2x", {**ok, "projected_workstreams": 1})["signal"],
+                         "sidebar.precondition")
+        rebuild = {**ok, "projected_workstreams": 3, "store_entries_used": 0}
+        self.assertEqual(probe.precondition("rebuild-1x", rebuild), rebuild)
+        for found in ({"store_entries_used": 1}, {"store_entries_rejected": 1}):
+            self.assertEqual(probe.precondition("rebuild-1x", {**rebuild, **found})["outcome"], "failure")
+        failed = {**ok, "outcome": "timeout", "projected_workstreams": 9}
+        self.assertEqual(probe.precondition("restart-1x", failed), failed)
+
+    def test_a_failed_live_process_read_fails_the_changed_history_control(self) -> None:
+        sys.path.insert(0, str(self.probe.parent))
+        import sidebar_history_probe as probe
+        read = {"outcome": "success", "digests": {"list": "d"}, "projected": ["ws-a"], "projected_workstreams": 1}
+        live = {"before": dict(read), "after": dict(read)}
+        self.assertTrue(probe.matches_live(read, read, live, 1))
+        self.assertTrue(probe.matches_live(read, read, live, None))
+        for side in ("before", "after"):
+            with self.subTest(side=side):
+                self.assertFalse(probe.matches_live(read, read, {**live, side: {**read, "outcome": "failure"}}, 1))
+        self.assertFalse(probe.matches_live(read, read, live, 0))
 
     def test_incomplete_read_sets_never_report_success(self) -> None:
         from unittest.mock import patch

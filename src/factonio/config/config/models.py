@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from ...foundation.store_kanban import get_root_hermes_home_path, normalize_reasoning_effort
 from ...foundation.vocabulary import REASONING_EFFORT_LEVELS, ROUTER_PROVIDERS, VENDOR_ALIASES
+from .settings import load_yaml_text
 
 
 EFFORT_KEY = "reasoning_effort"
@@ -70,14 +71,12 @@ def _parse_aux_slot_yaml(safe_load: Any, cfg_path: Path, task_key: str) -> tuple
 def read_aux_slot_from_yaml(task_key: str, reads: Optional[ConfigReads] = None) -> tuple[str, str, Any]:
     """Direct YAML fallback when auxiliary_task_config isn't hydrated (e.g. cold CLI tests); a ``reads`` batch parses
     each distinct file text once."""
-    from hermes_yaml import safe_load
-
     cfg_path = get_root_hermes_home_path() / "config.yaml"
     if not cfg_path.is_file():
         return "", "", None
 
     def load(text: str) -> Any:
-        return read_once(reads, ("yaml", text), lambda: safe_load(text))
+        return read_once(reads, ("yaml", text), lambda: load_yaml_text(cfg_path, text))
 
     return _parse_aux_slot_yaml(load, cfg_path, task_key)
 

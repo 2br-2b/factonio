@@ -1,4 +1,5 @@
-"""Bounded, thread-safe, process-local memo for `/v2` projections, keyed by a store watermark version (no disk I/O).
+"""Bounded, thread-safe, process-local memo for `/v2` projections, keyed by a store watermark version (no disk I/O;
+`store` may `seed` it with persisted entries under their stored versions).
 
 Concurrent misses on one exact ``(key, version)`` are coalesced (singleflight): one thread computes, the others wait
 for its value or its exception; an exception is never stored."""
@@ -7,7 +8,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from collections.abc import Hashable, Mapping
+from collections.abc import Hashable, Iterable, Mapping
 from types import TracebackType
 from typing import Any, Callable, Generic, Optional, TypeVar
 
@@ -153,6 +154,19 @@ def peek(key: Hashable, version: Hashable) -> Any:
     with _LOCK:
         hit = _ENTRIES.get(key)
     return hit[1] if hit is not None and hit[0] == version else None
+
+
+def seed(items: Iterable[tuple[Hashable, Hashable, Any]]) -> int:
+    """Store each ``(key, version, value)`` whose key holds nothing yet, as the least recently used entries (a
+    persisted entry never displaces one this process computed); the number stored."""
+    stored = 0
+    with _LOCK:
+        for key, version, value in items:
+            if key not in _ENTRIES and len(_ENTRIES) < MAX_ENTRIES:
+                _ENTRIES[key] = (version, value)
+                _ENTRIES.move_to_end(key, last=False)
+                stored += 1
+    return stored
 
 
 def clear() -> None:

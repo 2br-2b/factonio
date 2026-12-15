@@ -16,6 +16,7 @@ import sqlite3
 import sys
 import time
 from contextlib import closing, contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence
@@ -47,8 +48,8 @@ from ..verification.panel import (
     text_or_none,
 )
 from ..foundation.vocabulary import INCONCLUSIVE_VERDICTS, PLUGIN_ID, REJECT_VERDICTS, VERIFY_PHASES, WORKER_PROFILE
-from .card_memo import (CardMemo, decode_run_metadata, header_once, known_cards, remember_cards, targets_once,
-                        with_units, workstream_mode_once)
+from .card_memo import (CardMemo, decode_run_metadata, decoded_metadata, header_once, known_cards, remember_cards,
+                        targets_once, with_units, workstream_mode_once)
 from .card_summaries import WorkstreamKeys, enrich_with_summaries, latest_run_starts
 from .workstream_summary import (
     barrier_str,
@@ -623,17 +624,18 @@ def _strict_trail(trail_db: Optional[Path], strict: bool) -> Iterator[Optional[s
 def _status_unresolved(
     conn: sqlite3.Connection, db_path: Path, keys: list[str], *, assignee: str,
     repos: Optional[Mapping[str, Any]], trail_db: Optional[Path], strict: bool,
-    known: Optional[Mapping[str, StatusShare]] = None,
+    known: Optional[Mapping[str, StatusShare]] = None, memo: Optional[CardMemo] = None,
 ) -> int:
     """`_unresolved_attention_count` over every live card of the attention ``keys`` groups, merged PR units settled
     from `trail.db` (read only when a named workstream needs attention). ``strict`` raises where a nested store read
     (workstream snapshots, `trail.db`, `repos.json`) would otherwise degrade. ``known``: named workstreams' shares
-    already decided on this exact store state (`thread_cards` ``status_shares``); only the other keys are read."""
+    already decided on this exact store state (`thread_cards` ``status_shares``); only the other keys are read.
+    ``memo``: the read's `CardMemo`."""
     known = known or {}
     named = [k for k in keys if k]
     fresh = [k for k in keys if not k or k not in known]  # every group no `known` share decides
     fresh_named = [k for k in fresh if k]
-    memo: CardMemo = {}
+    memo = {} if memo is None else memo
     cards = _workstream_key_cards(conn, fresh, assignee, memo) if fresh else []
     merged: Mapping[str, Sequence[Any]] = {}
     if named:  # the same store reads fail closed whether or not a share is reused
@@ -660,13 +662,15 @@ def _status_counts_on_conn(
     counts = status_tally(conn, assignee)
     if not counts["total"]:
         return counts
-    rejected, inconclusive, keys = verdict_tally(conn, assignee, known)
+    memo: CardMemo = {}  # one read transaction: run metadata the verdicts decode is decoded once
+    rejected, inconclusive, keys = verdict_tally(conn, assignee, known, partial(decoded_metadata, memo=memo))
     counts["rejected"], counts["inconclusive"] = rejected, inconclusive
     counts["attention"] = counts["blocked"] + counts["triage"] + rejected + inconclusive
     keys |= held_workstream_keys(conn, assignee)
     if keys:
         counts["unresolved_attention"] = _status_unresolved(
-            conn, db_path, sorted(keys), assignee=assignee, repos=repos, trail_db=trail_db, strict=strict, known=known
+            conn, db_path, sorted(keys), assignee=assignee, repos=repos, trail_db=trail_db, strict=strict, known=known,
+            memo=memo,
         )
     return counts
 

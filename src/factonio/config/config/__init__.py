@@ -85,6 +85,7 @@ from .settings import (
     design_dir_path as design_dir_path,
     holdout_dir_path as holdout_dir_path,
     investigation_report_path as investigation_report_path,
+    load_yaml_text,
     read_plugin_settings_strict as read_plugin_settings_strict,
     registered_entry,
     repos_store_file,
@@ -406,8 +407,6 @@ def registered_repo_for_path(path: str | os.PathLike[str]) -> Optional[dict[str,
 
 def _profile_default_model(profile_name: str = WORKER_PROFILE) -> tuple[str, str]:
     """Read (provider, model) from a named profile's config.yaml, falling back to root."""
-    from hermes_yaml import safe_load
-
     candidates = [
         get_root_hermes_home_path() / "profiles" / profile_name / "config.yaml",
         get_root_hermes_home_path() / "config.yaml",
@@ -416,7 +415,7 @@ def _profile_default_model(profile_name: str = WORKER_PROFILE) -> tuple[str, str
         if not path.is_file():
             continue
         try:
-            data = safe_load(path.read_text(encoding="utf-8")) or {}
+            data = load_yaml_text(path, path.read_text(encoding="utf-8")) or {}
             model_cfg = data.get("model") if isinstance(data, dict) else None
             if isinstance(model_cfg, dict):
                 provider = str(model_cfg.get("provider") or "").strip()

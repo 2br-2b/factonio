@@ -364,6 +364,37 @@ class TestSummaryStore(unittest.TestCase):
             keys = [f"t_{i}" for i in range(1200)]
             self.assertEqual(summaries.read_ready("card_name", keys), {"t_999": "Found it"})
 
+    def test_read_set_tokens_scan_a_small_store_once_with_the_chunked_tokens(self):
+        with isolated_hermes_home() as home:
+            for kind, key, title in [("card_name", "t_1", "a"), ("card_name", "t_1", "b"), ("unit_name", "u", "c")]:
+                summaries.enqueue_summary(kind, key, {"title": title})
+            keys = {("card_name", "t_1"), ("unit_name", "u"), ("card_name", "t_9")}
+            with mock.patch.object(store, "_KEY_CHUNK", 1):
+                chunked = summaries.read_set_tokens(keys)
+            statements: list[str] = []
+            real = store.open_summaries_ro
+
+            def traced(path: Path) -> sqlite3.Connection | None:
+                conn = real(path)
+                if conn is not None:
+                    conn.set_trace_callback(statements.append)
+                return conn
+
+            many = keys | {("card_name", f"t_x{i}") for i in range(10)}  # more keys than the store has pages
+            with mock.patch.object(store, "open_summaries_ro", traced):
+                scanned = summaries.read_set_tokens(many)
+            self.assertEqual([s for s in statements if s.startswith("SELECT")], [
+                "SELECT kind, entity_key, input_digest, status, updated_at FROM summaries"])  # no full-table sort
+            self.assertEqual({k: scanned[k] for k in keys}, chunked)
+            self.assertEqual(len(set(chunked.values())), 3)
+            with contextlib.closing(sqlite3.connect(_db(home))) as conn:
+                conn.execute("UPDATE summaries SET status = 'failed' WHERE kind = 'unit_name'")
+                conn.commit()
+            after = summaries.read_set_tokens(many)
+            self.assertNotEqual(after[("unit_name", "u")], scanned[("unit_name", "u")])
+            self.assertEqual({k: v for k, v in after.items() if k[0] != "unit_name"},
+                             {k: v for k, v in scanned.items() if k[0] != "unit_name"})
+
     def test_put_ready_sync_upgrades_pending_but_never_overwrites_ready_or_failed(self):
         with isolated_hermes_home() as home:
             fields = {"reason": "stalled"}
