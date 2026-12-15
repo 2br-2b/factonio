@@ -17,11 +17,15 @@ packages once, serially, so concurrent workers never race a cold ``~/.npm/_npx``
 With ``--coverage-dir DIR``, every worker runs under ``coverage run --parallel-mode`` writing into
 ``DIR`` (outside the checkout), then combines the shards and exports ``DIR/coverage.json`` for
 ``tools/code_health_check.py``.
+
+When the root ``HERMES_HOME``'s ``plugin-data/factonio`` exists (POSIX only), warm-up and the suite hold the Harness
+host hook lock shared, so an ``exclusive`` hook (the journey probe) never overlaps a test run on the same host.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -35,7 +39,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from types import ModuleType
+from typing import Iterator, Optional
 
 _RAN_RE = re.compile(r"^Ran\s+(\d+)\s+tests?\s+in\s+", re.MULTILINE)
 _MODULE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -145,8 +150,9 @@ class ModuleResult:
 
 
 def default_workers() -> int:
-    """Bounded default worker count: full CPU count on CI (2-4 cores), capped at 8 locally."""
-    return max(1, min(os.cpu_count() or 1, 8))
+    """Bounded default worker count: one per reported CPU, capped at 4 (1 when unknown) so a local run leaves room
+    for concurrent Harness hooks; ``-j`` overrides it."""
+    return max(1, min(os.cpu_count() or 1, 4))
 
 
 def parse_ran_count(output: str) -> int:
@@ -338,6 +344,78 @@ def warm_npx_cache(root: Path, env: dict[str, str]) -> None:
             )
         except (OSError, subprocess.SubprocessError):
             continue
+
+
+HOST_LOCK_ENV = "FACTONIO_HOST_HOOK_LOCK"
+
+
+def root_hermes_home() -> Path:
+    """The root ``HERMES_HOME`` (``store_kanban.get_root_hermes_home_path`` without importing Hermes): the active
+    ``HERMES_HOME`` (default ``~/.hermes``) with a terminal ``profiles/<name>`` stripped."""
+    raw = os.environ.get("HERMES_HOME", "").strip()
+    suffix = os.environ.get("HERMES_DATA_DIR_SUFFIX", "")
+    active = Path(os.path.expanduser(os.path.expandvars(raw))) if raw else Path.home() / f".hermes{suffix}"
+    return active.parent.parent if active.parent.name == "profiles" else active
+
+
+def _posix_fcntl() -> Optional[ModuleType]:
+    try:
+        import fcntl
+    except ImportError:  # non-POSIX: no flock
+        return None
+    return fcntl
+
+
+def _acquire_shared(fcntl_mod: ModuleType, directory: Path) -> int:
+    """``hooks.lock`` held shared after passing ``hooks.turnstile`` (as ``harness/runtime_parts/host_lock.py``)."""
+    directory.mkdir(mode=0o700, exist_ok=True)
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    lock_fd = os.open(directory / "hooks.lock", flags, 0o600)
+    try:
+        turnstile = os.open(directory / "hooks.turnstile", flags, 0o600)
+        try:
+            fcntl_mod.flock(turnstile, fcntl_mod.LOCK_EX)
+            fcntl_mod.flock(lock_fd, fcntl_mod.LOCK_SH)
+        finally:
+            os.close(turnstile)  # admitted: a waiting exclusive hook may take the turnstile now
+    except BaseException:
+        os.close(lock_fd)
+        raise
+    return lock_fd
+
+
+@contextlib.contextmanager
+def host_hook_lock_shared() -> Iterator[Optional[str]]:
+    """Hold the host hook lock shared for the body and expose it to children as ``FACTONIO_HOST_HOOK_LOCK``; yields
+    the lock's realpath, or ``None`` when not joined (no ``<root>/plugin-data/factonio``, non-POSIX, or a lock setup
+    ``OSError``). A run nested under this root's held lock inherits it without waiting again."""
+    data = root_hermes_home() / "plugin-data" / "factonio"
+    fcntl = _posix_fcntl()
+    if fcntl is None or not data.is_dir():
+        yield None
+        return
+    directory = data / "host-locks"
+    if os.environ.get(HOST_LOCK_ENV) == os.path.realpath(directory / "hooks.lock"):
+        yield os.environ[HOST_LOCK_ENV]
+        return
+    try:
+        lock_fd = _acquire_shared(fcntl, directory)
+    except OSError as exc:
+        print(f"Host hook lock unavailable, running unlocked: {type(exc).__name__}: {exc.strerror or exc}",
+              file=sys.stderr)
+        yield None
+        return
+    marker = os.path.realpath(directory / "hooks.lock")
+    previous = os.environ.get(HOST_LOCK_ENV)
+    os.environ[HOST_LOCK_ENV] = marker
+    try:
+        yield marker
+    finally:
+        if previous is None:
+            os.environ.pop(HOST_LOCK_ENV, None)
+        else:
+            os.environ[HOST_LOCK_ENV] = previous
+        os.close(lock_fd)
 
 
 def _build_env(root: Path) -> dict[str, str]:
@@ -595,17 +673,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not modules:
         print(f"No test modules found under {args.root / 'tests'}", file=sys.stderr)
         return 2
-    if args.workers > 1 and len(modules) > 1:
-        warm_npx_cache(args.root, dict(os.environ))
-    code, results, wall = run_suite(
-        args.root,
-        modules,
-        workers=args.workers,
-        coverage_dir=args.coverage_dir,
-        coverage_shard=args.coverage_shard,
-        failfast=args.failfast,
-        verbose=args.verbose,
-    )
+    with host_hook_lock_shared():
+        if args.workers > 1 and len(modules) > 1:
+            warm_npx_cache(args.root, dict(os.environ))
+        code, results, wall = run_suite(
+            args.root,
+            modules,
+            workers=args.workers,
+            coverage_dir=args.coverage_dir,
+            coverage_shard=args.coverage_shard,
+            failfast=args.failfast,
+            verbose=args.verbose,
+        )
     _print_summary(results, wall, code)
     return code
 

@@ -521,13 +521,17 @@ class TestHistorySidebarProbe(unittest.TestCase):
     def test_pinned_scales_seed_exact_physical_counts_and_representative_shape(self) -> None:
         import sqlite3
         import statistics
+        def untraced(*args: str) -> dict[str, Any]:
+            # Seeding thousands of rows under a child trace overloads the host; the smoke tests trace these paths.
+            return self.run_probe(*args, COVERAGE_PROCESS_START="")
+
         scales = {"calibration": (190, 177, 4310, 11715), "1x": (203, 189, 4546, 12420),
                   "2x": (406, 378, 9092, 24840)}
         with tempfile.TemporaryDirectory(prefix="factonio-history-scales-") as tmp:
             for scale, counts in scales.items():
                 with self.subTest(scale):
                     directory = Path(tmp) / scale
-                    result = self.run_probe("seed", "--scale", scale, "--dir", str(directory))
+                    result = untraced("seed", "--scale", scale, "--dir", str(directory))
                     home = directory / "home"
                     with sqlite3.connect(f"{(home / 'kanban.db').as_uri()}?mode=ro", uri=True) as conn:
                         physical = (conn.execute("SELECT count(DISTINCT tenant) FROM tasks").fetchone()[0],
@@ -547,12 +551,12 @@ class TestHistorySidebarProbe(unittest.TestCase):
                         trail_rows = conn.execute("SELECT count(*) FROM decisions").fetchone()[0]
                     self.assertEqual((*physical, trail_rows), counts)
                     self.assertEqual(tuple(result[k] for k in ("workstreams", "listed", "cards", "trail_rows")), counts)
-                    read = self.run_probe("read", "--dir", str(directory))
+                    read = untraced("read", "--dir", str(directory))
                     self.assertEqual((read["outcome"], read["projected_workstreams"]), ("success", counts[1]))
                     if scale == "calibration":
                         for _ in range(2):
-                            self.run_probe("mutate", "--dir", str(directory), "--change", "gate-snapshot")
-                            read = self.run_probe("read", "--dir", str(directory))
+                            untraced("mutate", "--dir", str(directory), "--change", "gate-snapshot")
+                            read = untraced("read", "--dir", str(directory))
                             self.assertEqual(read["outcome"], "success", read)
 
     def test_every_mutation_runs_against_synthetic_history(self) -> None:
