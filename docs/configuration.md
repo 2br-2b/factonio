@@ -790,6 +790,9 @@ A hook that cannot share the machine runs alone first ([Manual](https://factonio
 
 - `"exclusive": true` on schema-v3+ hooks (default `false`), e.g. a heavy build or a daemon-spawning tool. Any non-boolean is a schema error, and v2 / verify.md hooks may not declare it.
 - With parallel hooks (`--parallel-hooks`, `FACTONIO_PARALLEL_HOOKS=1` or Mechanical Verification), each exclusive hook runs alone first, in manifest order, then the others share the bounded pool. Without parallel hooks nothing changes.
+- Exclusive means the whole host. Every hook of every Factonio hook run sharing one root `HERMES_HOME` (Mechanical Verification, `harness check --run-hooks`), with or without parallel hooks, takes a host lock: an exclusive hook holds it alone, the others share it. A waiting exclusive hook holds off hooks that arrive after it. Lock wait never counts toward `timeout_s` or `duration_s`.
+- A run nested in a hook that holds the lock reuses it (`lock: "inherited"`). A hook whose lock cannot be opened or taken fails without running (`hook did not run: host hook lock unavailable: ...`).
+- Each hook result carries `host`: `lock`, `lock_wait_s`, `started_at` / `ended_at`, `load_1m` (at start and end) and `cpus`. A failing hook's Mechanical Verification receipt error ends with `; host: load 1m <start>→<end> on <cpus> CPUs, <lock> lock after <wait> s wait`.
 - The report keeps manifest order. `exclusive` never changes the owner approval digest, and toggling it is not gate loosening.
 
 ### Changed-files hand-off

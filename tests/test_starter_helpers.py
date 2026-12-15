@@ -19,7 +19,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import types
 import unittest
 import warnings
@@ -1711,10 +1710,14 @@ class TestStructureCheck(_RepoCase):
                          [True, False, False, True, False])
         self.assertEqual([match(p, "a[.-0]b") for p in ("a.b", "a0b", "a/b")], [True, True, False])
         self.assertEqual(structure_check.compile_glob("a/**/**/b***c"), structure_check.compile_glob("a/**/b*c"))
-        started = time.monotonic()  # a backtracking matcher takes minutes here
-        self.assertEqual([match("a" * 40 + "b", "*" * 20 + "c"), match("a" * 40, "*a" * 20 + "*b"),
-                          match("x/" * 30 + "y.py", "/".join(["**"] * 20) + "/y.py")], [False, False, True])
-        self.assertLess(time.monotonic() - started, 0.5)
+        adversarial = [("a" * 40 + "b", "*" * 20 + "c"), ("a" * 40, "*a" * 20 + "*b"),
+                       ("x/" * 30 + "y.py", "/".join(["**"] * 20) + "/y.py")]
+        with mock.patch.object(structure_check, "_token_matches", wraps=structure_check._token_matches) as token:
+            self.assertEqual([match(p, g) for p, g in adversarial], [False, False, True])
+        # Work, not wall clock: the DP tries each (token, path char) pair at most once; backtracking is exponential.
+        bound = sum(len(path) * sum(len(s) for s in structure_check.compile_glob(glob) if s != "**")
+                    for path, glob in adversarial)
+        self.assertTrue(0 < token.call_count <= bound, (token.call_count, bound))
         self.assertEqual([match(p, "[!]a]") for p in ("]", "a", "b")], [False, False, True])
         self.assertEqual([match(p, "[]^[]") for p in ("]", "^", "[", "a")], [True, True, True, False])
         self.assertEqual([match(p, "a/**/b/*.go") for p in ("a/b/x.go", "a/q/r/b/x.go", "a/b/c/x.go")],

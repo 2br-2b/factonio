@@ -397,7 +397,7 @@ class TestFlakeRuns(unittest.TestCase):
             self.assertEqual((entry["ok"], entry["exit_code"]), (False, 1))
             self.assertEqual(sorted(entry), sorted(["name", "kind", "optional", "command", "exit_code", "ok",
                                                     "timed_out", "duration_s", "stdout", "stderr", "stdout_sha256",
-                                                    "stderr_sha256", "timeout_s"]))
+                                                    "stderr_sha256", "timeout_s", "host"]))
             self.assertEqual(Path(hook["command"][2]).read_text(), "1")
 
     def test_report_hooks_consume_the_report_per_attempt_and_compare_counts(self) -> None:

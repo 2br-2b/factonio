@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -20,6 +21,7 @@ from tests.test_verify_harness import _commit_all, _git, _write
 setUpModule = start_approval_stub
 
 OID = "oid sha256:" + "4d7a2146" * 8
+HOST_SUFFIX = r"; host: load 1m \d+\.\d→\d+\.\d on \d+ CPUs, shared lock after \d+\.\d s wait"  # `host_suffix`
 POINTER = f"version https://git-lfs.github.com/spec/v1\n{OID}\nsize 1048576\n"
 KEYS = {"checked", "submodules_present", "submodule_paths", "uninitialized_submodules", "lfs_pointers_detected",
         "lfs_pointer_paths", "lfs_pointer_count", "lfs_scan_truncated", "hints"}
@@ -293,7 +295,8 @@ class TestMechanicalVerifyGitEdges(_CloneCase):
         self._assert_advisories(res)
         hints = res["git_advisories"]["hints"]
         self.assertEqual(res["public_errors"][-2:], hints)
-        self.assertIn("Required hook 'needs-assets' exited 3: cannot open vendor/sub/lib.h", res["public_errors"][:-2])
+        line = re.escape("Required hook 'needs-assets' exited 3: cannot open vendor/sub/lib.h") + HOST_SUFFIX
+        self.assertTrue(any(re.fullmatch(line, e) for e in res["public_errors"][:-2]), res["public_errors"])
         for hint in hints:
             self.assertEqual(res["public_errors"].count(hint), 1)
         self.assertNotIn("_raw_failure_text", res)
@@ -306,8 +309,9 @@ class TestMechanicalVerifyGitEdges(_CloneCase):
         self._assert_advisories(res)
         submodule_hint, lfs_hint = res["git_advisories"]["hints"]
         self.assertNotIn(submodule_hint, res["public_errors"])
-        self.assertEqual(res["public_errors"][-2:],
-                         ["Required hook 'lint' exited 127: bash: golangci-lint: command not found", lfs_hint])
+        self.assertRegex(res["public_errors"][-2],
+                         "^" + re.escape("Required hook 'lint' exited 127: bash: golangci-lint: command not found") + HOST_SUFFIX + "$")
+        self.assertEqual(res["public_errors"][-1], lfs_hint)
         self.assertNotIn("_raw_failure_text", res)
 
     def test_carriage_return_pointer_path_gets_failure_hint(self):

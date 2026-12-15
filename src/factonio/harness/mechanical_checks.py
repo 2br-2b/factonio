@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import math
 import os
 import re
 import stat
@@ -197,11 +198,13 @@ def hook_evidence(chk: dict[str, Any], *, timings: bool = False, worktree_paths:
     """``(required_hooks, hook_results)`` fast-path evidence from a `check_harness` result; with ``timings`` (the
     Mechanical Verification receipt) results also keep each hook's public ``kind`` and ``duration_s`` / ``timeout_s`` when known.
     A failing result also carries its barrier-safe `failing_hook_diagnostics` (sanitized with ``worktree_paths`` and
-    ``hidden``); a passing one is unchanged."""
+    ``hidden``), plus with ``timings`` its path-free ``host`` facts (`host_hook_lock`); a passing one is unchanged."""
     required = [{"name": h["name"], "kind": h["kind"], "optional": False} for h in (chk.get("hooks") or [])
                 if isinstance(h, dict) and not h.get("optional", False) and h.get("name") and h.get("kind")]
     results = [{"name": r["name"], "ok": bool(r.get("ok")), **(_hook_timing(r) if timings else {}),
-                **({} if r.get("ok") else failing_hook_diagnostics(r, worktree_paths, hidden))}
+                **({} if r.get("ok") else {**failing_hook_diagnostics(r, worktree_paths, hidden),
+                                            **({"host": dict(r["host"])} if timings and isinstance(r.get("host"), dict)
+                                               else {})})}
                for r in ((chk.get("hook_results") or {}).get("results") or [])
                if isinstance(r, dict) and not r.get("optional", False) and r.get("name")]
     return required, results
@@ -257,6 +260,24 @@ def failing_hook_diagnostics(result: Mapping[str, Any], worktree_paths: Sequence
         out["report_violations"] = [clean(v) for v in (violations if isinstance(violations, list) else [])
                                     [:MAX_REPORT_VIOLATIONS]]
     return out
+
+
+def _one_decimal(value: Any) -> str:
+    finite = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return f"{value:.1f}" if finite else "?"
+
+
+def host_suffix(host: Any) -> str:
+    """``; host: load 1m <start>→<end> on <cpus> CPUs, <lock> lock after <wait> s wait`` of a hook's ``host`` facts
+    (`host_hook_lock`), ``""`` when it has none."""
+    if not isinstance(host, Mapping):
+        return ""
+    load = host.get("load_1m")
+    start, end = (load[0], load[-1]) if isinstance(load, list) and load else (None, None)
+    cpus = host.get("cpus")
+    lock = host.get("lock") if host.get("lock") in ("exclusive", "shared", "inherited") else "?"
+    return (f"; host: load 1m {_one_decimal(start)}→{_one_decimal(end)} on "
+            f"{cpus if type(cpus) is int else '?'} CPUs, {lock} lock after {_one_decimal(host.get('lock_wait_s'))} s wait")
 
 
 def _hook_timing(result: dict[str, Any]) -> dict[str, Any]:

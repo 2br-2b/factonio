@@ -24,6 +24,7 @@ from .mechanical_checks import (
     first_output_line,
     harness_flags,
     hook_evidence,
+    host_suffix,
     optional_hook_evidence,
     public_error,
     public_gate as _gate,
@@ -517,8 +518,8 @@ def _removed_harness_files(work: Path, base_ref: str) -> list[str]:
 
 def failing_hook_error(entry: Mapping[str, Any]) -> Optional[str]:
     """The public error line of one failing ``hook_results`` entry (with its `failing_hook_diagnostics`), ``None``
-    for a passing one: ``Required hook '<name>' exited <code>: <excerpt>`` (or ``timed out after <n>s``), ending
-    ``; report: <first violation or error_code>`` when the hook has a failing report."""
+    for a passing one: ``Required hook '<name>' exited <code>: <excerpt>`` (or ``timed out after <n>s``), then
+    ``; report: <first violation or error_code>`` when the hook has a failing report, ending with its `host_suffix`."""
     if entry.get("ok") is not False:
         return None
     if entry.get("timed_out") is True:
@@ -530,7 +531,7 @@ def failing_hook_error(entry: Mapping[str, Any]) -> Optional[str]:
     excerpt = entry.get("output_excerpt")
     line = f"Required hook '{entry['name']}' {why}" + (f": {excerpt}" if excerpt else "")
     report = next(iter(entry.get("report_violations") or []), None) or entry.get("report_error_code")
-    return line + (f"; report: {report}" if report else "")
+    return line + (f"; report: {report}" if report else "") + host_suffix(entry.get("host"))
 
 
 def _raw_failure_text(chk: dict[str, Any]) -> list[str]:

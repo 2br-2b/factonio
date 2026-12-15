@@ -1235,7 +1235,7 @@ class TestParallelHooks(unittest.TestCase):
         seq_fake, _ = self._fake_runner()
 
         def untimed(res: dict[str, Any]) -> dict[str, Any]:
-            return {**res, "results": [{k: v for k, v in r.items() if k != "duration_s"} for r in res["results"]]}
+            return {**res, "results": [{k: v for k, v in r.items() if k not in ("duration_s", "host")} for r in res["results"]]}
 
         self.assertEqual(untimed(parallel), untimed(self._run(seq_fake)))
         from factonio.harness.runtime import DEFAULT_HOOK_TIMEOUT

@@ -1485,7 +1485,8 @@ class TestMinimalSubprocessEnv(unittest.TestCase):
     def test_hooks_doctor_read_only_probes_and_default_runs_never_leak_secrets(self):
         from factonio.harness import _runtime, read_only_probes, run_read_only_probes, run_harness_hooks
 
-        with isolated_hermes_home() as home, mock.patch.dict(os.environ, {**SECRET_ENV, **ALLOWED_ENV}):
+        with isolated_hermes_home() as home, mock.patch.dict(os.environ, {**SECRET_ENV, **ALLOWED_ENV}), \
+                mock.patch("factonio.harness.runtime_parts.host_lock.host_lock_dir", return_value=home / "locks"):
             for hook in ({"name": "plain", "kind": "static_check", "command": ENV_DUMP},
                          {**_health(max_crap=4), "command": ENV_DUMP}):
                 res = run_harness_hooks(home, hooks=[hook], base_ref="HEAD")

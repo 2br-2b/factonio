@@ -245,7 +245,7 @@ class TestReportHookGate(unittest.TestCase):
             self.assertNotIn("report", plain_entry)
             self.assertEqual(sorted(plain_entry), sorted(["name", "kind", "optional", "command", "exit_code", "ok",
                                                           "timed_out", "duration_s", "stdout", "stderr",
-                                                          "stdout_sha256", "stderr_sha256", "timeout_s"]))
+                                                          "stdout_sha256", "stderr_sha256", "timeout_s", "host"]))
             report = entry["report"]
             self.assertEqual((report["finding_count"], len(report["findings"])), (25, 20))
             for finding in report["findings"]:
@@ -514,7 +514,7 @@ class TestReportHookGate(unittest.TestCase):
                              "report": {"parser": "sarif", "path": "out/o.sarif"}})
             chk = {"hooks": [], "hook_results": res}
             _, results = hook_evidence(chk, timings=True)
-            self.assertEqual([sorted(r) for r in results], [["duration_s", "exit_code", "kind", "name", "ok", "output_excerpt",
+            self.assertEqual([sorted(r) for r in results], [["duration_s", "exit_code", "host", "kind", "name", "ok", "output_excerpt",
                                                              "report_error_code", "report_violations", "timed_out",
                                                              "timeout_s"]])
             self.assertEqual((results[0]["ok"], results[0]["report_error_code"]), (False, None))

@@ -79,6 +79,7 @@ from .runtime_parts.hook_runs import (
     summarize_hook_results, CHANGED_FILES_FILE_ENV as CHANGED_FILES_FILE_ENV, HOOK_CACHE_ENV as HOOK_CACHE_ENV,
     HOOK_ENV_VARS as HOOK_ENV_VARS, attempt_outcome as attempt_outcome,
 )
+from .runtime_parts.host_lock import LOCK_UNAVAILABLE_PREFIX, HostLockUnavailable, held_lock_env, host_hook_lock
 from .runtime_parts.cache_env import (
     CACHE_ROOT_WARNING, DepCacheRequest, cache_root_path, effective_cache_env_opt_outs, effective_pack_dep_trees,
     effective_stack_metadata, hold_inuse_lock, owned_dir_chain, owned_private_dir, parallel_unsafe_cache_env_keys,
@@ -639,7 +640,7 @@ def _hook_command(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
                   changed_files_file: Optional[str] = None,
                   journeys: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
     """The command result of ``hook`` run in ``session`` (`hook_env`, ``quarantined_tests``,
-    ``changed_files_file`` and `journey_env` ``journeys`` exported) with its own
+    ``changed_files_file``, `journey_env` ``journeys`` and the held `held_lock_env` exported) with its own
     throwaway `hook_cache_env` below
     ``scratch_dir`` and `hook_cache_vars` of ``cache_env`` below the shared ``cache_root`` (``caches`` is
     ``(scratch_dir, cache_root, cache_env, slotted)``) and every ``opt_outs`` name unset (`without_opt_outs`); a failed hook
@@ -652,8 +653,8 @@ def _hook_command(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
             return {"command": hook["command"], "exit_code": None, "ok": False, "timed_out": False, "stdout": "",
                     "stderr": f"hook did not run: {exc}"}
         scratch = container_cache_dir(scratch_dir) if is_container_session(session) else scratch_dir
-        env = without_opt_outs({**hook_cache_env(hook_env(hook, base_ref, quarantined_tests, changed_files_file, journeys), scratch), **cache_vars},
-                               opt_outs)
+        env = without_opt_outs({**hook_cache_env(hook_env(hook, base_ref, quarantined_tests, changed_files_file, journeys), scratch), **cache_vars,
+                                **held_lock_env()}, opt_outs)
         return session_command(session, hook["command"], root, hook_timeout, env, opt_outs)
 
 
@@ -670,7 +671,9 @@ def _execute_hook(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
     runs `run_flake_attempts` (each attempt with the full ``hook_timeout``, report re-checked and consumed every
     time); it passes only when no attempt diverged and the attempts passed, and its result gains ``flake_runs``.
     A report declaring ``journeys`` gets `journey_env` (contracts and the checkout ``HEAD`` resolved once, read-only,
-    before any attempt) and is judged on that ``HEAD`` and ``as_of`` (`reports.JourneyRun`)."""
+    before any attempt) and is judged on that ``HEAD`` and ``as_of`` (`reports.JourneyRun`). The whole hook (every
+    attempt and its report gate) holds the `host_hook_lock` (exclusive for an ``exclusive`` hook, else shared); its
+    facts land in ``host``, its wait never counts toward ``duration_s``, and a hook that cannot take it never runs."""
     public = hook_public(hook, hook_timeout)
     emit_progress(progress_cb, {"event": "hook_started", **public})
     config = report_config(hook)
@@ -693,15 +696,21 @@ def _execute_hook(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
                 journey=journey)
         return res, report, meta.get("findings_digest")
 
-    started = time.monotonic()
     flake: Optional[dict[str, Any]] = None
-    if "flake_runs" in hook:
-        res, report, flake = run_flake_attempts(attempt, int(hook["flake_runs"]))
-    else:
-        res, report, _ = attempt()
-    duration = round(time.monotonic() - started, 3)
+    report: Optional[dict[str, Any]] = None
+    try:
+        with host_hook_lock(hook.get("exclusive") is True) as host:
+            started = time.monotonic()
+            if "flake_runs" in hook:
+                res, report, flake = run_flake_attempts(attempt, int(hook["flake_runs"]))
+            else:
+                res, report, _ = attempt()
+            duration = round(time.monotonic() - started, 3)
+    except HostLockUnavailable as exc:
+        res, host, duration = {"command": hook["command"], "exit_code": None, "ok": False, "timed_out": False,
+                               "stdout": "", "stderr": f"{LOCK_UNAVAILABLE_PREFIX}{exc}"}, exc.host, 0.0
     entry = {"name": hook["name"], "kind": hook["kind"], "optional": hook["optional"], **res,
-             "timeout_s": hook_timeout, "duration_s": duration}
+             "timeout_s": hook_timeout, "duration_s": duration, "host": host}
     if report is not None:  # never let a passing report override a failing command
         entry.update(ok=res["ok"] is True and report["ok"] is True, report=report)
     if flake is not None:  # a flaky hook fails even when its last attempt passed
