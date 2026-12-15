@@ -67,7 +67,7 @@ React.__rerender(); counts.push(runs); deps.a = 2; React.__rerender(); counts.pu
 out.themes = JSON.parse(process.env.FC_SEARCHES).map(search => { const location = { search }, document = { documentElement: { dataset: {} } }; eval(process.env.FC_THEME_JS); return document.documentElement.dataset.theme ?? null })
 // The capture harness /v2 fixtures, bootPlugin's REST log (`window.__fcRestLog`) and the sidebar's `?status=` / `?v2=` faults (`railFault`).
 const mock = await import('mock-data')
-out.v2 = Object.fromEntries([...Object.entries(mock.V2_SCHEMAS).map(([path, model]) => [path, [model, mock.v2Fixture(path)]]), ...mock.laneSceneFixtures(), ['status=legacy /status', ['StatusResponse', mock.RAIL_LEGACY_STATUS]]])
+out.v2 = Object.fromEntries([...Object.entries(mock.V2_SCHEMAS).map(([path, model]) => [path, [model, mock.v2Fixture(path)]]), ...mock.laneSceneFixtures(), ...mock.verifySceneFixtures(), ['status=legacy /status', ['StatusResponse', mock.RAIL_LEGACY_STATUS]]])
 const { ctx } = await mock.bootPlugin(() => 'scene')
 out.restLog = [await ctx.rest('/repos/acme/harness/audit', { method: 'POST', body: {} }), await ctx.rest('/v2/refresh', { method: 'POST', body: {} }), window.__fcRestLog.map(({ at, ...r }) => [typeof at, r])]
 const settled = (p) => Promise.race([p.then(() => 'ok', e => `err ${e.status}`), new Promise(r => setTimeout(() => r('pending'), 20))]), paths = ['/status', '/v2/workstreams?scope=session', '/v2/inbox', '/v2/workstreams/ws1', '/v2/meta/taxonomy']
@@ -185,7 +185,7 @@ class TestCaptureStaticTargets(unittest.TestCase):
         calls = self._run(["sidebar"], qa_dir=True)
         self.assertEqual([c[1] for c in calls], ["sidebar.png", "sidebar-260.png", "sidebar-280.png", "sidebar-480.png", "sidebar-560.png",
             "sidebar-260-archive.png", "sidebar-280-archive.png", "sidebar-320-archive.png", "sidebar-480-archive.png", "sidebar-560-archive.png", "sidebar-320-calm.png",
-            "sidebar-560-calm.png", "sidebar-320-blocking.png", "sidebar-560-blocking.png", "sidebar-320-calm-light.png", "sidebar-320-blocking-light.png", "architecture.png"])
+            "sidebar-560-calm.png", "sidebar-320-blocking.png", "sidebar-560-blocking.png", "sidebar-320-calm-light.png", "sidebar-320-blocking-light.png", *(f"sidebar-320-verify-{n}.png" for n in ("pending", "running", "pass", "disagreement", "failure", "missing", "plain", "fastpath")), "sidebar-260-verify-pending.png", "sidebar-560-verify-pending.png", "sidebar-320-verify-pending-light.png", "architecture.png"])
         dash = self._run(["dashboard"], qa_dir=True)
         self.assertEqual([c[1] for c in dash], ["dashboard.png", "dashboard-calm.png", "dashboard-blocking.png", "dashboard-blocking-light.png", "dashboard-ledger-ready-light.png", "architecture.png"])
         self.assertIn(("http://h/__harness/dashboard.html?tab=ledger&draft=ready&theme=light", "dashboard-ledger-ready-light.png", 1440, 1160, 2), dash)

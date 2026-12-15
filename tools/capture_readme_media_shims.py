@@ -25,6 +25,10 @@ let activePath = 'root';
 let hookIdx = 0;
 let pendingEffects = [];
 let rerenderQueued = false;
+// Host node identity, like React's: render path, tag and key. `built` maps each identity of the latest render to its
+// node (null when two nodes share one, so neither is guessed); `identity` reads a node's back.
+let built = new Map();
+const identity = new WeakMap();
 
 function scheduleRender() {
   if (rerenderQueued) return;
@@ -190,6 +194,9 @@ function buildDom(vnode, path, inSvg = false) {
   const tag = String(vnode.type);
   const isSvg = inSvg || SVG_TAGS.has(tag);
   const el = isSvg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+  const id = `${path}|${tag}${vnode.key != null ? `#${vnode.key}` : ''}`;
+  identity.set(el, id);
+  built.set(id, built.has(id) ? null : el);
   const props = vnode.props || {};
   applyProps(el, props, isSvg);
   if (props.children !== undefined) {
@@ -203,10 +210,27 @@ function buildDom(vnode, path, inSvg = false) {
   return el;
 }
 
+/**
+ * Every render rebuilds the DOM, which drops the focus; React instead keeps a node whose path, type and key survive,
+ * so its focus stays. Hand a focus the rebuild dropped to the new node of the same identity. A removed, re-keyed,
+ * re-parented or now disabled control stays unfocused (as in the browser), a focus elsewhere is left alone, and
+ * effects run after this, so their deliberate focus moves (Escape's return to the stage row) still win.
+ */
+function keepFocus(prev, id) {
+  const now = document.activeElement;
+  if (id === undefined || prev.isConnected || (now && now !== document.body)) return;
+  const next = built.get(id);
+  if (next && next.isConnected && !next.disabled) next.focus({ preventScroll: true });
+}
+
 function renderNow() {
   if (!roots.length) return;
   pendingEffects = [];
+  const focused = document.activeElement;
+  const focusedId = focused ? identity.get(focused) : undefined;
+  built = new Map();
   roots.forEach((r, i) => r.container.replaceChildren(buildDom(r.component(), i ? `root:${i}` : 'root', false)));
+  keepFocus(focused, focusedId);
   const effects = pendingEffects;
   pendingEffects = [];
   for (const eff of effects) {
@@ -496,11 +520,13 @@ html, body {
   background: var(--ui-chat-surface-background);
 }
 
+/* The pane is exactly --hd-pane-w wide: like the host's zone seam, the hairline is painted outside it, never a border
+   that takes a pixel from the plugin. */
 .hd-right-pane {
   width: var(--hd-pane-w, 320px); flex: none;
   display: flex; flex-direction: column;
   background: var(--ui-bg-sidebar);
-  border-left: 1px solid var(--ui-stroke-secondary);
+  box-shadow: -1px 0 0 var(--ui-stroke-secondary);
 }
 
 .hd-tabs {

@@ -627,6 +627,34 @@ class TestPanelVerdictProperties(unittest.TestCase):
         self.assertEqual(verification.aggregate_panel_verdicts(shuffled)["consensus"], out["consensus"])
 
 
+workstream_core = _load("metrics.workstream_summary.core")
+PANEL_ID = "vp_0123abcdef"
+PANEL_LANE = st.fixed_dictionaries({
+    "status": st.sampled_from(["done", "running", "ready", "todo", "blocked"]),
+    "verdict": st.sampled_from(["pass", "reject", "fail", "inconclusive", None]),
+    "vendor": st.sampled_from(["anthropic", "openai", "google", "xai"]),
+})
+
+
+class TestPanelLaneCountProperties(unittest.TestCase):
+    @BOUNDED
+    @given(lanes=st.lists(PANEL_LANE, min_size=1, max_size=6), spawned=st.integers(min_value=0, max_value=8),
+           recorded=st.sampled_from([None, "pass", "reject", "inconclusive"]))
+    def test_counts_are_bounded_and_a_pass_has_every_expected_lane_decided(
+            self, lanes: list[dict[str, Any]], spawned: int, recorded: Optional[str]) -> None:
+        cards = [{"id": f"t_l{i}", "phase": "verify-code", "panel_id": PANEL_ID, "panel_vendor": lane["vendor"],
+                  "created_at": 1_790_000_000 + i, **lane} for i, lane in enumerate(lanes)]
+        rows = [{"decision": "spawn_verify", "evidence": {"panel_id": PANEL_ID, "expected_lane_count": spawned}}]
+        if recorded is not None:
+            rows.append({"decision": "verify_panel_consensus", "result": recorded, "ts": "2027-01-01T00:00:00+00:00",
+                         "evidence": {"panel_id": PANEL_ID}})
+        panel = workstream_core.compute_panels(cards, rows)[PANEL_ID]
+        self.assertEqual(panel["expected_lanes"], max(spawned, len(lanes)))
+        self.assertTrue(0 <= panel["decided_lanes"] <= panel["expected_lanes"])
+        if panel["consensus"] == "pass":
+            self.assertEqual(panel["decided_lanes"], panel["expected_lanes"])
+
+
 class TestWorkstreamModeProperties(unittest.TestCase):
     @BOUNDED
     @given(mode=st.sampled_from(vocabulary.WORKSTREAM_MODES), canonical=st.booleans(), legacy=st.booleans(),

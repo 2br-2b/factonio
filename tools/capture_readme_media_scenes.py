@@ -158,7 +158,7 @@ SIDEBAR_HTML = f"""<!doctype html>
   </div>
   <script type="module">
     import {{ __mount }} from 'react';
-    import {{ bootPlugin, laneScene, railFault, RAIL_GLOBAL_INBOX, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
+    import {{ bootPlugin, laneScene, railFault, verifyScene, RAIL_GLOBAL_INBOX, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
 
     // Global reads of this scene: 4 need you across chats (3 here), with the real inbox-kind labels.
     window.__fcV2Scene = (route, query) => {{
@@ -171,10 +171,12 @@ SIDEBAR_HTML = f"""<!doctype html>
     // Beacon; `?idle=1` focuses no session over an empty store (the idle watermark); `?session=none` focuses no chat;
     // `?scene=calm|blocking` serves inbox lanes (calm: five maintenance items and nothing blocking, so no warn tone and
     // no hold control; blocking: the blockers, one hold control in the sidebar, then the same five);
+    // `?scene=verify-<name>` serves one Workstream whose Unit opens on its verification state (`verifyScene`);
     // `?status=pending|legacy|error` and `?v2=missing|error` fail the `/status` and rail list reads (`railFault`).
     const qs = new URLSearchParams(location.search);
     window.__fcRestFault = railFault(qs.get('status'), qs.get('v2'));
-    const lanes = laneScene(qs.get('scene'), 'sidebar');
+    const verify = verifyScene(qs.get('scene'));
+    const lanes = verify?.answer ?? laneScene(qs.get('scene'), 'sidebar');
     if (lanes) {{
       const base = window.__fcV2Scene;
       window.__fcV2Scene = (route, query) => lanes(route, query) ?? base(route, query);
@@ -187,7 +189,7 @@ SIDEBAR_HTML = f"""<!doctype html>
     const {{ regs }} = await bootPlugin((path) => {{
       if (path.startsWith('/workstreams/') && path.endsWith('/archive')) return {{ ok: true, archived: true, archived_count: 0 }};
       return {{}};
-    }}, {{ 'rail.open': RAIL_OPEN }});
+    }}, verify?.stored ?? {{ 'rail.open': RAIL_OPEN }});
 
     const paneW = Number(qs.get('pane'));
     if ([260, 280, 320, 344, 480, 560].includes(paneW)) document.documentElement.style.setProperty('--hd-pane-w', `${{paneW}}px`);
@@ -197,6 +199,9 @@ SIDEBAR_HTML = f"""<!doctype html>
     __mount(document.getElementById('yt-mount'), () => regs['your-turn'].data.render({{ attrs: yt, sessionId: RAIL_SESSION }}));
     const settle = (ms = 60) => new Promise(r => setTimeout(r, ms));
     await settle(120);
+    // A verify scene's Workstream is not Active (waiting / done): open its section so the stored Unit shows.
+    if (verify) document.querySelectorAll('[data-action="toggle-ws"][aria-expanded="false"]').forEach(b => b.click());
+    if (verify) await settle(120);
     if (qs.get('archive') === '1') {{
       document.querySelector('[data-action="ws-menu"]')?.click();
       await settle();

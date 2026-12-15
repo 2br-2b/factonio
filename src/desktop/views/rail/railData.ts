@@ -63,8 +63,9 @@ export const useWorkstreamDetail = (ctx: PluginContext, workstream: string, enab
   enabled,
 })
 
-/** Served live active seconds: `active_seconds + sum(now - anchor)` over the open runs (parallel lanes each count). */
-export function liveSeconds(unit: Pick<UnitSummaryV2, 'active_seconds' | 'live_anchors_ms'>, nowMs: number): number {
+/** Served live active seconds: `active_seconds + sum(now - anchor)` over the open runs (parallel lanes each count);
+ * only for a served clock (a null `active_seconds` is unavailable and shows no time). */
+export function liveSeconds(unit: { active_seconds: number; live_anchors_ms: UnitSummaryV2['live_anchors_ms'] }, nowMs: number): number {
   let ms = 0
   for (const a of unit.live_anchors_ms) ms += Math.max(0, nowMs - a)
   return unit.active_seconds + Math.floor(ms / 1000)

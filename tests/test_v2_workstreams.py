@@ -135,17 +135,18 @@ class TestTitlesVendorsTimers(unittest.TestCase):
         self.assertEqual(ws.vendor_of(card), {"vendor": "anthropic", "model_short": "claude-opus-5"})
         self.assertEqual(ws.vendor_of(_card("t", "build", "done", T0)), {"vendor": None, "model_short": None})
 
-    def test_run_timer_is_integer_and_anchors_only_a_running_cards_open_run(self):
+    def test_current_attempt_is_integer_and_anchors_only_a_running_cards_open_run(self):
         runs = [(T0, T0 + 10.9), (T0 + 20, T0 + 25), (T0 + 30, None)]
-        self.assertEqual(ws.run_timer(runs, running=True), (15, int((T0 + 30) * 1000)))
-        self.assertEqual(ws.run_timer(runs, running=False), (15, None))
-        self.assertEqual(ws.run_timer([], running=True), (None, None))
-        self.assertEqual(ws.run_timer([(None, None), ("x", 1), (True, None)], running=True), (None, None))
-        self.assertEqual(ws.run_timer([(T0, T0 - 5)], running=False), (0, None))
+        self.assertEqual(ws.current_attempt(runs, "running"), (int((T0 + 30) * 1000), None))
+        self.assertEqual(ws.current_attempt(runs[:2], "done"), (int((T0 + 20) * 1000), int((T0 + 25) * 1000)))
+        self.assertEqual(ws.current_attempt(runs, "done"), (None, None))
+        self.assertEqual(ws.current_attempt([], "running"), (None, None))
+        self.assertEqual(ws.current_attempt([(None, None), ("x", 1), (True, None)], "running"), (None, None))
+        self.assertEqual(ws.current_attempt([(T0, T0 - 5)], "done"), (None, None))
         card = _card("t_b1", "build", "running", T0, completed_at=None)
-        detail = ws.project_workstream(_facts([card], timers={"t_b1": ws.run_timer(runs, True)}))
+        detail = ws.project_workstream(_facts([card], attempts=ws.card_attempts([card], {"t_b1": runs})))
         unit = detail["units"][0]
-        self.assertEqual((unit["active_seconds"], unit["anchor_epoch_ms"]), (15, int((T0 + 30) * 1000)))
+        self.assertEqual((unit["active_seconds"], unit["anchor_epoch_ms"]), (0, int((T0 + 30) * 1000)))
         self.assertEqual(unit["rounds"][0]["cards"][0]["anchor_epoch_ms"], int((T0 + 30) * 1000))
         self.assertEqual(detail["status"], "in_progress")
 
@@ -279,7 +280,7 @@ class TestStatusAndActions(unittest.TestCase):
                                                 meta={**landed, "change_gates": list(gates)}))
 
         bare = {"state": "pass", "method": "squash", "head_sha": SHA, "cells": [], "snapshot_ms": None,
-                "stale": False}
+                "stale": False, "ready_to_land": True}
         failing, closed = _gate(check="fail"), {**_gate(), "state": "merged"}
         for name, gates in (("no snapshot", ()), ("other head", (_gate(OTHER_SHA),)), ("short head", (_gate("a" * 7),)),
                             ("forge error", (_gate(ok=False),)), ("other change", ({**_gate(), "change_id": 8},))):
@@ -637,14 +638,12 @@ class TestUnitTimersAndHostRoots(unittest.TestCase):
         cards = [_card("t_b1", "build", "done", T0, pr=_pr()),
                  _card("t_vc", "verify-code", "running", T0 + 100, pr=_pr(), parents=["t_b1"], completed_at=None),
                  _card("t_vb", "verify-behavior", "running", T0 + 100, pr=_pr(), parents=["t_b1"], completed_at=None)]
-        runs = {"t_b1": ([(T0, T0 + 100)], False), "t_vc": ([(T0, T0 + 30), (T0 + 150, None)], True),
-                "t_vb": ([(T0 + 160, None)], True)}
-        timers = {cid: ws.run_timer(r, running) for cid, (r, running) in runs.items()}
-        detail = ws.project_workstream(_facts(cards, timers=timers))
+        runs = {"t_b1": [(T0, T0 + 100)], "t_vc": [(T0, T0 + 30), (T0 + 150, None)], "t_vb": [(T0 + 160, None)]}
+        detail = ws.project_workstream(_facts(cards, attempts=ws.card_attempts(cards, runs)))
         unit = detail["units"][0]
         anchors = [int((T0 + 150) * 1000), int((T0 + 160) * 1000)]
         self.assertEqual((unit["active_seconds"], unit["live_anchors_ms"], unit["anchor_epoch_ms"]),
-                         (130, anchors, anchors[0]))
+                         (100, anchors, anchors[0]))
         now = int((T0 + 400) * 1000)
         card_total = sum(c["active_seconds"] + ((now - c["anchor_epoch_ms"]) // 1000 if c["anchor_epoch_ms"] else 0)
                          for c in unit["rounds"][0]["cards"])
@@ -750,8 +749,10 @@ class TestUnitEnrichments(unittest.TestCase):
         self.assertEqual(mv(duration_s=68.4, ts="bogus")["started_ms"], None)
 
     def test_merge_gate_runs_from_ai_verification_end_to_its_settled_snapshot(self):
-        cards = _verified_pr_unit()  # AI Verification ends at T0 + 16 (t_vb completes 5s after it starts)
-        flow = ws.project_workstream(_facts(cards, meta={"change_gates": [_gate()]}))["units"][0]["stage_flow"]
+        cards = _verified_pr_unit()  # AI Verification ends at T0 + 16 (t_vb's current attempt runs 5s from T0 + 11)
+        runs = {c["id"]: [(c["created_at"], c["completed_at"])] for c in cards}
+        flow = ws.project_workstream(_facts(cards, meta={"change_gates": [_gate()]},
+                                            attempts=ws.card_attempts(cards, runs)))["units"][0]["stage_flow"]
         self.assertEqual((flow[3]["status"], flow[3]["started_ms"], flow[3]["ended_ms"]),
                          ("pass", int((T0 + 16) * 1000), 1_798_761_600_000))
         running = ws.project_workstream(_facts(cards, meta={"change_gates": [_gate(check="running")]}))
@@ -900,26 +901,26 @@ class TestUnitEnrichments(unittest.TestCase):
     def test_framing_cards_are_the_unit_less_define_and_design_cards_oldest_first(self):
         cards = [_card("t_ds", "design", "running", T0 + 1), _card("t_df", "define", "done", T0),
                  *_verified_pr_unit()]
-        detail = ws.project_workstream(_facts(cards, timers={"t_ds": (12, 1_790_000_100_000)},
+        detail = ws.project_workstream(_facts(cards, attempts={"t_ds": (1_790_000_100_000, None)},
                                               arenas=[{"arena_id": "ar_1", "candidates": [{}, {}]}]))
         self.assertEqual([(c["id"], c["phase"], c["status"]) for c in detail["framing_cards"]],
                          [("t_df", "define", "done"), ("t_ds", "design", "running")])
         self.assertEqual((detail["framing_cards"][1]["active_seconds"], detail["framing_cards"][1]["anchor_epoch_ms"]),
-                         (12, 1_790_000_100_000))
+                         (0, 1_790_000_100_000))
         self.assertEqual(detail["arenas"][0]["candidate_count"], 2)
         _schemas().WorkstreamDetailResponse.model_validate(detail)
         need = {"item_id": "approve_design-0", "kind": "approve_design"}
         summary = ws.summary_of(detail, [], need, True)
         self.assertEqual((summary["framing_need"], summary["in_session"]), (need, True))
         self.assertEqual(summary["framing_active"], {"phase": "design", "label": "Design", "vendor": None,
-                                                     "model_short": None, "active_seconds": 12,
+                                                     "model_short": None, "active_seconds": 0,
                                                      "anchor_epoch_ms": 1_790_000_100_000})
         cards[0].update(status="done")
         idle = ws.summary_of(ws.project_workstream(_facts(cards)), [])
         self.assertEqual((idle["framing_active"], idle["framing_need"], idle["in_session"]), (None, None, None))
         fresh = ws.summary_of(ws.project_workstream(_facts([_card("t_df", "define", "running", T0, model="a/m")])), [])
         self.assertEqual(fresh["framing_active"], {"phase": "define", "label": "Define", "vendor": None,
-                                                   "model_short": "m", "active_seconds": 0, "anchor_epoch_ms": None})
+                                                   "model_short": "m", "active_seconds": None, "anchor_epoch_ms": None})
 
     def test_summary_needs_must_be_the_first_needs_you_items(self):
         cards = _verified_pr_unit()
@@ -976,17 +977,17 @@ class TestFramingSteps(unittest.TestCase):
     def test_running_define_with_a_queued_design_keeps_both_latest_cards_and_live_timers(self):
         cards = [_card("t_df", "define", "running", T0, vendor="anthropic", model="anthropic/claude-opus-5-5"),
                  _card("t_ds", "design", "ready", T0 + 3, vendor="openai", model="openai/gpt-6.1")]
-        detail, _ = _attached(cards, timers={"t_df": (42, 1_790_000_007_000)})
+        detail, _ = _attached(cards, attempts={"t_df": (1_790_000_007_000, None)})
         define, design = detail["framing_steps"]
         self.assertEqual((define["status"], design["status"]), ("running", "pending"))
         self.assertEqual(define["latest"], {"card_id": "t_df", "title": "t_df", "status": "running",
                                             "vendor": "anthropic", "model_short": "claude-opus-5-5",
-                                            "active_seconds": 42, "anchor_epoch_ms": 1_790_000_007_000})
+                                            "active_seconds": 0, "anchor_epoch_ms": 1_790_000_007_000})
         self.assertEqual(design["latest"], {"card_id": "t_ds", "title": "t_ds", "status": "ready",
-                                            "vendor": "openai", "model_short": "gpt-6.1", "active_seconds": 0,
+                                            "vendor": "openai", "model_short": "gpt-6.1", "active_seconds": None,
                                             "anchor_epoch_ms": None})
         self.assertEqual((define["started_ms"], define["ended_ms"], define["wall_seconds"]),
-                         (int(T0 * 1000), None, None))
+                         (1_790_000_007_000, None, None))  # its open run, never its creation
         self.assertEqual((design["card_count"], design["need"]), (1, None))
 
     def test_card_counts_spans_and_arenas_per_phase(self):
@@ -995,10 +996,11 @@ class TestFramingSteps(unittest.TestCase):
         arenas = [{"arena_id": "ar_1", "target": "define", "candidates": [{}]},
                   {"arena_id": "ar_2", "target": "design", "candidates": []},
                   {"arena_id": "ar_3", "candidates": []}, {"arena_id": "../bad", "target": "design"}]
-        define, design = _attached(cards, arenas=arenas)[0]["framing_steps"]
+        attempts = {"t_d1": (int(T0 * 1000), int((T0 + 9) * 1000)), "t_d2": (int((T0 + 30) * 1000), int((T0 + 65) * 1000))}
+        define, design = _attached(cards, arenas=arenas, attempts=attempts)[0]["framing_steps"]
         self.assertEqual((define["card_count"], define["latest"]["card_id"], define["arena_count"]), (2, "t_d2", 2))
         self.assertEqual((define["started_ms"], define["ended_ms"], define["wall_seconds"]),
-                         (int(T0 * 1000), int((T0 + 65) * 1000), 65))
+                         (int((T0 + 30) * 1000), int((T0 + 65) * 1000), 35))  # the newest card's current attempt
         self.assertEqual((design["card_count"], design["arena_count"], design["wall_seconds"]), (1, 1, None))
 
     def test_each_step_links_its_own_first_needs_you_item(self):
@@ -1085,7 +1087,10 @@ class TestV2WorkstreamProperties(unittest.TestCase):
                 for key in ("status_line", "active_seconds", "live_anchors_ms", "need"):
                     self.assertEqual(row[key], unit[key], key)
                 self.assertTrue(unit["status_line"].strip() and len(unit["status_line"]) <= ws.STATUS_LINE_MAX)
-                self.assertGreaterEqual(unit["active_seconds"], 0)
+                if unit["active_seconds"] is None:  # unavailable (missing evidence): no clock at all
+                    self.assertEqual((unit["live_anchors_ms"], unit["anchor_epoch_ms"]), ([], None))
+                else:
+                    self.assertGreaterEqual(unit["active_seconds"], 0)
             for unit in detail["units"]:
                 self.assertEqual(unit["spine"], [s["status"] for s in unit["stage_flow"]])
                 self.assertEqual(len(unit["spine"]), 4)

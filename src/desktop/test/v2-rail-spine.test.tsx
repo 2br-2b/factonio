@@ -178,7 +178,8 @@ describe('unit Signal Spine', () => {
       // summary cell, served verdicts, served Merge Gate words); the served featured stage's detail is open.
       const stages = findAll(body, byAttr('data-action', 'stage')).map(h => h.node)
       expect(stages.map(n => get(n, byAttr('role', 'img')).props['aria-label'])).toEqual(['Build passed', 'Mechanical Verification passed', 'AI Verification passed', 'Merge Gate running'])
-      expect(stages.map(normText)).toEqual(['Build 2 rounds 1m 30s sonnet', 'Mechanical Verification 1m 8s Harness 2/2', 'AI Verification 42s Code Check Pass Behavior Check Pass', 'Merge Gate CI Running Reviews Approved Branch Up to date'])
+      expect(stages.map(normText)).toEqual(['Build 2 rounds Passed sonnet 1m 30s', 'Mechanical Verification Passed Harness 2/2 1m 8s', 'AI Verification Passed Code Check Pass Behavior Check Pass 42s', 'Merge Gate Running CI Running Reviews Approved Branch Up to date'])
+      expect(stages.map(n => n.props['aria-label'])).toEqual(['Build Passed', 'Mechanical Verification Passed', 'AI Verification Passed', 'Merge Gate Running'])
       expect(findAll(get(stages[1], hasCls('fc2-sp-cells')), byAttr('role', 'img')).map(g => g.node.props['aria-label'])).toEqual(['Harness passed'])
       expect([stages.map(n => n.props['aria-expanded']), get(body, hasCls('fc2-sp-peek')).props['data-stage']]).toEqual([['false', 'false', 'false', 'true'], 'merge_gate'])
       // A running or failing stage shows its live strip without a click: the CI checks that are not green.
@@ -214,20 +215,24 @@ describe('unit Signal Spine', () => {
       const side = find(tree, hasCls('fc2-u-side'))
       const inSide = side === null ? null : find(side.node, hasCls('fc2-sp-peek'))
       expect([width, inSide !== null, find(stageRow(tree, 'merge_gate'), hasCls('fc2-sp-peek'))]).toEqual([width, width >= 560, null])
-      // Another stage replaces it (one per unit); the row's ↗ and the footer follow the open stage.
+      // Another stage replaces it (one per unit); the open row's ↗ stays the Unit, the detail links its stage. Earlier rounds fold behind one
+      // counted disclosure that opens in place.
       fire(find(tree, n => n.props['data-action'] === 'stage' && n.props['data-stage'] === 'build'))
       tree = m.render()
       expect(findAll(tree, hasCls('fc2-sp-peek')).map(h => h.node.props['data-stage'])).toEqual(['build'])
-      expect(normText(get(tree, hasCls('fc2-sp-peek')))).toContain('sonnet 30s Round 1 Code Check: Reject 6m 54s Open Build in Inspector ↗')
-      expect(get(section(tree, 'alpha'), n => n.props['className'] === 'fc2-u-open').props['href']).toBe('/factonio?tab=work&ws=alpha&unit=pr%3A1&stage=build')
-      expect(get(get(tree, hasCls('fc2-u-foot')), n => n.type === 'a').props['href']).toBe('/factonio?tab=work&ws=alpha&unit=pr%3A1&stage=build')
+      expect(normText(get(tree, hasCls('fc2-sp-peek')))).toBe(`${width >= 560 ? 'Build ' : ''}sonnet Done 30s Earlier rounds (1) Open Build in Inspector ↗`)
+      fire(find(tree, byAttr('data-action', 'earlier-rounds')))
+      tree = m.render()
+      expect(normText(get(tree, hasCls('fc2-sp-peek')))).toContain('Earlier rounds (1) Round 1 6m 54s Code Check: Reject Open Build in Inspector ↗')
+      expect(get(section(tree, 'alpha'), n => n.props['className'] === 'fc2-u-open').props['href']).toBe('/factonio?tab=work&ws=alpha&unit=pr%3A1')
+      expect(find(get(tree, hasCls('fc2-u-foot')), n => n.type === 'a')).toBe(null)
       // Escape closes it and hands focus back to its stage row.
       expect(keydown(get(tree, hasCls('fc2-sp-peek')), 'Escape').prevented).toBe(true)
       tree = m.render()
-      expect([find(tree, hasCls('fc2-sp-peek')), m.focusLog.at(-1)?.startsWith('Build'), env.navigations]).toEqual([null, true, []])
+      expect([find(tree, hasCls('fc2-sp-peek')), m.focused()?.startsWith('Build'), env.navigations]).toEqual([null, true, []])
       expect(keydown(get(tree, hasCls('fc2-u-body')), 'Enter').prevented).toBe(false)
-      // Closed by the owner, it stays closed; the row's ↗ falls back to the served featured stage.
-      expect(get(section(m.render(), 'alpha'), n => n.props['className'] === 'fc2-u-open').props['href']).toBe('/factonio?tab=work&ws=alpha&unit=pr%3A1&stage=merge_gate')
+      // Closed by the owner, it stays closed; the open row's ↗ is still the Unit (no stage).
+      expect(get(section(m.render(), 'alpha'), n => n.props['className'] === 'fc2-u-open').props['href']).toBe('/factonio?tab=work&ws=alpha&unit=pr%3A1')
     }
   })
 
@@ -293,17 +298,19 @@ describe('unit Signal Spine', () => {
     expect([normText(away), get(away, n => n.type === 'a').props['href']]).toEqual(['Open in Work ↗', '/factonio?tab=work&item=rej%3A2'])
     serve(sessionAnswers({ [`workstreams/session/${S}`]: list, [`inbox/session/${S}`]: { ...SESSION_INBOX, items: [...SESSION_INBOX.items, rejected] }, 'workstream/alpha': detail }))
     tree = m.render()
-    // Footer: the change as a forge link, head, method and the way into the Inspector at the featured stage.
+    // Footer: the change as a forge link, head and method (the stage detail's link and the row's ↗ lead to the Inspector).
     const foot = get(get(tree, byAttr('id', 'fc2-ub-alpha-pr_3a_1')), hasCls('fc2-u-foot'))
-    expect(normText(foot)).toBe('#41 abcdef123456 squash Open in Inspector ↗')
-    expect(get(foot, n => n.type === 'a').props['href']).toBe('/factonio?tab=work&ws=alpha&unit=pr%3A1&stage=merge_gate')
+    expect([normText(foot), find(foot, n => n.type === 'a')]).toEqual(['#41 abcdef123456 squash', null])
     fire(find(foot, byAttr('data-action', 'open-change')))
-    // Without a served need the spine has no strip; the running AI stage shows its lanes grouped by served phase, live.
+    // Without a served need the spine has no strip; the running AI stage shows its lanes under served check headings,
+    // in one grid: the running lane's word and live clock, the decided lane's verdict and frozen time.
     serve(sessionAnswers({ 'workstream/alpha': detail }))
     tree = m.render()
     expect(find(get(tree, byAttr('id', 'fc2-ub-alpha-pr_3a_2')), hasCls('fc2-u-need'))).toBeNull()
     const ai = get(get(tree, byAttr('id', 'fc2-ub-alpha-pr_3a_2')), n => n.props['data-stage'] === 'ai_verification' && n.type === 'li')
-    expect(findAll(ai, hasCls('fc2-lanes-g')).map(h => normText(h.node))).toEqual([expect.stringMatching(/^Code Check gpt-6 1m \d+s$/), 'Behavior Check opus Pass 30s'])
+    const lanes = get(ai, hasCls('fc2-lanes'))
+    expect(normText(lanes)).toMatch(/^Code Check gpt-6 Running 1m \d+s Behavior Check opus Pass 30s$/)
+    expect(findAll(lanes, byAttr('data-glyph', 'spinner')).length).toBe(1)
   })
 
   test('served Refresh gate (Merge Gate) and Re-check panel (AI Verification) run in place; nothing navigates', async () => {
@@ -374,7 +381,7 @@ describe('unit Signal Spine', () => {
       toggle(m, 'pr:1')
       const mech = get(get(m.render(), byAttr('id', 'fc2-ub-alpha-pr_3a_1')), n => n.props['data-action'] === 'stage' && n.props['data-stage'] === 'mechanical_verification')
       const cells = get(mech, hasCls('fc2-sp-cells'))
-      return [normText(cells), findAll(cells, byAttr('role', 'img')).map(h => h.node.props['aria-label']).join('|')]
+      return [findAll(cells, hasCls('fc2-cell')).map(h => normText(h.node)).join(' '), findAll(cells, byAttr('role', 'img')).map(h => h.node.props['aria-label']).join('|')]
     }
     expect(cell(['pass', 'warn', 'pending', 'running', 'fail'])).toEqual(['Harness 1/5', 'Harness failed'])
     expect(cell(['pass', 'warn', 'pending', 'running'])).toEqual(['Harness 1/4', 'Harness running'])
@@ -530,7 +537,7 @@ describe('unit Signal Spine', () => {
       // Absent additive fields render nothing: no badge word, no change number, no retry chip, no cell words.
       const tree = m.render()
       expect(normText(get(section(tree, 'alpha'), n => n.props['data-action'] === 'toggle-unit' && n.props['data-unit'] === 'pr:1'))).toBe('Land me')
-      expect(normText(stageRow(tree, 'merge_gate'))).toBe('Merge Gate CI Reviews Branch')
+      expect(normText(stageRow(tree, 'merge_gate'))).toBe('Merge Gate Running CI Reviews Branch')
     }
   })
 
@@ -554,9 +561,9 @@ describe('unit Signal Spine', () => {
     tree = m.render()
     const peeks = findAll(tree, hasCls('fc2-sp-peek')).map(h => h.node.props['id'])
     expect([new Set(peeks).size, peeks.every((id, i) => id === `${controls[i] ?? ''}-build`)]).toEqual([2, true])
-    // b2 is a finished Build card with no verdict: announced as done.
-    const lane = get(get(tree, byAttr('data-id', 'b2')), byAttr('role', 'img'))
-    expect(lane.props['aria-label']).toBe('Done')
+    // b2 is a finished Build card with no verdict: Done in words beside a done dot.
+    const lane = get(tree, byAttr('data-id', 'b2'))
+    expect([normText(get(lane, hasCls('fc2-ln-word'))), get(lane, byAttr('data-glyph', 'dot')).props['aria-hidden']]).toEqual(['Done', 'true'])
     // No harness rows but a failed Formal outcome (a failed pin checkout): shown, never "Not started".
     fire(find(body(keys[0] ?? ''), n => n.props['data-action'] === 'stage' && n.props['data-stage'] === 'mechanical_verification'))
     const opened = body(keys[0] ?? '')
@@ -585,6 +592,11 @@ describe('unit Signal Spine', () => {
     expect(get(live, byAttr('data-glyph', 'spinner')).props['aria-label']).toBe('Running')
     expect(normText(section(tree, 'alpha'))).not.toContain('No delivery units yet.')
     expect(normText(get(section(tree, 'beta'), byAttr('data-unit', 'pr:7')))).toBe('Live one 1m 10s Build · opus ↗')
+    // Served unavailable execution time (null seconds, no anchor): both running rows show no clock, never a `0s`.
+    const unknown = mountRail({ answers: sessionAnswers({ [`workstreams/session/${S}`]: { ...list, workstreams: [{ ...framing, framing_active: { ...ACTIVE, active_seconds: null, anchor_epoch_ms: null } },
+      ws('beta', 'in_progress', [unit('pr:7', 'running', 'Live one', { status_line: 'Build · opus', active_seconds: null, live_anchors_ms: [] })])] } }) }).render()
+    expect([normText(get(section(unknown, 'alpha'), byAttr('aria-label', 'Framing in progress'))), normText(get(section(unknown, 'beta'), byAttr('data-unit', 'pr:7')))])
+      .toEqual(['Define acme · opus', 'Live one Build · opus ↗'])
     // REST log: every enabled read runs, and none is a workstream detail (live timers and framing included).
     for (const q of env.queries.filter(r => r.enabled)) {
       try { await q.fn?.({} as never) } catch { /* a stub answer is enough */ }
@@ -675,7 +687,7 @@ describe('Define and Design rows', () => {
     const peek = get(section(tree, 'alpha'), byAttr('aria-label', 'Define detail'))
     expect([row.props['aria-expanded'], row.props['aria-controls'], peek.props['id'], peek.props['role'], detailReads() > 0, env.navigations]).toEqual(['true', peek.props['id'], row.props['aria-controls'], 'group', true, []])
     expect([findAll(get(peek, byAttr('aria-label', 'Define cards')), n => n.type === 'li').map(h => normText(h.node)), findAll(peek, hasCls('fc2-facts')).map(h => normText(h.node))])
-      .toEqual([['opus running 1m 15s'], ['1 Arena']])
+      .toEqual([['opus Running 1m 15s'], ['1 Arena']])
     const m = mountRail({ answers: answers(framed(RUNNING), { 'workstream/alpha': detail }) })
     toggle(m.render(), 'define')
     let open = get(section(m.render(), 'alpha'), byAttr('aria-label', 'Define detail'))

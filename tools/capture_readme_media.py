@@ -4,6 +4,8 @@
 Usage:
     # Preview every scene live in any browser (zero external dependencies):
     python3 tools/capture_readme_media.py --serve-only --port 18432
+    # ... through the host's real React reconciler instead of the shim (after `bun install`):
+    python3 tools/capture_readme_media.py --serve-only --port 18432 --react real
 
     # Build GIFs from captured frame directories (requires ffmpeg):
     python3 tools/capture_readme_media.py --encode-gifs --frames-dir /tmp/factonio-frames --out docs/images
@@ -34,6 +36,7 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
 from capture_readme_media_mock import SHARED_MOCK_DATA_JS
+from capture_readme_media_verify import VERIFY_SCENES
 from capture_readme_media_scenes import (
     DASHBOARD_HTML,
     RAIL_LAYOUT_HTML,
@@ -69,13 +72,15 @@ VIRTUAL_ROUTES: dict[str, tuple[str, str]] = {
 
 
 class HarnessHandler(http.server.BaseHTTPRequestHandler):
+    routes: dict[str, tuple[str, str]] = VIRTUAL_ROUTES
+
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
-        if path in VIRTUAL_ROUTES:
-            ctype, body = VIRTUAL_ROUTES[path]
+        if path in self.routes:
+            ctype, body = self.routes[path]
             self._send_bytes(ctype, body.encode("utf-8"))
         else:
             self._serve_repo_file(path)
@@ -170,9 +175,23 @@ def encode_gif(frame_paths: list[Path], durations_s: list[float], out_gif: Path,
         palette_file.unlink(missing_ok=True)
 
 
-def serve(port: int) -> None:
+def harness_handler(react: str = "shim") -> type[HarnessHandler]:
+    """The request handler serving `react` as the zero-dependency shim, or (`real`) the host's React reconciler."""
+    if react == "shim":
+        return HarnessHandler
+    if react != "real":
+        raise ValueError(f"unknown --react {react!r}: expected shim or real")
+    from capture_readme_media_react import real_react_routes
+
+    class RealReactHarnessHandler(HarnessHandler):
+        routes = {**VIRTUAL_ROUTES, **real_react_routes()}
+
+    return RealReactHarnessHandler
+
+
+def serve(port: int, react: str = "shim") -> None:
     socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("127.0.0.1", port), HarnessHandler) as httpd:
+    with socketserver.TCPServer(("127.0.0.1", port), harness_handler(react)) as httpd:
         print(f"Serving Factonio Desktop capture harness on http://127.0.0.1:{port}", flush=True)
         for route in [r for r in sorted(VIRTUAL_ROUTES) if r.endswith(".html")]:
             print(f"  http://127.0.0.1:{port}{route}", flush=True)
@@ -352,6 +371,11 @@ QA_STATIC_CAPTURES = {
         # `?theme=light` serves the GitHub Light host tokens on every page.
         ("sidebar-320-calm-light.png", "sidebar.html?pane=320&scene=calm&popover=1&theme=light", 1100, 1560),
         ("sidebar-320-blocking-light.png", "sidebar.html?pane=320&scene=blocking&theme=light", 1100, 1560),
+        # The open Unit's verification states (`?scene=verify-<name>`): all eight at 320 px, `pending` narrow, wide, light.
+        *((f"sidebar-320-verify-{n}.png", f"sidebar.html?pane=320&scene=verify-{n}", 1100, 1560) for n in VERIFY_SCENES),
+        ("sidebar-260-verify-pending.png", "sidebar.html?pane=260&scene=verify-pending", 1040, 1560),
+        ("sidebar-560-verify-pending.png", "sidebar.html?pane=560&scene=verify-pending", 1340, 1560),
+        ("sidebar-320-verify-pending-light.png", "sidebar.html?pane=320&scene=verify-pending&theme=light", 1100, 1560),
     ),
     "dashboard": (
         ("dashboard-calm.png", "dashboard.html?scene=calm", 1440, 1160),
@@ -454,14 +478,14 @@ def _prepare_output_dirs(out_dir: Path, qa_dir: Path | None) -> None:
         qa_dir.mkdir(parents=True, exist_ok=True)
 
 
-def _start_capture_server() -> tuple[socketserver.TCPServer, str]:
+def _start_capture_server(handler: type[HarnessHandler] = HarnessHandler) -> tuple[socketserver.TCPServer, str]:
     """Serve the harness on an ephemeral loopback port in a daemon thread; return the server and base URL."""
 
     class ThreadedServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         allow_reuse_address = True
         daemon_threads = True
 
-    httpd = ThreadedServer(("127.0.0.1", 0), HarnessHandler)
+    httpd = ThreadedServer(("127.0.0.1", 0), handler)
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd, f"http://127.0.0.1:{port}"
@@ -529,6 +553,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--serve-only", action="store_true", help="Serve the live HTML harness for browser inspection/capture.")
     parser.add_argument("--port", type=int, default=18432, help="Loopback port (default: 18432).")
+    parser.add_argument("--react", choices=("shim", "real"), default="shim",
+                        help="--serve-only renderer: the zero-dependency shim (default) or the host's real React (bun install first).")
     parser.add_argument("--encode-gifs", action="store_true", help="Encode GIFs from captured PNG frames.")
     parser.add_argument("--frames-dir", type=Path, default=None, help="Directory containing workflow/ and repo-editor/ PNG frames.")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "docs" / "images", help="Output directory for PNGs and GIFs.")
@@ -543,7 +569,7 @@ def main() -> int:
     elif args.capture:
         return _run_capture(args)
     elif args.serve_only:
-        serve(args.port)
+        serve(args.port, args.react)
         return 0
     elif args.encode_gifs:
         return _run_encode_gifs(args)

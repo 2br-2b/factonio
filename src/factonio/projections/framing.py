@@ -2,8 +2,9 @@
 and `GET /v2/workstreams/{workstream}` detail, the two framing stages served like a unit's stage flow.
 
 Each step's status comes from the workstream's served ``framing`` (`metrics.workstream_summary`, never re-decided
-here); its cards, latest card, timers and arena count come from the workstream's Define / Design cards outside every
-unit and its served arenas. `with_needs` links each step to the first needs-you inbox item on one of its cards.
+here); its cards, latest card, current-attempt timers and arena count come from the workstream's Define / Design
+cards outside every unit and its served arenas. `with_needs` links each step to the first needs-you inbox item on one
+of its cards.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Optional, Sequence
 
 from ..metrics.workstream_summary import chrono_key, norm_phase
-from .workstream_units import Card, card_view, epoch_ms
+from .workstream_units import Attempt, Card, attempts_span, card_view
 
 FRAMING_PHASES: tuple[tuple[str, str], ...] = (("define", "Define"), ("design", "Design"))
 FRAMING_STATUSES: tuple[str, ...] = ("pending", "running", "pass", "warn", "fail", "skipped", "awaiting")
@@ -19,8 +20,7 @@ FRAMING_STATUSES: tuple[str, ...] = ("pending", "running", "pass", "warn", "fail
 _WORD_STATUS = {"queued": "pending", "running": "running", "done": "pass", "awaiting": "awaiting",
                 "skipped": "skipped"}
 _BLOCKED = frozenset({"blocked", "triage"})
-_ENDED = frozenset({"done", "review"})
-Timers = Mapping[str, tuple[Optional[int], Optional[int]]]
+Timers = Mapping[str, Attempt]  # card id -> its `current_attempt`
 
 
 def _status(word: Optional[str], latest: Optional[Mapping[str, Any]], skipped: bool) -> str:
@@ -38,22 +38,15 @@ def _latest(card: Optional[Card], timers: Timers, roots: Sequence[str]) -> Optio
         return None
     view = card_view(card, timers, roots)
     return {"card_id": view["id"], "title": view["title"], "status": view["status"], "vendor": view["vendor"],
-            "model_short": view["model_short"], "active_seconds": view["active_seconds"] or 0,
+            "model_short": view["model_short"], "active_seconds": view["active_seconds"],
             "anchor_epoch_ms": view["anchor_epoch_ms"]}
-
-
-def _span(cards: Sequence[Card]) -> tuple[Optional[int], Optional[int]]:
-    """``(started_ms, ended_ms)``: the earliest card creation, and the latest completion once every card ended."""
-    started = min((m for c in cards if (m := epoch_ms(c.get("created_at")))), default=None)
-    ends = [epoch_ms(c.get("completed_at")) if c.get("status") in _ENDED else None for c in cards]
-    return started, (max(e for e in ends if e is not None) if ends and all(ends) else None)
 
 
 def framing_steps(framing: Mapping[str, Optional[str]], cards: Sequence[Card], arenas: Sequence[Mapping[str, Any]],
                   timers: Timers, *, has_units: bool, roots: Sequence[str] = ()) -> list[dict[str, Any]]:
     """Exactly two steps, ``define`` then ``design``, from the served ``framing`` words, the workstream's Define /
-    Design ``cards`` outside every unit, its served ``arenas`` (``target`` = phase) and the card run ``timers``.
-    ``need`` stays ``None`` here (`with_needs`)."""
+    Design ``cards`` outside every unit, its served ``arenas`` (``target`` = phase) and the cards' current-attempt
+    ``timers``; a step is timed by its newest card's current attempt only. ``need`` stays ``None`` here (`with_needs`)."""
     by_phase = {phase: sorted((c for c in cards if norm_phase(c) == phase), key=chrono_key)
                 for phase, _ in FRAMING_PHASES}
     later = {"define": bool(by_phase["design"]) or has_units, "design": has_units}
@@ -62,7 +55,7 @@ def framing_steps(framing: Mapping[str, Optional[str]], cards: Sequence[Card], a
         own = by_phase[phase]
         latest = _latest(own[-1] if own else None, timers, roots)
         status = _status(framing.get(phase), latest, later[phase])
-        started, ended = _span(own)
+        started, ended = attempts_span(own[-1:], timers, own[-1].get("status") == "running") if own else (None, None)
         out.append({"phase": phase, "label": label, "status": status, "card_count": len(own), "latest": latest,
                     "wall_seconds": (ended - started) // 1000 if started and ended and ended >= started else None,
                     "started_ms": started, "ended_ms": ended, "need": None,

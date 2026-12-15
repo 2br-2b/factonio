@@ -173,7 +173,8 @@ def recheck_panel_action(*, panel_id: str, workstream: Optional[str] = None, dis
     if not isinstance(panel_id, str) or not PANEL_ID_RE.fullmatch(panel_id):
         raise ValueError("panel_id must look like vp_<6-32 lowercase hex>")
     return action(
-        "recheck_panel", "Re-check panel", "Re-aggregates the verification panel from its lanes' current verdicts.",
+        "recheck_panel", "Re-evaluate panel",
+        "Recomputes consensus from the lanes' current verdicts. Starts no new checks.",
         "/panels/evaluate", pins={"panel_id": panel_id, "workstream": workstream}, confirmation="none",
         disabled_reason=disabled_reason,
     )

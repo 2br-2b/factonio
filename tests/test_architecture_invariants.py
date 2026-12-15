@@ -1253,7 +1253,7 @@ TEST_SUITE_DOMAIN: dict[str, str] = {
     **_domain("dashboard-api", "dashboard_identity_and_settings", "mechanical_verify_dashboard", "v2_interventions",
               "mechanical_verify_live_progress", "v2_foundation", "v2_insights", "v2_taxonomy",
               "v2_repos_policy", "v2_trail_ledger", "v2_workstreams", "v2_inbox", "v2_evidence_draft",
-              "projection_store"),
+              "v2_unit_rail", "projection_store"),
     **_domain("desktop-ui", "desktop_plugin"),
     **_domain("eval", "eval_skills", "eval_portability"),
     **_domain("formal-verification", "formal_verification", "formal_backend_contracts", "formal_starters"),

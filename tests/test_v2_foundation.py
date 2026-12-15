@@ -160,7 +160,7 @@ class TestActions(unittest.TestCase):
                           "Refresh gate"))
         self.assertEqual((built[10]["endpoint"], built[10]["pins"], built[10]["confirmation"], built[10]["label"]),
                          ("/panels/evaluate", {"panel_id": "vp_0123abcdef", "workstream": "ws-a"}, "none",
-                          "Re-check panel"))
+                          "Re-evaluate panel"))
         self.assertEqual(api.PANEL_ID_RE, actions.PANEL_ID_RE)
         self.assertEqual((built[11]["pins"], built[11]["confirmation"], built[11]["label"], built[11]["inputs"]),
                          ({}, "none", "Check again", []))
@@ -315,13 +315,16 @@ class TestV2Schemas(unittest.TestCase):
         s.UnitSummaryV2.model_validate(unit)
         for bad in ({"status_line": ""}, {"status_line": " "}, {"status_line": "x" * 81}, {"status_line": "a\x00b"},
                     {"active_seconds": -1}, {"active_seconds": 1.5}, {"live_anchors_ms": [2, 1]},
+                    {"active_seconds": None, "live_anchors_ms": [1]},
                     {"need": {"item_id": " ", "kind": "land_change"}}, {"need": {"item_id": "x", "kind": "nope"}}):
             with self.subTest(bad=bad), self.assertRaises(ValidationError):
                 s.UnitSummaryV2.model_validate({**unit, **bad})
         active = {"phase": "define", "label": "Define", "vendor": None, "model_short": None, "active_seconds": 0,
                   "anchor_epoch_ms": None}
         s.FramingActiveV2.model_validate(active)
-        for bad in ({"active_seconds": -1}, {"phase": "build"}, {"active_seconds": None}):
+        s.FramingActiveV2.model_validate({**active, "active_seconds": None})  # no recorded attempt: no clock
+        s.UnitSummaryV2.model_validate({**unit, "active_seconds": None})
+        for bad in ({"active_seconds": -1}, {"phase": "build"}, {"active_seconds": 1.5}, {"active_seconds": "0"}):
             with self.subTest(bad=bad), self.assertRaises(ValidationError):
                 s.FramingActiveV2.model_validate({**active, **bad})
         summary = {"need_you_count": 0, "running_count": 0, "audit_count": 0, "preview": [],

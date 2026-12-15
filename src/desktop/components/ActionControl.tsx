@@ -63,6 +63,8 @@ interface Shared {
   name: string | undefined
   /** Truthy (and changed): the control now in front takes focus: the main button, or an open form's first field. */
   focus: unknown
+  /** Show the served consequence as visible help that describes the button (a one-click action). */
+  help: boolean
 }
 
 /** One ref fits whichever control takes focus: an opener, a Confirm button, or a form's first field. */
@@ -97,13 +99,15 @@ function DisabledAction({ action, compact, name, focus }: Omit<Shared, 'ctx'>) {
   </div>
 }
 
-function PlainAction({ ctx, action, compact, name, focus }: Shared) {
+function PlainAction({ ctx, action, compact, name, focus, help }: Shared) {
   const r = useActionRun(ctx, action)
   const ref = useFocusWhen<HTMLButtonElement>(focus)
+  const helpId = help ? domId(action, 'help') : undefined
   return <div className="fc2-act" data-kind={action.kind} data-confirmation="none" data-density={density(compact)}>
-    <button key="b" ref={ref} type="button" className={btn(compact)} data-action="run" title={action.consequence_label} aria-label={name} disabled={r.busy} aria-busy={r.busy ? 'true' : 'false'} onClick={() => { void r.run({}) }}>
+    <button key="b" ref={ref} type="button" className={btn(compact)} data-action="run" title={help ? undefined : action.consequence_label} aria-label={name} aria-describedby={helpId} disabled={r.busy} aria-busy={r.busy ? 'true' : 'false'} onClick={() => { void r.run({}) }}>
       {action.label}
     </button>
+    {help ? <p key="h" id={helpId} className="fc2-help">{action.consequence_label}</p> : null}
     <ErrorLine key="e" error={r.error} />
   </div>
 }
@@ -234,10 +238,10 @@ function HoldAction({ ctx, action, compact, name, focus }: Shared) {
  * prefix (the typed field behind a `Type SHA instead` toggle; `density="compact"`: small buttons). A disabled
  * action shows its server `disabled_reason`; any unknown confirmation confirms. `target` names what the action
  * acts on in the main button's accessible name; a changed truthy `focus` focuses that button (an open form: its
- * first field, else Confirm).
+ * first field, else Confirm). `help`: a one-click action shows its consequence as visible text describing the button.
  */
-export function ActionControl({ ctx, action, density: d = 'regular', target, focus }: { ctx: PluginContext; action: ActionV2; density?: ActionDensity; target?: string | undefined; focus?: unknown }) {
-  const shared: Shared = { ctx, action, compact: d === 'compact', name: target ? `${action.label}: ${target}` : undefined, focus }
+export function ActionControl({ ctx, action, density: d = 'regular', target, focus, help = false }: { ctx: PluginContext; action: ActionV2; density?: ActionDensity; target?: string | undefined; focus?: unknown; help?: boolean }) {
+  const shared: Shared = { ctx, action, compact: d === 'compact', name: target ? `${action.label}: ${target}` : undefined, focus, help }
   if (!action.enabled) return <DisabledAction {...shared} />
   if (action.confirmation === 'none') return <PlainAction {...shared} />
   if (action.confirmation === 'hold_or_sha') return <HoldAction {...shared} />

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from capture_readme_media_verify import VERIFY_SCENES_JS
+
 
 SHARED_MOCK_DATA_JS = r"""
 // ---------------------------------------------------------------------------
@@ -691,4 +693,4 @@ export async function bootPlugin(restHandler, stored = {}) {
   plugin.register(ctx);
   return { regs, settingsPage, ctx };
 }
-"""
+""" + VERIFY_SCENES_JS

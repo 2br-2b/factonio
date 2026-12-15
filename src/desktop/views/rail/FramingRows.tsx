@@ -44,10 +44,10 @@ const IDLE: Readonly<Record<string, string>> = {
 export const framingIdle = (step: Pick<FramingStepV2, 'phase' | 'status'>): string | null =>
   IDLE[`${step.phase}:${step.status === 'pending' ? 'queued' : step.status}`] ?? null
 
-/** A step's time: its latest card ticking while running, else its served wall span, else nothing. */
+/** A step's time: its running latest card ticking from its served open run, else its served span, else nothing. */
 export function StepTime({ step }: { step: FramingStepV2 }) {
   const latest = step.latest
-  if (step.status === 'running' && latest !== null) return <CardTime active={latest.active_seconds} anchor={latest.anchor_epoch_ms} />
+  if (step.status === 'running' && latest?.status === 'running' && latest.anchor_epoch_ms !== null) return <CardTime active={latest.active_seconds} anchor={latest.anchor_epoch_ms} running />
   return step.wall_seconds === null ? null : <span className="fc2-timer" data-live="false">{fmtDur(step.wall_seconds)}</span>
 }
 
@@ -65,7 +65,7 @@ function PeekBody({ ws, step, detail, taxonomy }: PeekProps) {
   const arenas = (detail?.arenas ?? []).filter(a => a.target === step.phase)
   const idle = framingIdle(step)
   return [
-    cards.length > 0 ? <ul key="c" className="fc2-lanes-l" aria-label={`${step.label} cards`}>{cards.map(c => <Lane key={c.id} card={c} taxonomy={taxonomy} status />)}</ul> : null,
+    cards.length > 0 ? <ul key="c" className="fc2-lanes-l" aria-label={`${step.label} cards`}>{cards.map(c => <Lane key={c.id} card={c} taxonomy={taxonomy} />)}</ul> : null,
     ...arenas.map(a => <p key={`a/${a.arena_id}`} className="fc2-facts" data-arena={a.arena_id}>
       <span key="t">{a.title ?? a.arena_id}</span><span key="s">{a.status}</span><span key="n">{plural(a.candidate_count, 'candidate', 'candidates')}</span>
     </p>),
@@ -112,7 +112,7 @@ function ActiveRow({ active }: { active: FramingActiveV2 }) {
       <span key="g" className="fc2-tone" data-tone="info"><Glyph kind="spin" label="Running" /></span>
       <span key="t" className="fc2-ln-model">{active.label}</span>
       <VendorChip key="v" vendor={active.vendor} model={active.model_short} />
-      <CardTime key="time" active={active.active_seconds} anchor={active.anchor_epoch_ms} />
+      <CardTime key="time" active={active.active_seconds} anchor={active.anchor_epoch_ms} running />
     </li>
   </ul>
 }

@@ -609,7 +609,7 @@ class FramingActiveV2(_Wire):
     label: str
     vendor: Optional[str]
     model_short: Optional[str]
-    active_seconds: int = Field(ge=0)
+    active_seconds: Optional[int] = Field(ge=0)  # null: no recorded current attempt (no clock, never a zero)
     anchor_epoch_ms: Optional[int]
 
 
@@ -621,7 +621,7 @@ class FramingLatestV2(_Wire):
     status: str
     vendor: Optional[str]
     model_short: Optional[str]
-    active_seconds: int = Field(ge=0)
+    active_seconds: Optional[int] = Field(ge=0)  # null: no recorded current attempt (no clock, never a zero)
     anchor_epoch_ms: Optional[int]
 
 
@@ -647,13 +647,13 @@ def _check_focus(scope: str, marks: list[Optional[bool]]) -> None:
         raise ValueError("in_session is set on every row with focus_session (scope=global only), else null")
 
 
-def _check_unit_line(status_line: str, active_seconds: int, live_anchors_ms: list[int]) -> None:
+def _check_unit_line(status_line: str, active_seconds: Optional[int], live_anchors_ms: list[int]) -> None:
     _non_blank(status_line, "status_line")
     if len(status_line) > STATUS_LINE_MAX:
         raise ValueError(f"status_line must be at most {STATUS_LINE_MAX} characters")
     _non_negative(active_seconds, "active_seconds")
-    if live_anchors_ms != sorted(live_anchors_ms):
-        raise ValueError("live_anchors_ms must ascend")
+    if live_anchors_ms != sorted(live_anchors_ms) or (active_seconds is None and live_anchors_ms):
+        raise ValueError("live_anchors_ms must ascend, and be empty while active_seconds is null (no clock)")
 
 
 class _UnitFieldsV2(_Wire):
@@ -674,7 +674,7 @@ class UnitSummaryV2(_UnitFieldsV2):
     ``tone`` / ``change`` / ``featured_stage`` are the unit detail's own."""
 
     status_line: str  # the served phase sentence (non-blank, <= 80 chars)
-    active_seconds: int  # the unit detail's timers: live seconds = active_seconds + sum((now - a) / 1000)
+    active_seconds: Optional[int]  # the detail's timers: live = active_seconds + sum((now - a) / 1000); null: no clock
     live_anchors_ms: list[int]
     need: Optional[UnitNeedRefV2]  # the unit's first needs-you inbox item
 
@@ -805,6 +805,7 @@ class MergeGateCellV2(_Wire):
 class MergeGateV2(_Wire):
     state: StageStatusV2; method: Optional[str]; head_sha: Optional[str]; cells: list[MergeGateCellV2]
     snapshot_ms: Optional[int]; stale: bool
+    ready_to_land: Optional[bool] = None  # merged, or exactly the land precondition (a green state is evidence only)
 
 
 class CardV2(_Wire):
@@ -827,15 +828,22 @@ class PanelLaneV2(_Wire):
 
 class PanelV2(_Wire):
     id: str; consensus: str; has_disagreement: bool; dissent_lead: Optional[str]; lanes: list[PanelLaneV2]
+    expected_lanes: Optional[int] = Field(default=None, ge=0)  # max(spawned, served lanes); absent: older backend
+    decided_lanes: Optional[int] = Field(default=None, ge=0)  # lanes consensus counts
+
+    @model_validator(mode="after")
+    def _counts(self) -> "PanelV2":
+        if (self.expected_lanes is None) != (self.decided_lanes is None) or self.expected_lanes is not None and (
+                len(self.lanes) > self.expected_lanes or (self.decided_lanes or 0) > self.expected_lanes):
+            raise ValueError("decided_lanes <= expected_lanes >= the served lanes, served together")
+        return self
 
 
 class CountersignV2(_Wire):
     id: str; panel_id: Optional[str]
 
 
-class RetryV2(_Wire):
-    """A queued or running Build retry: its 1-based ``round`` of ``max_rounds`` (``null`` when not configured)."""
-
+class RetryV2(_Wire):  # a queued or running Build retry: its 1-based ``round`` of ``max_rounds`` (null: unconfigured)
     round: int = Field(ge=1)
     max_rounds: Optional[int] = Field(ge=1)
 
@@ -843,21 +851,13 @@ class RetryV2(_Wire):
 class UnitDetailV2(_UnitFieldsV2):
     """One delivery unit of `GET /v2/workstreams/{workstream}` (unclipped: every round and card). Timers are
     integer seconds; ``live_anchors_ms`` holds the open-run start of every running card (parallel lanes each count),
-    so live active seconds = ``active_seconds + sum((now - a) / 1000)``; ``anchor_epoch_ms`` is the earliest."""
+    so live active seconds = ``active_seconds + sum((now - a) / 1000)``; ``anchor_epoch_ms`` is the earliest.
+    Timers and Build / AI spans cover only the newest round's current attempts (null seconds: one lacks evidence)."""
 
     fast_path: bool  # the governing receipt earned the Mechanical Checks-only fast path (display only)
-    retry: Optional[RetryV2]
-    stage_flow: list[StageV2]
-    checks: list[CheckV2]
-    merge_gate: Optional[MergeGateV2]
-    rounds: list[RoundV2]
-    panel: Optional[PanelV2]
-    countersign: Optional[CountersignV2]
-    actions: list[ActionV2]
-    active_seconds: int
-    wall_seconds: int = Field(ge=0)
-    anchor_epoch_ms: Optional[int]
-    live_anchors_ms: list[int]
+    retry: Optional[RetryV2]; stage_flow: list[StageV2]; checks: list[CheckV2]; merge_gate: Optional[MergeGateV2]
+    rounds: list[RoundV2]; panel: Optional[PanelV2]; countersign: Optional[CountersignV2]; actions: list[ActionV2]
+    active_seconds: Optional[int]; wall_seconds: int = Field(ge=0); anchor_epoch_ms: Optional[int]; live_anchors_ms: list[int]
     status_line: str  # the served phase sentence (non-blank, <= 80 chars), the unit summary's own
     need: Optional[UnitNeedRefV2]  # the unit's first needs-you inbox item
 

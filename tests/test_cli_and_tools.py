@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -1631,6 +1632,354 @@ class TestRailHeaderLayoutInChromium(unittest.TestCase):
                          {("normal", "clip", None, None), ("normal", "clip", None, json.dumps([["x", "true", True]])),
                           ("normal", "clip", None, json.dumps([["dot", "true", True]]))})
         self.assertTrue(any(r["head"]["bottom"] - r["head"]["top"] > 28 for r in others if r["ws"] == "attn-long"))
+
+def _focus_module() -> Any:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("capture_readme_media_focus", PLUGIN_ROOT / "tools" / "capture_readme_media_focus.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# A stand-in browser for `--remote-debugging-pipe`: answers one CDP command read on fd 3 with a reply on fd 4, or
+# (`FAKE_CHROME_FAIL` set) reports a startup error on stderr and exits 3 before reading anything.
+_FAKE_BROWSER = """import json, os, signal, sys, time
+if os.environ.get("FAKE_CHROME_HELPER") and os.fork() == 0:  # a helper that ignores SIGTERM and keeps writing the profile
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.close(3)
+    os.close(4)
+    prof = os.path.join([a.split("=", 1)[1] for a in sys.argv if a.startswith("--user-data-dir=")][0], "Default")
+    os.makedirs(prof, exist_ok=True)
+    with open(os.environ["FAKE_CHROME_HELPER"], "w") as f:
+        f.write(str(os.getpid()))
+    for n in range(10**9):
+        open(os.path.join(prof, str(n % 50)), "w").close()
+        time.sleep(0.001)
+if os.environ.get("FAKE_CHROME_FAIL"):
+    sys.stderr.write("fake-chrome: error while loading shared libraries: libnss3.so\\n")
+    sys.exit(3)
+buf = b""
+while b"\\0" not in buf:
+    buf += os.read(3, 4096)
+msg = json.loads(buf.split(b"\\0", 1)[0])
+os.write(4, json.dumps({"id": msg["id"], "result": {"product": "Fake/1"}}).encode() + b"\\0")
+os.read(3, 1)
+"""
+
+
+class TestCdpPipeLaunch(unittest.TestCase):
+    """The focus probe hands its DevTools pipe to the browser on fds 3 / 4 without any shell's descriptor syntax: it
+    starts under Ubuntu's dash as `/bin/sh` with high descriptors open, and a browser that dies at startup surfaces
+    its exit status and stderr instead of a bare broken pipe."""
+
+    def setUp(self) -> None:
+        import shutil
+        import tempfile
+
+        self.mod = _focus_module()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.browser = Path(tmp.name) / "fake-chrome"
+        self.browser.write_text(f"#!{sys.executable}\n{_FAKE_BROWSER}", encoding="utf-8")
+        self.browser.chmod(0o755)
+        # Ubuntu's /bin/sh is dash, which rejects multi-digit descriptors (`3<&10`): any shell launch runs under dash
+        # here when it is installed (CI's Ubuntu always has it), whatever this host's /bin/sh is.
+        dash = shutil.which("dash")
+        real = subprocess.Popen
+
+        def popen(args: Any, *a: Any, **kw: Any) -> Any:
+            if dash and isinstance(args, list) and args and args[0] in ("/bin/sh", "sh"):
+                args = [dash, *args[1:]]
+            return real(args, *a, **kw)
+
+        patcher = mock.patch.object(self.mod.subprocess, "Popen", popen)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # Hold 40 descriptors so the probe's own pipes land on two-digit numbers.
+        held = [os.pipe() for _ in range(20)]
+        self.addCleanup(lambda: [os.close(fd) for pair in held for fd in pair])
+
+    def test_the_browser_gets_the_pipe_on_fds_3_and_4_under_dash(self):
+        page = self.mod.CdpPipe(str(self.browser), 800, 600)
+        try:
+            self.assertEqual(page.send("Browser.getVersion", page=False), {"product": "Fake/1"})
+        finally:
+            page.close()
+
+    def test_a_browser_that_dies_at_startup_reports_its_exit_status_and_stderr(self):
+        with mock.patch.dict(os.environ, {"FAKE_CHROME_FAIL": "1"}):
+            page = self.mod.CdpPipe(str(self.browser), 800, 600)
+        try:
+            with self.assertRaises(RuntimeError) as raised:
+                page.send("Browser.getVersion", page=False)
+        finally:
+            page.close()
+        self.assertIn("exit status 3", str(raised.exception))
+        self.assertIn("libnss3.so", str(raised.exception))
+
+    @staticmethod
+    def _kill_group(group: int) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(group, 9)
+
+    def _helper_run(self, fail: bool) -> tuple[Path, int]:
+        pid_file = self.browser.parent / "helper.pid"
+        with mock.patch.dict(os.environ, {"FAKE_CHROME_HELPER": str(pid_file), **({"FAKE_CHROME_FAIL": "1"} if fail else {})}):
+            page = self.mod.CdpPipe(str(self.browser), 800, 600)
+        profile = Path(page._profile)
+        try:
+            for _ in range(200):
+                if pid_file.exists() and pid_file.read_text():
+                    break
+                time.sleep(0.02)
+            if fail:
+                self.assertRaises(RuntimeError, page.send, "Browser.getVersion", page=False)
+            else:
+                page.send("Browser.getVersion", page=False)
+        finally:
+            page.close()
+        return profile, int(pid_file.read_text())
+
+    def test_close_kills_every_helper_and_removes_the_profile_it_was_writing(self):
+        for fail in (False, True):  # a normal run and a browser that dies at startup leaving its helper behind
+            with self.subTest(fail=fail), mock.patch.object(self.mod, "GROUP_EXIT_TIMEOUT_S", 1.0):
+                profile, helper = self._helper_run(fail)
+                self.assertFalse(profile.exists())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(helper, 0)
+
+    def test_close_surfaces_a_process_group_that_outlives_sigkill_and_keeps_its_profile(self):
+        pid_file = self.browser.parent / "helper.pid"
+        with mock.patch.dict(os.environ, {"FAKE_CHROME_HELPER": str(pid_file)}):
+            page = self.mod.CdpPipe(str(self.browser), 800, 600)
+        group, profile = page._proc.pid, Path(page._profile)
+        self.addCleanup(self._kill_group, group)
+        page.send("Browser.getVersion", page=False)
+        real = os.killpg
+        with mock.patch.object(self.mod.os, "killpg", lambda pg, sig: real(pg, sig) if sig == 0 else None), \
+                mock.patch.object(self.mod, "GROUP_EXIT_TIMEOUT_S", 0.2), self.assertRaisesRegex(RuntimeError, "outlived SIGKILL"):
+            page.close()
+        self.assertTrue(profile.is_dir())  # never deleted under a live writer
+        real(group, 9)
+        page.close()  # retrying once the group is gone reaps it and removes the profile
+        self.assertFalse(profile.exists())
+
+
+class TestFocusProbeCli(unittest.TestCase):
+    """`capture_readme_media_focus.main` in process: the renderers it probes, its JSON report on stdout and `--out`, and
+    its exit status (0 all pass, 1 any renderer fails, 2 no browser, argparse's 2 for an unknown renderer)."""
+
+    def setUp(self) -> None:
+        self.mod = _focus_module()
+        self.probed: list[tuple[str, str]] = []
+        self.verdicts = {"shim": True, "real": True}
+
+        def probe(react: str, chrome: str) -> dict[str, Any]:
+            self.probed.append((react, chrome))
+            return {"browser": "Fake/1", "journeys": {}, "controls": {}, "pass": self.verdicts[react]}
+
+        for target, value in ((self.mod, ("probe", probe)), (self.mod.media, ("find_chrome", lambda: "/opt/chrome"))):
+            patcher = mock.patch.object(target, *value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_main(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.mod.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_both_renderers_pass_prints_and_writes_one_report_and_exits_0(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "nested" / "focus.json"
+            code, out, err = self.run_main("--out", str(dest))
+            written = json.loads(dest.read_text(encoding="utf-8"))
+        self.assertEqual((code, err, self.probed), (0, "", [("shim", "/opt/chrome"), ("real", "/opt/chrome")]))
+        self.assertEqual(json.loads(out), written)
+        self.assertEqual((written["pass"], written["scenes"], written["panes"], sorted(written["renderers"])),
+                         (True, list(self.mod.JOURNEY_SCENES), list(self.mod.PANES), ["real", "shim"]))
+
+    def test_one_failing_renderer_fails_the_report_and_exits_1(self):
+        self.verdicts["real"] = False
+        code, out, _ = self.run_main()
+        report = json.loads(out)
+        self.assertEqual((code, report["pass"], report["renderers"]["shim"]["pass"], report["renderers"]["real"]["pass"]), (1, False, True, False))
+
+    def test_a_single_renderer_probes_only_it(self):
+        self.verdicts["shim"] = False
+        code, out, _ = self.run_main("--react", "shim")
+        self.assertEqual((code, [r for r, _ in self.probed], sorted(json.loads(out)["renderers"])), (1, ["shim"], ["shim"]))
+
+    def test_no_browser_exits_2_with_the_reason_and_probes_nothing(self):
+        with mock.patch.object(self.mod.media, "find_chrome", side_effect=FileNotFoundError("no Chrome/Chromium found")):
+            code, out, err = self.run_main()
+        self.assertEqual((code, out, err, self.probed), (2, "", "Error: no Chrome/Chromium found\n", []))
+
+    def test_an_unknown_renderer_is_a_usage_error(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.run_main("--react", "preact")
+        self.assertEqual((raised.exception.code, self.probed), (2, []))
+
+
+class TestKeyboardFocusInChromium(unittest.TestCase):
+    """Native CDP key events drive `desktop/plugin.js` through the capture shim and the host's real React reconciler:
+    the rail's keyboard-only verification flow keeps one visible focus, and both renderers settle the focus controls
+    (kept, removed, re-keyed, re-parented, blurred, effect-moved, disabled) the same expected way."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("capture_readme_media_focus", PLUGIN_ROOT / "tools" / "capture_readme_media_focus.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        try:
+            chrome = mod.media.find_chrome()
+        except FileNotFoundError as exc:
+            raise unittest.SkipTest(str(exc)) from exc
+        cls.mod = mod
+        cls.reports = {react: mod.probe(react, chrome) for react in ("shim", "real")}
+
+    def test_every_journey_step_keeps_a_visible_focus_in_both_renderers(self):
+        for react, report in self.reports.items():
+            self.assertEqual(set(report["journeys"]), {f"{s}@{p}" for s in self.mod.JOURNEY_SCENES for p in self.mod.PANES})
+            for journey, steps in report["journeys"].items():
+                self.assertEqual(len(steps), 8)
+                for step in steps:
+                    with self.subTest(react=react, journey=journey, step=step["step"]):
+                        self.assertTrue(step["ok"], step)
+
+    def test_real_react_keeps_the_very_same_disclosure_node_focused(self):
+        for journey, steps in self.reports["real"]["journeys"].items():
+            for step in (steps[i] for i in (1, 3, 4, 5, 6)):  # every Enter / Space and the refresh, never Tab / Escape
+                with self.subTest(journey=journey, step=step["step"]):
+                    self.assertTrue(step["focus"]["same_node"], step)
+
+    def test_both_renderers_settle_every_focus_control_as_expected(self):
+        expected = {**{c: e for c, (_, e) in self.mod.CONTROL_CASES.items()}, **self.mod.RERENDER_CASES}
+        for react, report in self.reports.items():
+            with self.subTest(react=react):
+                self.assertEqual({c: r["observed"] for c, r in report["controls"].items()}, expected)
+
+
+class TestRailTwoColumnGeometryInChromium(unittest.TestCase):
+    """AI Verification open in the real `desktop/plugin.js`, measured by Chromium while the pane is resized: below 560px
+    its detail opens under its row; from exactly 560px (even with a vertical scrollbar) a 300px spine with the consensus
+    stays left and the detail with its lanes sits 16px to its right, rows before detail in Tab order; nothing clips or
+    scrolls sideways, dark and light, at several viewports."""
+
+    PANES = (260, 280, 320, 480, 559, 560, 561, 600)
+    # A short viewport scrolls the rail vertically (its scrollbar narrows the content box); a tall one does not.
+    VIEWPORTS = ((1000, 700), (1340, 1560), (1600, 1000))
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        mod = _focus_module()
+        try:
+            chrome = mod.media.find_chrome()
+        except FileNotFoundError as exc:
+            raise unittest.SkipTest(str(exc)) from exc
+        httpd, base = mod.media._start_capture_server(mod.media.harness_handler("shim"))
+        page = mod.CdpPipe(chrome, 1400, 1600)
+        try:
+            page.open_page()
+            cls.rows = [r for theme in ("dark", "light") for vp in cls.VIEWPORTS for r in mod.run_geometry(page, base, theme, vp, cls.PANES)]
+        finally:
+            page.close()
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_every_theme_viewport_and_pane_was_measured_and_the_short_viewport_scrolls(self):
+        self.assertEqual({(r["theme"], tuple(r["viewport"]), r["pane"]) for r in self.rows},
+                         {(t, v, p) for t in ("dark", "light") for v in self.VIEWPORTS for p in self.PANES})
+        self.assertTrue(all(r["scroll_y"] for r in self.rows if r["viewport"] == [1000, 700] and r["pane"] >= 559))
+
+    def test_the_rail_is_exactly_the_pane_and_nothing_clips_or_scrolls_sideways(self):
+        for r in self.rows:
+            with self.subTest(theme=r["theme"], viewport=r["viewport"], pane=r["pane"]):
+                self.assertEqual((r["rail"]["w"], r["scroll_x"], r["clipped"], r["expanded"]), (r["pane"], False, [], "true"))
+
+    def test_below_560_the_detail_opens_under_its_row(self):
+        for r in (r for r in self.rows if r["pane"] < 560):
+            with self.subTest(theme=r["theme"], viewport=r["viewport"], pane=r["pane"]):
+                self.assertEqual((r["wide"], r["layout"], r["side"], r["peek_in_row"]), ("false", None, None, True))
+                self.assertGreaterEqual(r["peek"]["y"], r["row"]["b"] - 0.5)
+                order = r["order"]
+                self.assertEqual(order[order.index("stage:ai_verification") + 1:order.index("stage:merge_gate")], ["run", "earlier-rounds", "detail-link"])
+
+    def test_from_560_a_300px_spine_keeps_the_consensus_and_the_detail_sits_16px_beside_it(self):
+        for r in (r for r in self.rows if r["pane"] >= 560):
+            with self.subTest(theme=r["theme"], viewport=r["viewport"], pane=r["pane"]):
+                main, side, peek = r["main"], r["side"], r["peek"]
+                self.assertEqual((r["wide"], r["layout"], r["peek_in_side"], r["peek_in_row"], r["consensus_in_main"]), ("true", "side", True, False, True))
+                self.assertEqual((main["w"], side["x"] - main["r"]), (300, 16))
+                self.assertLess(peek["y"], main["b"])  # beside the spine, not below it
+                self.assertTrue(side["x"] <= peek["x"] and peek["r"] <= side["r"] and side["x"] <= r["lanes"]["x"] and r["lanes"]["r"] <= side["r"])
+                self.assertEqual(r["lane_rows"], 4)
+                order = r["order"]
+                stages = [i for i, o in enumerate(order) if o.startswith("stage:")]
+                self.assertEqual(stages, list(range(stages[0], stages[0] + 4)))
+                self.assertEqual(order[stages[-1] + 1:stages[-1] + 4], ["run", "earlier-rounds", "detail-link"])
+
+
+class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
+    """The real `desktop/plugin.js` under the shim and the host's real React: only the running lane ticks while queued
+    lanes served stale execution anchors keep their recorded time (a genuine 0s too), folded and open; and failing
+    Merge Gate evidence (CI Failed, Reviews Changes requested, Branch Conflicts) reflows whole, never clipped or
+    scrolling sideways, dark and light, from 260px past 560px with the side layout kept."""
+
+    PANES = (260, 280, 320, 480, 559, 560, 561)
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        mod = _focus_module()
+        try:
+            chrome = mod.media.find_chrome()
+        except FileNotFoundError as exc:
+            raise unittest.SkipTest(str(exc)) from exc
+        cls.clocks: dict[tuple[str, int], dict[str, Any]] = {}
+        cls.gate: list[dict[str, Any]] = []
+        for react in ("shim", "real"):
+            httpd, base = mod.media._start_capture_server(mod.media.harness_handler(react))
+            page = mod.CdpPipe(chrome, 1400, 1600)
+            try:
+                page.open_page()
+                for pane in (320, 560):
+                    cls.clocks[(react, pane)] = mod.run_clocks(page, base, pane)
+                cls.gate += [{**r, "react": react} for theme in ("dark", "light")
+                             for r in mod.run_geometry(page, base, theme, (1340, 1560), cls.PANES, "verify-blocked")]
+            finally:
+                page.close()
+                httpd.shutdown()
+                httpd.server_close()
+
+    def test_only_the_running_lane_ticks_folded_and_open(self):
+        frozen = [["t_41c5b", "17s", "false"], ["t_41d5a", "0s", "false"]]
+        for (react, pane), reads in self.clocks.items():
+            with self.subTest(react=react, pane=pane):
+                self.assertEqual(sorted(reads), ["folded@0", "folded@2200", "open@0", "open@2200"])
+                for where in ("folded", "open"):
+                    before, after = reads[f"{where}@0"], reads[f"{where}@2200"]
+                    done = [["t_41c5a", "2m 14s", "false"]] if where == "open" else []
+                    self.assertEqual((before[:-1], after[:-1]), (done + frozen, done + frozen))
+                    self.assertEqual([before[-1][0], before[-1][2], after[-1][2]], ["t_41d5b", "true", "true"])
+                    self.assertNotEqual(before[-1][1], after[-1][1])
+
+    def test_failing_gate_evidence_reflows_whole_at_every_width_and_theme(self):
+        self.assertEqual({(r["react"], r["theme"], r["pane"]) for r in self.gate}, {("shim", t, p) for t in ("dark", "light") for p in self.PANES} | {("real", t, p) for t in ("dark", "light") for p in self.PANES})
+        for r in self.gate:
+            with self.subTest(react=r["react"], theme=r["theme"], pane=r["pane"]):
+                self.assertEqual((r["rail"]["w"], r["scroll_x"], r["clipped"], r["layout"]), (r["pane"], False, [], "side" if r["pane"] >= 560 else None))
+                self.assertEqual([c["text"] for c in r["gate_cells"]], ["CIFailed", "ReviewsChanges requested", "BranchConflicts"])
+                self.assertEqual([c["overflow"] for c in r["gate_cells"]], [False] * 3)
+                host = r["main"] if r["layout"] == "side" else r["rail"]
+                self.assertTrue(all(host["x"] - 0.5 <= c["box"]["x"] and c["box"]["r"] <= host["r"] + 0.5 for c in r["gate_cells"]), r["gate_cells"])
+
 
 def _git_status(repo: Path) -> list[str]:
     proc = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=str(repo),

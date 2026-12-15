@@ -25,7 +25,12 @@ export const RAIL_REQUIRES = ['v2_workstreams', 'v2_inbox'] as const
 const FILTERS = ['active', 'all'] as const
 const WHERE: Readonly<Record<RailScope, string>> = { session: 'in this chat', global: 'in any chat' }
 
-/** The pane's content width (0 until measured), from a ResizeObserver on the rail root. */
+type PaneBox = { contentRect: { width: number }; borderBoxSize?: ReadonlyArray<{ inlineSize: number }> }
+
+/** The rail root's own (border-box) width: its vertical scrollbar never narrows the pane it measures. */
+const boxWidth = (e: PaneBox | undefined) => e?.borderBoxSize?.[0]?.inlineSize ?? e?.contentRect.width
+
+/** The pane's width (0 until measured), from a ResizeObserver on the rail root. */
 function usePaneWidth() {
   const el = useRef<HTMLDivElement | null>(null)
   const [width, setWidth] = useState(0)
@@ -35,7 +40,7 @@ function usePaneWidth() {
     const RO = globalThis.ResizeObserver
     if (node === null || typeof RO !== 'function') return undefined
     const ro = new RO(entries => {
-      const w = entries[0]?.contentRect.width
+      const w = boxWidth(entries[0])
       if (typeof w === 'number' && Number.isFinite(w)) setWidth(Math.round(w))
     })
     ro.observe(node)

@@ -5,12 +5,16 @@ import { Badge } from '../../components/Badge'
 import { fmtDur, plural } from '../../pure/formatters'
 import type { CardV2, RoundV2 } from '../../types/api.generated'
 
-/** A card's active time: final from `active_seconds`, live while `anchor_epoch_ms` is set. */
-export function CardTime({ active, anchor }: { active: number | null; anchor: number | null }) {
-  const now = useCardClock(anchor !== null)
-  if (active === null && anchor === null) return null
-  const live = anchor === null ? 0 : Math.max(0, (now - anchor) / 1000)
-  return <span className="fc2-timer" data-live={anchor === null ? 'false' : 'true'}>{fmtDur((active ?? 0) + live)}</span>
+/** The anchor a timer may tick from: only a served running card's; any other status ignores a stale anchor. */
+export const liveAnchor = (running: boolean, anchor: number | null): number | null => (running ? anchor : null)
+
+/** A card's active time: live from `anchor_epoch_ms` only while `running`, else fixed at `active_seconds`. */
+export function CardTime({ active, anchor, running }: { active: number | null; anchor: number | null; running: boolean }) {
+  const ticking = liveAnchor(running, anchor)
+  const now = useCardClock(ticking !== null)
+  if (active === null && ticking === null) return null
+  const live = ticking === null ? 0 : Math.max(0, (now - ticking) / 1000)
+  return <span className="fc2-timer" data-live={ticking === null ? 'false' : 'true'}>{fmtDur((active ?? 0) + live)}</span>
 }
 
 const named = (s: string | null): s is string => typeof s === 'string' && s !== ''
@@ -32,7 +36,7 @@ export function CardRow({ card }: { card: CardV2 }) {
     <span key="t" className="fc2-card-title">{card.title}</span>
     <VendorChip key="v" vendor={card.vendor} model={card.model_short} />
     {card.verdict ? <span key="vd" className="fc2-chip" data-chip="verdict">{card.verdict}</span> : null}
-    <CardTime key="time" active={card.active_seconds} anchor={card.anchor_epoch_ms} />
+    <CardTime key="time" active={card.active_seconds} anchor={card.anchor_epoch_ms} running={card.status === 'running'} />
   </li>
 }
 

@@ -83,21 +83,72 @@ def _epoch(value: Any) -> Optional[float]:
     return float(value) if type(value) in (int, float) and 0 < value < 1e11 else None
 
 
-def run_timer(runs: Sequence[tuple[Any, Any]], running: bool) -> tuple[Optional[int], Optional[int]]:
-    """``(active_seconds, anchor_epoch_ms)`` of one card from its ``(started_at, ended_at)`` runs: the floored sum of
-    its closed runs (``None`` when no run started) and, for a running card, the start of its open run (clients add
-    ``now - anchor`` so a memoized value never goes stale). An open run of a card that is not running counts 0."""
-    total, seen, anchor = 0.0, False, None
-    for started, ended in runs:
-        start, end = _epoch(started), _epoch(ended)
-        if start is None:
-            continue
-        seen = True
-        if end is not None:
-            total += max(0.0, end - start)
-        elif running:
-            anchor = int(start * 1000)
-    return (int(total) if seen else None), anchor
+Attempt = tuple[Optional[int], Optional[int]]  # (started_ms, ended_ms) of a card's current attempt
+_QUEUED = frozenset({"todo", "ready", "scheduled"})
+
+
+def current_attempt(runs: Sequence[tuple[Any, Any]], status: Any) -> Attempt:
+    """``(started_ms, ended_ms)`` of a card's current attempt: its newest ``(started_at, ended_at)`` run only, so an
+    earlier attempt of a restarted card and the queue gap before the run never count. A queued card (``todo`` /
+    ``ready`` / ``scheduled``) has none yet; a running card's newest run must be open, any other card's closed and
+    not before its start. Anything else is unavailable ``(None, None)``, never an earlier run or the card's age."""
+    if status in _QUEUED or not runs:
+        return None, None
+    start, end = _epoch(runs[-1][0]), _epoch(runs[-1][1])
+    if start is None or (status == "running") != (end is None) or (end is not None and end < start):
+        return None, None
+    return int(start * 1000), None if end is None else int(end * 1000)
+
+
+def card_attempts(cards: Sequence[Card], runs: Mapping[str, Sequence[tuple[Any, Any]]]) -> dict[str, Attempt]:
+    """Each card's `current_attempt` from its kanban runs (oldest first), keyed by card id."""
+    return {str(c.get("id")): current_attempt(runs.get(str(c.get("id")), ()), c.get("status")) for c in cards}
+
+
+def attempt_timer(attempt: Attempt) -> tuple[Optional[int], Optional[int]]:
+    """``(active_seconds, anchor_epoch_ms)`` of one current attempt: its floored span once it ended, ``0`` and its
+    start while it runs (clients add ``now - anchor``), ``(None, None)`` without one."""
+    started, ended = attempt
+    if started is None:
+        return None, None
+    return ((ended - started) // 1000, None) if ended is not None else (0, started)
+
+
+def attempts_span(cards: Sequence[Card], attempts: Mapping[str, Attempt], running: bool
+                  ) -> tuple[Optional[int], Optional[int]]:
+    """``(started_ms, ended_ms)`` of ``cards``' current attempts: the earliest start, and the latest end once nothing
+    runs and every card has an ended attempt (else ``None``: never a partial span)."""
+    spans = [attempts.get(str(c.get("id")), (None, None)) for c in cards]
+    ends = [end for _, end in spans]
+    ended = max(e for e in ends if e is not None) if ends and not running and None not in ends else None
+    return min((s for s, _ in spans if s is not None), default=None), ended
+
+
+def current_iteration(cards: Sequence[Card], attempts: Mapping[str, Attempt]) -> list[Card]:
+    """A round's cards of its Build's current execution: the Build and every lane whose current attempt did not start
+    before the Build's, so a same-Card Build restart drops the checks that ran before it. A queued Build has not
+    started its iteration (only queued lanes stay); a round without a Build or a recorded Build start keeps every
+    card, and a lane without a recorded start stays, so missing evidence stays unavailable downstream."""
+    build = next((c for c in cards if norm_phase(c) == "build"), None)
+    if build is None:
+        return list(cards)
+    if build.get("status") in _QUEUED:
+        return [c for c in cards if c.get("status") in _QUEUED]
+    started = attempts.get(str(build.get("id")), (None, None))[0]
+    if started is None:
+        return list(cards)
+    starts = {str(c.get("id")): attempts.get(str(c.get("id")), (None, None))[0] for c in cards}
+    return [c for c in cards if c is build or (s := starts[str(c.get("id"))]) is None or s >= started]
+
+
+def round_clock(cards: Sequence[Card], attempts: Mapping[str, Attempt]) -> tuple[Optional[int], list[int]]:
+    """``(active_seconds, live_anchors_ms)`` summed over ``cards``' current attempts; a queued card has not run yet
+    and adds a known nothing. Unavailable ``(None, [])`` once any other card lacks its recorded current attempt, so
+    missing evidence never reads as a measured zero or lets a partial sum undercount."""
+    timers = [attempt_timer(attempts.get(str(c.get("id")), (None, None))) for c in cards if c.get("status") not in _QUEUED]
+    if any(active is None for active, _ in timers):
+        return None, []
+    return sum(active or 0 for active, _ in timers), sorted(a for _, a in timers if a is not None)
 
 
 # --- unit detail ----------------------------------------------------------------------------------------------
@@ -112,7 +163,7 @@ class WorkstreamFacts:
     meta: Mapping[str, Any]
     arenas: list[Mapping[str, Any]] = field(default_factory=list)
     start_why: Optional[str] = None
-    timers: Mapping[str, tuple[Optional[int], Optional[int]]] = field(default_factory=dict)
+    attempts: Mapping[str, Attempt] = field(default_factory=dict)  # card id -> its `current_attempt`
     merge_policy: str = "ask"  # these 3: the `Policy` of the workstream repository (``meta["repo"]``)
     merge_method: Optional[str] = None
     registered_repo: Optional[str] = None  # registry slug of the workstream repository
@@ -134,13 +185,13 @@ def stage_row(stage: str, label: str, status: str, started: Optional[int] = None
     return {"stage": stage, "label": label, "status": status, "started_ms": started, "ended_ms": ended}
 
 
-def _build_stage(cards: Sequence[Card]) -> tuple[str, Optional[int], Optional[int]]:
+def _build_stage(cards: Sequence[Card], attempts: Mapping[str, Attempt]) -> tuple[str, Optional[int], Optional[int]]:
+    """The newest Build's status, timed by its current attempt only (never an earlier round or the queue gap)."""
     builds = [c for c in cards if norm_phase(c) == "build"]
     if not builds:
         return "pending", None, None
     status = _CARD_STAGE.get(str(builds[-1].get("status")), "pending")
-    ended = epoch_ms(builds[-1].get("completed_at")) if status == "pass" else None
-    return status, epoch_ms(builds[0].get("created_at")), ended
+    return (status, *attempts_span(builds[-1:], attempts, status == "running"))
 
 
 def _verify_status(unit: Mapping[str, Any], verify: Sequence[Card]) -> str:
@@ -158,14 +209,15 @@ def _verify_status(unit: Mapping[str, Any], verify: Sequence[Card]) -> str:
     return "pass" if done and not unit["panel_hold"] else "pending"
 
 
-def _ai_stage(unit: Mapping[str, Any], rounds: Sequence[Sequence[Card]]) -> tuple[str, Optional[int], Optional[int]]:
+def _ai_stage(unit: Mapping[str, Any], rounds: Sequence[Sequence[Card]], attempts: Mapping[str, Attempt]
+              ) -> tuple[str, Optional[int], Optional[int]]:
+    """The newest round's verify status, timed by the current attempts of its lanes in the `current_iteration`."""
     verify = [c for c in rounds[-1] if norm_phase(c) != "build"] if rounds else []
     if not verify:
         return ("skipped" if unit["merged"] else "pending"), None, None
     status = _verify_status(unit, verify)
-    ends = [epoch_ms(c.get("completed_at")) for c in verify]
-    ended = max(e for e in ends if e is not None) if status != "running" and all(ends) else None
-    return status, min((m for c in verify if (m := epoch_ms(c.get("created_at")))), default=None), ended
+    timed = [c for c in current_iteration(rounds[-1], attempts) if norm_phase(c) != "build"]
+    return (status, *attempts_span(timed, attempts, status == "running"))
 
 
 def _gate_stage(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]]) -> str:
@@ -210,18 +262,21 @@ def _gate_ended(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]], stat
     return epoch_ms(_mapping(gate["snapshot"]).get("checked_at")) if gate is not None and settled else None
 
 
-def stage_flow(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """The unit's 4 stages (`taxonomy.STAGES` after Define/Design) with a `STAGE_STATES` status each; Mechanical
-    Verification is timed by its receipt and the Merge Gate from the end of AI Verification to its settled snapshot."""
+def stage_flow(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]],
+               attempts: Optional[Mapping[str, Attempt]] = None) -> list[dict[str, Any]]:
+    """The unit's 4 stages (`taxonomy.STAGES` after Define/Design) with a `STAGE_STATES` status each; Build and AI
+    Verification are timed by the current attempts (``attempts``) of their newest round's cards, Mechanical
+    Verification by its receipt and the Merge Gate from the end of AI Verification to its settled snapshot."""
+    attempts = attempts or {}
     cards = sorted(unit["cards"], key=chrono_key)
     checks = unit["checks"]
     mechanical = ("skipped" if unit["merged"] else "pending") if checks is None else \
         _CHECK_STAGE.get(str(checks.get("status")), "pending")
     (build, b_label), (mv, mv_label), (ai, ai_label), (mg, mg_label) = UNIT_STAGES
-    ai_status, ai_started, ai_ended = _ai_stage(unit, unit_rounds(cards))
+    ai_status, ai_started, ai_ended = _ai_stage(unit, unit_rounds(cards), attempts)
     gate_status = _gate_stage(unit, gate)
     return [
-        stage_row(build, b_label, *_build_stage(cards)),
+        stage_row(build, b_label, *_build_stage(cards, attempts)),
         stage_row(mv, mv_label, mechanical, *_mv_times(mv_receipt(unit))),
         stage_row(ai, ai_label, ai_status, ai_started, ai_ended),
         stage_row(mg, mg_label, gate_status, ai_ended, _gate_ended(unit, gate, gate_status)),
@@ -321,10 +376,10 @@ def checks_view(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]] = Non
     return rows
 
 
-def card_view(card: Card, timers: Mapping[str, tuple[Optional[int], Optional[int]]],
-              roots: Sequence[str] = ()) -> dict[str, Any]:
+def card_view(card: Card, attempts: Mapping[str, Attempt], roots: Sequence[str] = ()) -> dict[str, Any]:
+    """One `CardV2`; its timer is its current attempt only (`attempt_timer`)."""
     cid = safe_card_id(card.get("id")) or "unknown"
-    active, anchor = timers.get(cid, (None, None))
+    active, anchor = attempt_timer(attempts.get(cid, (None, None)))
     return {
         "id": cid, "phase": served_text(norm_phase(card), 40, roots),
         "title": served_text(strip_tags(card.get("title")), roots=roots) or cid,
@@ -350,8 +405,8 @@ def round_verdicts(rnd: Sequence[Card], unit_cards: Sequence[Card], roots: Seque
     return {phase: verdict for phase, (_, verdict) in out.items()}
 
 
-def rounds_view(cards: Sequence[Card], timers: Mapping[str, tuple[Optional[int], Optional[int]]],
-                roots: Sequence[str] = ()) -> list[dict[str, Any]]:
+def rounds_view(cards: Sequence[Card], attempts: Mapping[str, Attempt], roots: Sequence[str] = ()
+                ) -> list[dict[str, Any]]:
     """Every round oldest first with its cards, fail-closed verdict per verify phase and integer wall duration; each
     round's verdicts fold only its own cards (a same-round rerun supersedes, a later round never erases them)."""
     out = []
@@ -361,7 +416,8 @@ def rounds_view(cards: Sequence[Card], timers: Mapping[str, tuple[Optional[int],
         ended = max(e for e in ends if e is not None) if ends and all(ends) else None
         out.append({"index": index, "started_ms": started, "ended_ms": ended,
                     "duration_seconds": (ended - started) // 1000 if started and ended and ended >= started else None,
-                    "verdicts": round_verdicts(rnd, rnd, roots), "cards": [card_view(c, timers, roots) for c in rnd]})
+                    "verdicts": round_verdicts(rnd, rnd, roots),
+                    "cards": [card_view(c, attempts, roots) for c in rnd]})
     return out
 
 
@@ -384,8 +440,10 @@ def panel_view(unit: Mapping[str, Any], panels: Mapping[str, Mapping[str, Any]],
         return None
     panel = panels[pid]
     lanes = [c for c in unit["cards"] if c.get("panel_id") == pid]
+    expected = max(int(panel.get("expected_lanes", 0)), len(lanes))
     return {"id": pid, "consensus": str(panel["consensus"]), "has_disagreement": panel["has_disagreement"] is True,
-            "dissent_lead": served_text(panel.get("dissent_lead"), roots=roots),
+            "dissent_lead": served_text(panel.get("dissent_lead"), roots=roots), "expected_lanes": expected,
+            "decided_lanes": min(int(panel.get("decided_lanes", 0)), expected),
             "lanes": [{"card_id": safe_card_id(c.get("id")) or "unknown", "phase": served_text(norm_phase(c), 40, roots),
                        "status": served_text(c.get("status"), 40, roots) or "unknown",
                        "verdict": served_text(c.get("verdict"), 40, roots), **vendor_of(c, roots)} for c in lanes]}

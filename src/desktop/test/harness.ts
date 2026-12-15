@@ -480,6 +480,11 @@ export type RestHandler = (path: string, opts?: PluginRestOptions) => unknown
 export interface Mounted {
   readonly rests: RestCall[]
   readonly focusLog: string[]
+  /**
+   * The control holding focus on a host that rebuilds every element on each render (the README capture shim): the
+   * last focus given after the latest pass attached its elements, else null (the document body).
+   */
+  focused(): string | null
   readonly client: FakeQueryClient
   /** Invocations per component name across this mount's renders. */
   readonly renderCounts: ReadonlyMap<string, number>
@@ -539,6 +544,7 @@ export function mountArea(id: string, opts: MountOptions = {}): Mounted {
   const client = makeClient()
   const focusLog: string[] = []
   const attached = new Set<unknown>()
+  let rebuilt = 0
   Object.defineProperty(globalThis, 'location', { value: { hash: '', search: '' }, configurable: true, writable: true })
   const pass = (dirtyOnly: boolean) => {
     env.hooks = hooks
@@ -550,11 +556,13 @@ export function mountArea(id: string, opts: MountOptions = {}): Mounted {
     try { tree = expand(areaRender()) } finally { dirtyPass = null }
     hooks.gc()
     attachRefs(tree, focusLog, attached)
+    rebuilt = focusLog.length
     hooks.flush()
     return tree
   }
   const posts = () => rests.filter(r => r.opts?.method === 'POST')
-  return { rests, focusLog, client, renderCounts: hooks.renderCounts, render: () => pass(false), renderDirty: () => pass(true), unmount: () => hooks.unmount(), posts }
+  const focused = () => (focusLog.length > rebuilt ? focusLog.at(-1) ?? null : null)
+  return { rests, focusLog, focused, client, renderCounts: hooks.renderCounts, render: () => pass(false), renderDirty: () => pass(true), unmount: () => hooks.unmount(), posts }
 }
 
 

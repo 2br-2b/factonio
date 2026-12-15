@@ -31,10 +31,12 @@ const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 /** The served status line; a backend without `status_line` falls back to the served badge word (else nothing). */
 const lineOf = (u: UnitSummaryV2): string => text(u.status_line) || text(u.badge)
 
-/** Served timers present (a backend without them shows no timer). */
-const hasTimer = (u: UnitSummaryV2) => typeof u.active_seconds === 'number' && Array.isArray(u.live_anchors_ms)
+type TimedUnit = UnitSummaryV2 & { active_seconds: number }
 
-function UnitTime({ unit }: { unit: UnitSummaryV2 }) {
+/** A served clock (null `active_seconds`: execution time unavailable; a backend without timers): else no timer. */
+const hasTimer = (u: UnitSummaryV2): u is TimedUnit => typeof u.active_seconds === 'number' && Array.isArray(u.live_anchors_ms)
+
+function UnitTime({ unit }: { unit: TimedUnit }) {
   const text = fmtDur(liveSeconds(unit, useCardClock(unit.live_anchors_ms.length > 0)))
   return <span className="fc2-urow-time" title="Active time">{text}</span>
 }
@@ -100,6 +102,10 @@ export interface UnitRowProps {
   focus: unknown
 }
 
+/** The row's `↗`: an open Unit leads to the Unit (its stage detail links the stage); a folded one to its stage. */
+const unitHref = (p: UnitRowProps, stage: string | null) =>
+  inspectorHref(p.workstream, p.unit.key, p.open ? null : stage ?? p.unit.featured_stage)
+
 /**
  * A unit disclosure row rendered from the list summary alone: a click opens or closes its Signal Spine in place and
  * never navigates, at any width. Only the `↗` (and "Open in Inspector ↗" inside the spine) changes the main canvas.
@@ -127,7 +133,7 @@ export function UnitRow(p: UnitRowProps) {
         <RightSlot key="r" unit={p.unit} />
         {isQuiet(p.unit) ? null : <Line2 key="l2" unit={p.unit} taxonomy={p.taxonomy} />}
       </button>
-      <NavLink key="open" className="fc2-u-open" href={inspectorHref(p.workstream, key, current ?? p.unit.featured_stage)}
+      <NavLink key="open" className="fc2-u-open" href={unitHref(p, current)}
         label={`Open ${p.unit.title} in the Inspector`} current={shown}>{null}</NavLink>
     </div>
     {p.open ? <ScreenState key="body" query={p.detail} paused={p.paused}>

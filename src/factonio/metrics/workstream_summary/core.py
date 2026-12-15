@@ -401,7 +401,8 @@ def _build_panel(panel_id: str, lanes: list[Card], consensus_rows: Sequence[Mapp
     summary = row["evidence"].get("disagreement_summary") if row is not None else None
     lead = (str(summary) if summary else _dissent_lead(buckets)) if disagree else None
     return {"id": panel_id, "consensus": "inconclusive" if short and consensus != "reject" else consensus,
-            "has_disagreement": disagree, "dissent_lead": lead,
+            "has_disagreement": disagree, "dissent_lead": lead, "expected_lanes": max(count, len(lanes)),
+            "decided_lanes": len(lanes) - len(buckets["pending"]),
             "created_at": max((num_or_zero(lane.get("created_at")) for lane in lanes), default=0.0)}
 
 
@@ -409,8 +410,10 @@ Panels = dict[str, dict[str, Any]]
 
 
 def compute_panels(cards: Sequence[Card], trail_rows: Optional[Sequence[Mapping[str, Any]]]) -> Panels:
-    """``{panel_id: {id, consensus, has_disagreement, dissent_lead, created_at}}`` newest panel first, from the
-    panel lanes and the `trail.db` ``verify_panel_consensus`` / ``spawn_verify`` rows."""
+    """``{panel_id: {id, consensus, has_disagreement, dissent_lead, expected_lanes, decided_lanes, created_at}}``
+    newest panel first, from the panel lanes and the `trail.db` ``verify_panel_consensus`` / ``spawn_verify`` rows
+    (``expected_lanes``: the larger of the spawned and the present lanes; ``decided_lanes``: the lanes outside the
+    pending bucket, the ones consensus counts)."""
     groups: dict[str, list[Card]] = {}
     for card in cards:
         if card.get("panel_id"):

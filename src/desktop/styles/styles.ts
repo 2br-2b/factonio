@@ -617,14 +617,36 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-sp { margin: 0; padding: 0; list-style: none; }
 .fc2-sp-stage { position: relative; }
 .fc2-sp-stage:not(:last-child)::before { content: ""; position: absolute; left: 10px; top: 23px; bottom: -5px; width: 1px; background: var(--fc2-line-2); }
-.fc2-sp-row { display: grid; grid-template-columns: 11px minmax(0, 1fr) auto 14px; gap: 0 8px; align-items: center; width: 100%; min-height: 28px; padding: 2px 4px 2px 5px; border: 0; border-radius: var(--fc2-r2); background: none; color: var(--fc2-fg-0); font: inherit; font-size: var(--fc2-t13); text-align: left; cursor: pointer; transition: background-color var(--fc2-dur) var(--fc2-ease); }
+.fc2-sp-row { display: grid; grid-template-columns: 11px minmax(0, 1fr) 14px; gap: 0 8px; align-items: start; width: 100%; min-height: 28px; padding: 4px 4px 4px 5px; border: 0; border-radius: var(--fc2-r2); background: none; color: var(--fc2-fg-0); font: inherit; font-size: var(--fc2-t13); text-align: left; cursor: pointer; transition: background-color var(--fc2-dur) var(--fc2-ease); }
+.fc2-sp-row > .fc2-spine-step { height: 20px; }
+.fc2-sp-row[aria-expanded="true"] { background: var(--fc2-bg-2); box-shadow: inset 0 0 0 1px var(--fc2-line); }
 .fc2-sp-row:hover { background: var(--fc2-bg-2); }
-.fc2-sp-row > .fc2-chev { color: var(--fc2-fg-2); }
-.fc2-sp-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 500; line-height: 20px; }
-.fc2-sp-name > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc2-sp-row > .fc2-chev { margin-top: 3px; color: var(--fc2-fg-2); }
+/* Title, served chips, then the state word at the end of the line; chips and the word wrap as whole items. */
+.fc2-sp-name { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-width: 0; font-weight: 500; line-height: 20px; }
+.fc2-sp-name > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.fc2-sp-state { margin-left: auto; color: var(--fc2-fg-0); font-size: var(--fc2-t12); font-weight: 500; white-space: nowrap; }
+.fc2-sp-stage[data-tone="pass"] .fc2-sp-state, .fc2-sp-stage[data-tone="skipped"] .fc2-sp-state { color: var(--fc2-fg-1); font-weight: 400; }
+.fc2-sp-stage[data-tone="hold"] .fc2-sp-state { font-weight: 600; }
+.fc2-sp-stage[data-tone="fail"] .fc2-sp-state { color: color-mix(in srgb, var(--fc2-bad) 53%, var(--fc2-fg-0)); }
+.fc2-sp-stage[data-tone="warn"] .fc2-sp-state { color: color-mix(in srgb, var(--fc2-warn) 53%, var(--fc2-fg-0)); }
 .fc2-sp-stage:is([data-status="pending"], [data-status="skipped"]) .fc2-sp-name { color: var(--fc2-fg-1); font-weight: 400; }
-.fc2-sp-time { justify-self: end; font-size: var(--fc2-t12); font-variant-numeric: tabular-nums; color: var(--fc2-fg-1); }
-.fc2-sp-cells { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; padding-bottom: 2px; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 16px; }
+/* A waiting stage (something served, nothing running) keeps full-strength text; only a stage with nothing yet mutes. */
+.fc2-sp-stage[data-tone="hold"] .fc2-sp-name { color: var(--fc2-fg-0); font-weight: 500; }
+.fc2-sp-stage[data-tone="idle"] .fc2-sp-state { color: var(--fc2-fg-1); font-weight: 400; }
+.fc2-sp-time { margin-left: auto; font-size: var(--fc2-t12); font-variant-numeric: tabular-nums; color: var(--fc2-fg-1); }
+.fc2-sp-cells { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; padding: 0 2px 2px 0; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 18px; font-variant-numeric: tabular-nums; }
+.fc2-sp-cons { color: var(--fc2-fg-0); white-space: nowrap; }
+.fc2-sp-cons > b { font-weight: 600; }
+.fc2-sp-count { white-space: nowrap; }
+.fc2-sp-note { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
+/* The Merge Gate evidence: label above its word, three columns; only a served ok cell's word is green. */
+.fc2-sp-cells[data-stage="merge_gate"] { align-items: start; gap: 2px 12px; }
+.fc2-sp-cells[data-stage="merge_gate"] > .fc2-cell { display: grid; grid-template-columns: auto minmax(0, auto); column-gap: 4px; align-items: center; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.fc2-sp-cells[data-stage="merge_gate"] > .fc2-cell > span:not(.fc2-tone):not(.fc2-cell-v) { grid-row: 1; grid-column: 1 / -1; }
+.fc2-sp-cells[data-stage="merge_gate"] > .fc2-cell > .fc2-tone { grid-row: 2; }
+.fc2-sp-cells[data-stage="merge_gate"] > .fc2-cell > .fc2-cell-v { grid-row: 2; }
+.fc2-sp-cells[data-stage="merge_gate"] > .fc2-cell[data-tone="ok"] > .fc2-cell-v { color: color-mix(in srgb, var(--fc2-ok) 53%, var(--fc2-fg-0)); }
 .fc2-sp-cells:empty { display: none; }
 .fc2-cell { display: inline-flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
 .fc2-cell-v { color: var(--fc2-fg-0); font-variant-numeric: tabular-nums; }
@@ -635,13 +657,30 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-sp-more { margin: 0; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; margin: 0; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 20px; }
 .fc2-facts > span + span::before { content: "\\00b7"; margin-right: 6px; color: var(--fc2-fg-2); }
-.fc2-lanes { display: grid; gap: 2px 0; }
-.fc2-lanes-g { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 0 6px; align-items: start; }
-.fc2-lanes-k { color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 20px; }
+/* Lanes: one grid across every check group (glyph / model / word / end-aligned duration), so durations line up. */
+.fc2-lanes { display: grid; grid-template-columns: 11px minmax(0, 1fr) fit-content(40%) max-content; gap: 0 6px; align-items: center; font-size: var(--fc2-t12); line-height: 16px; }
+.fc2-lanes-h { grid-column: 1 / -1; margin: 0; font-size: var(--fc2-t12); font-weight: 600; line-height: 20px; white-space: nowrap; }
+.fc2-lanes-h:not(:first-child) { margin-top: 6px; }
+.fc2-lanes > .fc2-lanes-l { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
 .fc2-lanes-l, .fc2-ck-list { min-width: 0; margin: 0; padding: 0; list-style: none; }
 .fc2-ln { display: grid; grid-template-columns: 11px minmax(0, 1fr) auto auto; gap: 0 6px; align-items: center; min-height: 20px; font-size: var(--fc2-t12); line-height: 16px; }
-.fc2-ln-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fc2-ln-verdict { color: var(--fc2-fg-1); }
+.fc2-lanes .fc2-ln { grid-column: 1 / -1; grid-template-columns: subgrid; }
+.fc2-ln-model { padding-block: 2px; font: 400 var(--fc2-t12)/16px var(--dt-font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.fc2-ln-word { color: var(--fc2-fg-1); overflow-wrap: anywhere; }
+.fc2-ln-word:is([data-tone="ok"], [data-tone="bad"], [data-tone="warn"]) { color: color-mix(in srgb, var(--fc2-tone, var(--fc2-fg-1)) 53%, var(--fc2-fg-0)); }
+.fc2-ln-word[data-tone="ok"] { --fc2-tone: var(--fc2-ok); }
+.fc2-ln-word[data-tone="bad"] { --fc2-tone: var(--fc2-bad); }
+.fc2-ln-word[data-tone="warn"] { --fc2-tone: var(--fc2-warn); }
+.fc2-ln-word[data-tone="info"] { color: var(--fc2-fg-0); font-weight: 600; }
+.fc2-ln > .fc2-timer { justify-self: end; white-space: nowrap; }
+/* Earlier rounds: one counted disclosure; each round its number opposite its duration, then muted words per check. */
+.fc2-hist .fc2-disc-btn { width: 100%; padding: 0; font-weight: 500; line-height: 20px; }
+.fc2-round-e { display: grid; grid-template-columns: 1fr auto; gap: 0 4px; padding: 3px 0; color: var(--fc2-fg-1); line-height: 17px; }
+.fc2-round-e + .fc2-round-e { margin-top: 3px; border-top: 1px solid var(--fc2-line); }
+.fc2-round-e > b { font-weight: 600; }
+.fc2-round-w { grid-column: 1 / -1; }
+.fc2-sp-peek .fc2-item-act { align-items: flex-start; max-width: none; padding: 0; }
+.fc2-sp-peek .fc2-act > .fc2-help { color: var(--fc2-fg-1); }
 .fc2-ck { display: grid; grid-template-columns: 11px minmax(0, 1fr) auto; gap: 0 6px; align-items: center; min-height: 20px; font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-ck > code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fc2-ck-x { display: inline-flex; align-items: center; gap: 6px; color: var(--fc2-fg-1); font-variant-numeric: tabular-nums; }
@@ -665,8 +704,10 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-u-side .fc2-sp-peek { margin: 0; padding: 0 0 8px; border-bottom: 1px solid var(--fc2-line); }
 .fc2-u-side .fc2-u-foot { padding-left: 0; }
 @container fc2rail (max-width: 299px) {
-  .fc2-lanes-g { grid-template-columns: minmax(0, 1fr); }
-  .fc2-lanes-k { line-height: 16px; }
+  .fc2-sp-row .fc2-sp-name { font-size: var(--fc2-t12); }
+  .fc2-sp-state { margin-left: 0; }
+  .fc2-sp-cells { column-gap: 6px; }
+  .fc2-sp-cells[data-stage="merge_gate"] { column-gap: 6px; font-size: var(--fc2-t11); }
 }
 @media (forced-colors: active) { .fc2-u-need { border-color: CanvasText; } .fc2-sp-stage:not(:last-child)::before { background: CanvasText; } }
 .fc2-rail-empty { display: flex; flex-direction: column; gap: 12px; margin: 8px; padding: 28px 16px; }
@@ -676,7 +717,7 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-sp--framing { padding: 0 4px 2px 10px; }
 /* The chip follows the state word while it fits and drops to a second line when it does not; glyph, time and
    chevron stay on the first line either way. */
-.fc2-sp--framing .fc2-sp-row { align-content: center; align-items: start; }
+.fc2-sp--framing .fc2-sp-row { grid-template-columns: 11px minmax(0, 1fr) auto 14px; align-content: center; align-items: start; padding-block: 2px; }
 .fc2-sp--framing .fc2-sp-row > .fc2-spine-step { height: 20px; }
 /* The time column is as wide as its longest reading (23h 59m), so a tick never re-wraps the row. */
 .fc2-sp--framing .fc2-sp-row > .fc2-sp-time { min-width: 7.5ch; line-height: 20px; text-align: right; }

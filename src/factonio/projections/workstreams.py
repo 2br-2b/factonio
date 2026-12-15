@@ -43,6 +43,7 @@ from ..metrics.workstream_summary import (
     settled_gate_snapshot,
     strip_tags,
     unit_gate_snapshot,
+    unit_rounds,
     workstream_projection,
 )
 from ..repos.forge import change_url, repo_forge_id
@@ -81,13 +82,17 @@ from .workstream_grains import (
     stat_token as _stat_token,
 )
 from .workstream_units import (
+    Attempt,
     Card,
     Policy,
     UNIT_STAGES,
     WorkstreamFacts,
+    card_attempts,
+    current_iteration,
     card_view,
     change_view,
     checks_view,
+    current_attempt as current_attempt,
     epoch_ms,
     featured_stage,
     gate_cells,
@@ -96,8 +101,8 @@ from .workstream_units import (
     mv_receipt,
     panel_view,
     round_verdicts as round_verdicts,
+    round_clock,
     rounds_view,
-    run_timer,
     safe_card_id,
     served_panel_id as served_panel_id,
     stage_flow,
@@ -145,16 +150,18 @@ _AI_TALLIES: tuple[tuple[str, str], ...] = (("verify-code", "Code"), ("verify-be
 # --- workstream status ----------------------------------------------------------------------------------------
 
 
-def unit_timers(cards: Sequence[Card], timers: Mapping[str, tuple[Optional[int], Optional[int]]]
-                ) -> dict[str, Any]:
-    """Integer ``active_seconds`` (closed runs) and ``wall_seconds`` (``0`` before any run / completion), every open
-    run start of the unit's running cards as ``live_anchors_ms`` (ascending; parallel lanes each count) and
-    ``anchor_epoch_ms`` (the earliest, else ``None``): live active time = ``active_seconds + sum(now - a)``, exactly
-    the sum of the unit's card timers."""
-    stamped = [{**c, "active_duration_seconds": timers.get(str(c.get("id")), (None, None))[0]} for c in cards]
-    wall, active = completion_durations(stamped, [])
-    anchors = sorted(a for c in cards if (a := timers.get(str(c.get("id")), (None, None))[1]) is not None)
-    return {"active_seconds": active or 0, "wall_seconds": wall or 0, "anchor_epoch_ms": anchors[0] if anchors else None,
+def unit_timers(cards: Sequence[Card], attempts: Mapping[str, Attempt]) -> dict[str, Any]:
+    """The unit's current-iteration clock, the `round_clock` of its newest round's `current_iteration`: integer
+    ``active_seconds`` of the ended current attempts and every open one's start as ``live_anchors_ms`` (ascending;
+    parallel lanes each count; ``anchor_epoch_ms`` the earliest, else ``None``), so live time = ``active_seconds +
+    sum(now - a)``, exactly the sum of those cards' timers: earlier rounds, earlier attempts, checks run before a
+    same-Card Build restart and queue gaps never count, and missing evidence serves ``active_seconds: None`` (no
+    clock), never a zero. ``wall_seconds`` stays the unit's aggregate wall span over every round (``0`` before any
+    completion)."""
+    rounds = unit_rounds(sorted(cards, key=chrono_key))
+    active, anchors = round_clock(current_iteration(rounds[-1], attempts) if rounds else (), attempts)
+    wall, _ = completion_durations(cards, [])
+    return {"active_seconds": active, "wall_seconds": wall or 0, "anchor_epoch_ms": anchors[0] if anchors else None,
             "live_anchors_ms": anchors}
 
 
@@ -295,9 +302,20 @@ def with_attention(detail: Mapping[str, Any], unit_items: Mapping[str, Mapping[s
             "framing_steps": framing.with_needs(detail["framing_steps"], detail["framing_cards"], framing_items)}
 
 
+def _merge_gate(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]], facts: WorkstreamFacts
+                ) -> Optional[dict[str, Any]]:
+    """The served `merge_gate_view` plus ``ready_to_land``: ``True`` for a merged Unit, else exactly the land
+    precondition (`land_block_reason` under policy ``ask``, so readiness never depends on who lands it)."""
+    view = merge_gate_view(unit, settled_gate_snapshot(unit, facts.meta.get("change_gates")) if unit["merged"] else gate,
+                           unit_policy(unit, facts)[1])
+    if view is None:
+        return None
+    return {**view, "ready_to_land": bool(unit["merged"]) or land_block_reason(unit, gate, "ask") is None}
+
+
 def _unit_detail(unit: Mapping[str, Any], facts: WorkstreamFacts, panels: Any) -> dict[str, Any]:
     gate = unit_gate_snapshot(unit, facts.meta.get("change_gates"))
-    flow, roots = stage_flow(unit, gate), facts.host_roots
+    flow, roots = stage_flow(unit, gate, facts.attempts), facts.host_roots
     key = served_text(unit["key"], roots=roots)
     detail = {
         "key": key or "unit", "title": served_text(unit["title"], TITLE_MAX_CHARS, roots) or key or "Unit",
@@ -305,14 +323,11 @@ def _unit_detail(unit: Mapping[str, Any], facts: WorkstreamFacts, panels: Any) -
         "change": change_view(unit, facts), "featured_stage": featured_stage(flow),
         "fast_path": mv_receipt(unit).get("blackbox_mode") == BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY,
         "retry": retry_view(unit["cards"], facts.meta.get("max_retries")),
-        "stage_flow": flow, "checks": checks_view(unit, gate, roots),
-        "merge_gate": merge_gate_view(
-            unit, settled_gate_snapshot(unit, facts.meta.get("change_gates")) if unit["merged"] else gate,
-            unit_policy(unit, facts)[1]),
-        "rounds": rounds_view(unit["cards"], facts.timers, roots), "panel": panel_view(unit, panels, roots),
+        "stage_flow": flow, "checks": checks_view(unit, gate, roots), "merge_gate": _merge_gate(unit, gate, facts),
+        "rounds": rounds_view(unit["cards"], facts.attempts, roots), "panel": panel_view(unit, panels, roots),
         "countersign": {"id": safe_card_id(unit["countersign_id"]) or "unknown", "panel_id": unit["covered_panel_id"]}
         if unit["countersigned"] else None,
-        "actions": unit["actions"], **unit_timers(unit["cards"], facts.timers), "need": None,
+        "actions": unit["actions"], **unit_timers(unit["cards"], facts.attempts), "need": None,
     }
     return {**detail, "status_line": status_line(detail)}
 
@@ -409,9 +424,9 @@ def project_view(facts: WorkstreamFacts) -> WorkstreamView:
         "latest_activity_ms": epoch_ms(summary["latest_activity_at"]), "created_ms": epoch_ms(summary["created_at"]),
         "version": facts.version,
         "arenas": detail_arenas,
-        "framing_cards": [card_view(c, facts.timers, facts.host_roots) for c in framing_raw],
+        "framing_cards": [card_view(c, facts.attempts, facts.host_roots) for c in framing_raw],
         "actions": design_actions(facts, rows), "human_decision_count": facts.human_decisions,
-        "framing_steps": framing.framing_steps(summary["framing"], framing_raw, detail_arenas, facts.timers,
+        "framing_steps": framing.framing_steps(summary["framing"], framing_raw, detail_arenas, facts.attempts,
                                                has_units=bool(units), roots=facts.host_roots),
     }
     return detail, {**attention_facts(facts, unit_rows, rows), "closed": closed}
@@ -449,7 +464,7 @@ def framing_active(cards: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any
         return None
     card = running[-1]
     return {"phase": card["phase"], "label": _FRAMING_LABELS[card["phase"]], "vendor": card["vendor"],
-            "model_short": card["model_short"], "active_seconds": card["active_seconds"] or 0,
+            "model_short": card["model_short"], "active_seconds": card["active_seconds"],
             "anchor_epoch_ms": card["anchor_epoch_ms"]}
 
 
@@ -675,9 +690,9 @@ def _facts(ws: str, result: Mapping[str, Any], registry: Mapping[str, Any], whys
         return None
     meta = (result.get("workstreams") or {}).get(ws) or {}
     policy, method, slug = _policy(registry, meta.get("repo"), policies)
-    timers = {str(c["id"]): run_timer(runs.get(str(c["id"]), []), c.get("status") == "running") for c in cards}
+    attempts = card_attempts(cards, runs)
     arenas = [a for a in result.get("arenas") or () if isinstance(a, Mapping) and a.get("workstream") == ws]
-    return WorkstreamFacts(ws, cards, meta, arenas, whys.get(ws), timers, policy, method, slug,
+    return WorkstreamFacts(ws, cards, meta, arenas, whys.get(ws), attempts, policy, method, slug,
                            _changes(cards, registry), version,
                            {repo.lower(): _policy(registry, repo, policies) for repo in _card_repos(cards)}, roots, reasons,
                            audit, metrics.open_gate_targets(meta, metrics.change_gate_targets(cards, registry)), human)
