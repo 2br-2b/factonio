@@ -1853,6 +1853,7 @@ class TestRecheckRoute(unittest.TestCase):
 
     def test_concurrent_calls_write_exactly_one_row(self):
         import threading
+        from concurrent.futures import ThreadPoolExecutor
 
         with _store() as (home, conn):
             ti._register(home)
@@ -1861,20 +1862,22 @@ class TestRecheckRoute(unittest.TestCase):
             _git_checkout(local)
             _drift(home, conn, "t_cc", [local])
             item_id = _items()["t_cc"]["id"]
-            barrier, out = threading.Barrier(6), []
+            api = fx._client()[0]
+            ctl, real_load, barrier = api._control_actions, api._load_inbox, threading.Barrier(6)
 
-            def call() -> None:
-                barrier.wait()
-                out.append(_recheck(item_id, {}))
+            def load(*a: Any) -> Any:  # all 6 calls meet inside the route, past validation, before any re-check
+                barrier.wait(30)
+                return real_load(*a)
 
-            threads = [threading.Thread(target=call) for _ in range(6)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join(60)
-            self.assertEqual(len(out), 6)
-            self.assertEqual({(s, b["check"], b["checked_ms"]) for s, b in out}, {(200, "cleared", out[0][1]["checked_ms"])})
+            with mock.patch.object(api, "_load_inbox", load), \
+                    mock.patch.object(ctl, "_modified_now", wraps=ctl._modified_now) as git, \
+                    mock.patch.object(ctl._trail, "log_decision_once", wraps=ctl._trail.log_decision_once) as write, \
+                    ThreadPoolExecutor(6) as pool:
+                out = list(pool.map(lambda _: _recheck(item_id, {}), range(6)))
+            self.assertEqual([r for r in out if r[0] != 200], [])  # every status and body that is not a 200
+            self.assertEqual({(b["check"], b["checked_ms"]) for _, b in out}, {("cleared", out[0][1]["checked_ms"])})
             self.assertEqual(sorted(b["throttled"] for _, b in out), [False] + [True] * 5)
+            self.assertEqual((git.call_count, write.call_count), (1, 1))  # losers never run git or wait to write
             self.assertEqual(len(_rows("t_cc")), 1)
 
     def test_a_capped_guard_report_counts_every_name_not_served_on_list_detail_and_unavailable(self):
