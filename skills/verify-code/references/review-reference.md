@@ -189,6 +189,10 @@ Apply when the PR touches API routes, wire projections, or client data fetchers 
 - **Scale and cache discipline:** no per-row scan over another growing collection (index it once by the scope key); deduplicate before expensive per-row transforms (scrubbing, parsing); per-entity cache keys hold only that entity's inputs, never a global store/directory fingerprint that an unrelated write invalidates; shared read caches behind polling or live feeds coalesce concurrent misses (singleflight) and never cache exceptions; scoped UI reads never wait on a heavy global status/bootstrap aggregate. Prove each finding with a seeded growing-history fixture and a call or recompute count, not a wall-clock guess.
 - **Brownfield guardrail:** apply these checks idiomatically to the target Repository's stack and conventions (its router, ORM, data-fetching library, and cache); never reject an idiomatic framework pattern because Factonio would lay it out differently.
 
+## Declared Merge Gate criteria
+
+A criterion under `### Merge Gate criteria` (`forge_checks`, `forge_review`) needs a published Change. Behavior Check defers it in `deferred_criteria`, and every land path enforces it at the exact head. It is therefore neither a Code Check finding nor a disclosed limit: never `reject` because its forge evidence (CI, review) is absent before publication. Still review the diff that implements its behavior.
+
 ## Run-proven findings (long form)
 
 - Every blocking finding includes an executable repro or test command and its observed output (exit code, assertion, stderr). When the code path genuinely cannot be run in your workspace, give the exact trace instead (input -> `file:line` -> `file:line` -> wrong result) and say why it was unrunnable.

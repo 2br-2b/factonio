@@ -144,6 +144,28 @@ Scoped test criteria: acceptance test criteria scope to the affected packages / 
 - Compliant: `go test ./pkg/locate/...` passes, plus every declared Harness hook passes.
 - Non-compliant: run `cargo test --workspace` on base and on the PR and require the two failure sets to match.
 
+## Merge Gate criteria (long form)
+
+Local Verify runs before the Change is published, so it can never observe forge CI or review state. Declare each criterion that needs a published Change, so Behavior Check defers it instead of returning `inconclusive`, and the land gate enforces it on the published Change.
+
+- Put each one on its own line under a `### Merge Gate criteria` subsection of `## Goals and acceptance criteria`, in both `spec.md` and `acceptance.md`:
+
+  ```markdown
+  ### Merge Gate criteria
+
+  - [ ] `forge_checks`: forge CI at the PR head: at least one check concludes SUCCESS and none failed or pending
+  - [ ] `forge_review`: no unresolved review threads and no outstanding change request
+  ```
+
+- Use only these kinds, because the gates parse no prose: they read the kind from the Verdict's `deferred_criteria` metadata and refuse any other value.
+  - `forge_checks`: at the exact head, the forge reports at least one check whose raw result is SUCCESS, and none failed or pending.
+  - `forge_review`: the Merge Gate's review rules pass at the exact head: no unresolved review threads, no `CHANGES_REQUESTED` / `REVIEW_REQUIRED` decision, not a draft, and no approval gate.
+- A `forge_checks` deferral guarantees only that aggregate: the gates never read the criterion text, so word it as the aggregate. A requirement that a specific named check or workflow (for example `ci.yml`) succeeds belongs to the forge's required-check / branch-protection configuration, not to `### Merge Gate criteria`: write it as an owner note (ask the Repository owner to require it in branch protection), never as a criterion: Behavior Check returns a deferral-only `inconclusive` for it until the contract is amended.
+- Declare them only for GitHub / GitLab Repositories. A `local` Repository has no forge evidence, so any deferral refuses its landing.
+- Keep every other criterion locally checkable: Build runs it, Code Check reads it, or Behavior Check drives it before publication.
+- With no such criterion, omit the subsection or write `None`.
+- An undeclared criterion that needs publication makes Behavior Check return `inconclusive` with `inconclusive_cause: "deferred_criteria"`, and the Orchestrator must amend the acceptance contract and re-verify.
+
 ## Hidden scenario authoring (long form)
 
 Write 2 to 5 concrete Holdout scenarios under the `holdout/` directory as prose `.md` files (for example `holdout/01-happy-path.md`, `holdout/02-edge-case.md`). Each scenario states:

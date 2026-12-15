@@ -6,8 +6,6 @@ license: MIT
 
 # Factonio Code Check
 
-Audit a Change diff against the Specification before merge.
-
 ## When to Use
 
 - Preloaded on `[verify:code]` (legacy `[verify:diff]`) Kanban Cards.
@@ -27,7 +25,7 @@ The Repository's `.factonio/` hooks (`static_check`, `architecture`, `code_healt
 
 ### Mechanical Verification Receipt: No Duplicate Deterministic Work
 
-When the Card carries a `## Mechanical Verification Receipt` section (`d_<id>`) pinned to the exact target `head_sha` (item 1), zero-LLM Mechanical Verification already proved that commit: **DO NOT re-run** the full unit test suite, `ruff`, `mypy`, `compileall`, or the `code_health`, `mutation`, `property_test` and `formal_spec` hooks. Run only **targeted reproduction commands** for a new suspected defect or counterexample. A receipt for another SHA, or none, proves nothing: review normally. Report `mechanical_verify_receipt` (`d_<id>` or `null`).
+When the Card carries a `## Mechanical Verification Receipt` section (`d_<id>`) pinned to the exact target `head_sha` (item 1), zero-LLM Mechanical Verification already proved that commit: **DO NOT re-run** the full unit test suite, `ruff`, `mypy`, `compileall`, or the `code_health`, `mutation`, `property_test` and `formal_spec` hooks. Run only **targeted reproduction commands** for a new suspected defect. A receipt for another SHA, or none, proves nothing: review normally. Report `mechanical_verify_receipt` (`d_<id>` or `null`).
 
 ## Earned Fast Path (`## Verification Mode`)
 
@@ -38,7 +36,7 @@ When the Card says `Diff mode: \`fast_path\``, every prerequisite passed fail-cl
 A `[verify:code] <owner/repo>@<branch>` Card carries `branch`, `expected_head_sha` and `base_branch`, not a PR number.
 
 - **Exact HEAD check:** `git -C <repo_path> rev-parse refs/heads/<branch>` must equal `expected_head_sha`, else `kanban_block(kind="needs_input", ...)` quoting both SHAs.
-- **Diff:** audit `git -C <repo_path> diff <base_ref>...<head_sha>`.
+- **Diff:** `git -C <repo_path> diff <base_ref>...<head_sha>`.
 - **Skip `gh pr diff` and `factonio_change_gate`:** no forge PR exists; never call `factonio_publish_change`.
 - Otherwise unchanged: run tests (only targeted repros under a pinned receipt) in a scratch Worktree at `<head_sha>` (never the Build worker's), apply the whole checklist and never search for, open, or read any `holdout/` directory. Report `branch`, `base_branch` and `head_sha` (with `pr_number: null`).
 
@@ -72,12 +70,13 @@ A `[verify:code] <owner/repo>@<branch>` Card carries `branch`, `expected_head_sh
 ## Run-Proven Findings
 
 - Every **blocking** finding must be run-proven: include an executable repro or test command and its observed output (exit code, assertion, stderr). If it cannot run, give the exact trace.
-- Drop speculative findings and nits.
+- Drop speculation and nits.
 - **`dropped` transparency:** every cleared hypothesis goes in `metadata.dropped` as `{"hypothesis": "...", "cleared_because": "..."}`.
 
 ## Verdict Rules
 
-- Return `verdict: "pass"` when there are zero blocking findings.
+- Return `verdict: "pass"` with zero blocking findings.
+- A declared Merge Gate criterion is neither a finding nor a disclosed limit: the land gate enforces it.
 - Return `verdict: "reject"` for any run-proven correctness bug, security issue, missing Specification requirement, missing critical test coverage, or unauthorized Gate Loosening found by the Gate-Integrity Audit. Every blocking finding cites `file:line`, concrete impact, the repro (or trace) and a fix.
 
 ## Error Handling

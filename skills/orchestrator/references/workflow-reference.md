@@ -12,7 +12,7 @@ Supporting detail for `skills/orchestrator/SKILL.md`. The skill is the operation
 
 ## Repository settings (§1)
 
-- `factonio_update_repo(repo, ...)` edits only the agent-editable fields: `merge_method`, max Retries (`max_retries`), default branch, and `design_provider`.
+- `factonio_update_repo(repo, ...)` edits only the agent-editable fields: `merge_method`, max Retries (`max_retries`), default branch, and `design_provider`. Pass only the changed fields; never re-add a Repository to change a setting.
 - **Owner-only fields:** `merge_policy`, `publish_policy`, `generated_rebuild_command`, `gate_verify_on_ci`, `overlap_rebase_policy`, `default_rigor`, and `design_approval` are not in the `factonio_add_repo` / `factonio_update_repo` schemas and are refused (even `null`) by both tools and by `hermes factonio add|update` inside the `factonio` worker profile. Ask the owner to run `hermes factonio update <repo> --merge-policy ask --publish-policy ask ...` or edit them on the Dashboard (`PATCH /repos/{slug}`).
 - An omitted `publish_policy` / `merge_policy` inherits `default_publish_policy` / `default_merge_policy` (both default `ask`); a Repository that already persists `auto` keeps it. An explicit null, empty, or invalid `publish_policy` is refused.
 - `merge_method` (`squash` | `merge` | `rebase`) is the landing strategy on every forge (`gh pr merge`, the GitLab MR merge API, or a local git merge; `fast-forward` is a one-off `land-change --method` for `local` only); `null` or `"inherit"` clears it back to `default_merge_method` (default `squash`). `""`, `"default"` or an unknown value is refused, and an invalid stored or global method makes `factonio_land_change` refuse before any forge call.
@@ -147,6 +147,8 @@ The full step-by-step wording behind the condensed `SKILL.md` sections (§1-§5,
 
 #### 1. Intake and Clarification
 
+Not for quick local edits: make those directly, without a Workstream.
+
 1. Confirm the Repository is registered with `factonio_status` (else `factonio_add_repo`).
 2. Ask at most one concise batch of clarifying questions when scope or acceptance criteria are genuinely ambiguous.
    - **"No is an acceptable answer":** when a request is unsafe, already solved, contradicted by prior decisions, or not worth its cost, push back with evidence and a recommended alternative instead of starting a Workstream.
@@ -209,6 +211,12 @@ Opt-in only, when the user asks for competing proposals or a wrong pick is expen
 4. When local Verify passes, present a Human Handoff (Ketchup) with `pr_title`, `pr_body`, verified `head_sha`, diff stat, and Verdicts; ask `publish` or `hold`.
 5. Only after explicit user approval, call `factonio_publish_change(repo, branch, expected_head_sha=<verified head_sha>, title=<pr_title>, body=<pr_body>, base_branch=<base_branch>)`; it fails closed on HEAD drift. Never publish on silence, implied consent, or an unverified SHA.
 6. Afterwards the normal flow resumes: CI, `factonio_change_gate(repo, change_id, verified_head_sha=...)`, and the Repository's `merge_policy` (§5).
+7. **Merge Gate criteria (`forge_checks`, `forge_review`):** Define declares each criterion that needs a published Change under `### Merge Gate criteria`. Behavior Check records it in `deferred_criteria` and still returns `pass`, and every land path refuses until the forge evidence exists at the exact head. Local Verify can never observe forge CI or review, so:
+   - A deferral is by rule: never add a `run_hint` or re-run Verify to make it pass.
+   - `forge_checks` enforces only the aggregate (at least one check SUCCESS, none failed or pending). A specific named check or workflow is the forge's required-check / branch-protection configuration; no deferral enforces it.
+   - A deferral-only `inconclusive` whose `disclosed_limits` list `named forge check: <criterion> - aggregate forge_checks only; named-check enforcement belongs to branch protection` means the contract names a check. Amend the acceptance contract: move that requirement to an owner note (ask the Repository owner to make that check required in branch protection) and declare the aggregate `forge_checks` criterion under `### Merge Gate criteria`, then re-verify the same SHA. The newer `pass` deferring `forge_checks` supersedes the earlier card, and the land gate still enforces the aggregate.
+   - A Behavior Check `inconclusive` with `inconclusive_cause: "deferred_criteria"` (deferral-only) means Define missed a declaration. Amend the acceptance contract (`spec.md` and `acceptance.md`) to declare the criterion, then re-verify the same SHA. The newer passing card supersedes the old one at that SHA only when it defers every kind the old one did.
+   - Never archive a `reject` or `inconclusive` Verify card to unblock publishing: archiving hides the evidence the gate decides on. Amend the acceptance contract and re-verify instead; any other `inconclusive` still needs its `disclosed_limits` fixed.
 
 #### 5. Merge Gate
 
@@ -233,7 +241,10 @@ Opt-in only, when the user asks for competing proposals or a wrong pick is expen
 6. Follow `merge_policy` (default `ask`): `auto` calls `factonio_land_change(repo, change_id, expected_head_sha=...)` only when both Verdicts pass (omit `method` so the Repository's `merge_method` applies); `ask` presents PR, checks, Verdicts, and `disclosed_limits` and waits for the user.
    - **Code-enforced `ask`:** a `pre_tool_call` hook gates `factonio_land_change` and `factonio_publish_change`. It always blocks inside the `factonio` worker profile. Under `ask` it blocks when `approvals.mode` is `off`, YOLO is on, or no human can answer (cron, single-query, webhook / API sessions); otherwise it asks the user to approve the exact call (Repository, Change id or branch, `head_sha`, method, merge flags, or title, body, base branch, draft and remote). Only a human approval arms a one-shot authorization valid for 10 minutes; a denial, timeout or cancellation arms nothing, and every call prompts afresh (a `session` / `always` answer is never reused). A changed argument or a repeat call is refused before any `git` / `gh` / `glab` call; under `ask`, publish with an inline `body`, not `body_file`.
    - **Owner surfaces:** when the gate blocks, ask the owner to run `hermes factonio land-change <repo> <change_id> --expected-head-sha <sha> [--method M] [--keep-branch] [--allow-patch-continuity] [--allow-stacked-merge] [--fetch]` / `hermes factonio publish-change ...` (both refused in the worker profile), or use the Dashboard `POST /land-change` / `POST /publish-change` (`confirmed: true`).
-7. **Live merge readback:** report merged only when the live Change is merged (GitHub `MERGED` with `mergedAt`, GitLab `merged`, or the local base at the landed commit); report `queued` as queued. Report `local_synced`; never discard local work to sync.
+7. **Land refusals:**
+   - A refusal naming a deferred kind (`forge_checks`, `forge_review`) with pending or unreported evidence means wait for CI to report at least one passing check with none pending or failed, or clear the review state (resolve threads, get the review decision approved, leave draft); never Retry it. A `forge_checks` refusal with a failed check is a real CI failure: route it to a Build Retry as in step 3.3. Never countersign either away.
+   - A refusal naming a missing, unreadable or corrupt `kanban.db` / `trail.db` means restore that store from its backup or fix its permissions. Never recreate it empty to get past the refusal: an empty store erases the Verify evidence the gate decides on, and a tracked Change whose cards are gone still refuses.
+8. **Live merge readback:** report merged only when the live Change is merged (GitHub `MERGED` with `mergedAt`, GitLab `merged`, or the local base at the landed commit); report `queued` as queued. Report `local_synced`; never discard local work to sync.
 
 ### Decision Trail (Show Your Work)
 

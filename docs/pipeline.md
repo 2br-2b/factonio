@@ -82,6 +82,7 @@ With `publish_policy: ask`, nothing reaches the forge until you approve. The [Ma
 - `publish_policy: ask`: Build only commits locally (no `git push`, `gh pr create` or `glab mr create`). Both checks (and `rigor="high"` panels) verify that `head_sha`.
 - On approval, `factonio_publish_change` (`hermes factonio publish-change`) publishes that SHA. Forge CI, the **Merge Gate** and `merge_policy` take over.
 - `local` never publishes: `factonio_land_change` (`hermes factonio land-change`) lands verified branches on its default branch.
+- A criterion that needs a published Change (forge CI or review) is declared under `### Merge Gate criteria` as `forge_checks` or `forge_review`, so Behavior Check defers it in `deferred_criteria` and local Verify can still pass. Every land path then refuses until the forge reports that evidence at the exact head.
 
 ## Verification Panels (`rigor: high`)
 
