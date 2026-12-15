@@ -416,12 +416,13 @@ describe('Unit Inspector', () => {
   /** The action block's own sentence (an unclassed `p`; a disabled action's reason has its own class). */
   const sentence = (n: unknown) => find(n, x => x.type === 'p' && x.props['className'] === undefined)?.node ?? null
 
-  test('owner action block under the header: a needs-you item\'s sentence alone and its actions (first filled), else "Nothing needed from you"', () => {
+  test('owner action block under the header: a needs-you item\'s intervention card with the unit\'s actions (first filled), else "Nothing needed from you"', () => {
     env3()
     const tree = at(mountArea('page'), `${INSPECT}&unit=pr%3A42`)
     const unit = get(tree, byAttr('aria-label', 'Owner action'))
-    expect([unit.props['className'], unit.props['data-lane'], unit.props['role'], normText(sentence(unit)), get(unit, hasCls('fc2-acts')).props['data-emphasis']])
-      .toEqual(['fc2-insp-act', 'needs_you', 'region', 'A verified Change waits for you to land it.', 'primary'])
+    expect([unit.props['className'], unit.props['data-lane'], unit.props['role'], get(unit, hasCls('fc2-iv')).props['data-variant'], normText(get(unit, byAttr('data-part', 'sentence'))), get(unit, hasCls('fc2-item-act')).props['data-emphasis']])
+      .toEqual(['fc2-insp-act', 'needs_you', 'region', 'insp', 'A verified Change waits for you to land it.', 'primary'])
+    expect([get(unit, hasCls('fc2-iv-headline')).type, normText(get(unit, hasCls('fc2-iv-headline')))]).toEqual(['h3', 'PR #42'])
     expect(findAll(unit, hasCls('fc2-act')).map(h => h.node.props['data-kind'])).toEqual(['land_change'])
     // Breadcrumb, header, action block, stepper, step panel, History, Decisions on this unit; no sticky bar.
     const order = [hasCls('fc2-bc'), hasCls('fc2-insp-head'), hasCls('fc2-insp-act'), hasCls('fc2-stepper'), hasCls('fc2-stage-panel'), byAttr('data-section', 'history'), byAttr('data-section', 'decisions')]
@@ -468,11 +469,20 @@ describe('Unit Inspector', () => {
     expect([maint.props['data-lane'], normText(get(maint, hasCls('fc2-lane-reason'))), get(maint, hasCls('fc2-acts')).props['data-emphasis'], sentence(maint)]).toEqual(['maintenance', why, undefined, null])
   })
 
-  test('the action block of a blocked unit offers Reply in chat under the served sentence alone', () => {
-    const blocked = { ...INBOX.items[0], id: 'reply_blocked-1', kind: 'reply_blocked', title: 'Which budget?', sentence: 'A worker is blocked and waits for your reply.', context: 'Blocked: 3 or 5?' }
-    v2Env({ workstream: ok(detailOf({ units: [{ ...UNIT, actions: [] }] })), trail: ok(TRAIL), inbox: ok({ ...INBOX, items: [blocked] }) })
+  test('the action block of a blocked unit is its intervention card: the condition, the item\'s Check again (filled), no reply wording; detail read once open', () => {
+    const recheck = action({ kind: 'recheck_blocker', label: 'Check again', consequence_label: 'Reads git status in the reported checkout. Changes nothing.', endpoint: '/v2/inbox/reply_blocked-0000000000000001/recheck', pins: {} })
+    const intervention = {
+      type: 'blocker', provenance: 'structured', unavailable_reason: null, headline: 'A guard stopped this card after it reported modified tracked files in its checkout', why: 'A Define card may not edit the Repository.',
+      who_can_act: 'The Repository owner.', options: [], recommendation: null, parked: null, replies_since: 0, message_clipped: false, responses: [],
+      condition: { code: 'role_drift', reported_ms: NOW - 5 * 60000, check: 'not_checked', checked_ms: null, repo: 'acme-api', facts: ['AGENTS.md'], facts_withheld: 0 },
+    }
+    const blocked = { ...INBOX.items[0], id: 'reply_blocked-0000000000000001', kind: 'reply_blocked', title: 'Which budget?', sentence: 'A guard stopped this card. No one is waiting for an answer.', context: 'Refused.', actions: [recheck], intervention }
+    v2Env({ workstream: ok(detailOf({ units: [{ ...UNIT, actions: [] }] })), trail: ok(TRAIL), inbox: (o: Opts) => (o.queryKey[3] === 'item' ? LOADING : ok({ ...INBOX, items: [blocked] })) }, [...CAPS, 'v2_interventions'])
     const bar = get(at(mountArea('page'), `${INSPECT}&unit=pr%3A42`), byAttr('aria-label', 'Owner action'))
-    expect([normText(sentence(bar)), find(bar, byAttr('data-action', 'reply-in-chat')) !== null]).toEqual(['A worker is blocked and waits for your reply.', true])
+    expect([normText(get(bar, hasCls('fc2-iv-headline'))), normText(get(bar, byAttr('data-check', 'not_checked'))), findAll(bar, hasCls('fc2-act')).map(h => h.node.props['data-kind']), get(bar, hasCls('fc2-item-act')).props['data-emphasis']])
+      .toEqual([intervention.headline, 'Reported 5m ago. Not checked since. Reported as modified in acme-api: AGENTS.md', ['recheck_blocker'], 'primary'])
+    expect([normText(bar).includes('Reply in chat'), find(bar, byAttr('data-action', 'draft-response')), normText(get(bar, byAttr('data-state', 'loading')))]).toEqual([false, null, 'Loading the rest\u2026'])
+    expect(seen.filter(o => o.queryKey[3] === 'item').map(o => [o.queryKey[4], o.enabled])).toContainEqual(['reply_blocked-0000000000000001', true])
   })
 
   const STEP = (phase: string, label: string, status: string, over: Rec = {}) => ({

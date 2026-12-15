@@ -200,8 +200,9 @@ class TestBindAndBrief(unittest.TestCase):
         self.assertEqual([(o["id"], o["consequence"], o["recommended"]) for o in brief["options"]],
                          [(o["id"], o["consequence"], o["id"] == "restart-2x") for o in OPTIONS])
         self.assertEqual(brief["recommendation"]["option_id"], "restart-2x")
-        self.assertEqual([r["id"] for r in brief["responses"]], [o["id"] for o in OPTIONS])
-        for response, option in zip(brief["responses"], OPTIONS, strict=True):
+        self.assertEqual([(r["id"], r["generic"]) for r in brief["responses"]],
+                         [*((o["id"], False) for o in OPTIONS), ("reply", True)])
+        for response, option in zip(brief["responses"], OPTIONS, strict=False):
             self.assertIn("t_d1", response["draft"])
             self.assertIn(option["label"], response["draft"])
             self.assertEqual(response["effect"], iv.EFFECT)
@@ -696,6 +697,27 @@ class TestItemIdShape(unittest.TestCase):
 
 
 class TestInterventionDetail(unittest.TestCase):
+    def test_run_less_blocks_of_one_card_each_serve_one_key_in_list_and_detail(self):
+        from hermes_cli import kanban_db
+
+        with _store() as (home, conn):
+            ti._insert(home, "ws-iv", [{"id": "t_nr", "title": "[define] t_nr", "status": "ready",
+                                        "skill": "factonio:define", "offset": 0}])
+            keys = []
+            for reason in ("First block", "Second block"):  # legacy block events: no run on either
+                if keys:
+                    self.assertTrue(kanban_db.unblock_task(conn, "t_nr"))
+                self.assertTrue(kanban_db.block_task(conn, "t_nr", reason=reason, kind="needs_input"))
+                conn.execute("UPDATE task_events SET run_id = NULL WHERE task_id = 't_nr'")
+                conn.commit()
+                listed = _items()["t_nr"]
+                status, body = _detail(item_id=listed["id"])
+                self.assertEqual((status, body["meta"]["run_id"], body["message"]["text"], body["request_key"]),
+                                 (200, None, reason, listed["intervention"]["request_key"]))
+                keys.append(body["request_key"])
+            self.assertRegex(keys[0], r"\Ak[0-9a-f]{20}\Z")
+            self.assertNotEqual(*keys)
+
     def test_answered_then_parked_card_serves_its_full_message_and_earlier_decision(self):
         from factonio import trail
         from hermes_cli import kanban_db
@@ -722,6 +744,9 @@ class TestInterventionDetail(unittest.TestCase):
             self.assertEqual((body["attempts"], body["evidence"]), (_request()["attempts"], _request()["evidence"]))
             self.assertEqual((body["prior"], body["prior_total"], body["meta"]["request_id"],
                               body["meta"]["run_id"]), ([], 0, asked["id"], run1))
+            key1 = listed["intervention"]["request_key"]  # one request: one opaque key in the list and the detail
+            self.assertEqual((body["request_key"], _items()["t_cold"]["intervention"]["request_key"]), (key1, key1))
+            self.assertRegex(key1, r"\Ak[0-9a-f]{20}\Z")  # a digest prefix: no card, run or Trail id in it
             kanban_db.add_comment(conn, "t_cold", "tozes", "Restart at 1x and 2x, rebuild at 1x.")
             kanban_db.add_comment(conn, "t_cold", "factonio", "worker note")
             trail.log_decision("pivot", card_id="t_cold", workstream="ws-iv", actor="orchestrator",
@@ -736,6 +761,7 @@ class TestInterventionDetail(unittest.TestCase):
             listed = _items()["t_cold"]
             status, body = _detail(item_id=listed["id"])
             self.assertEqual((status, body["item"], body["message"]["text"]), (200, listed, "role_drift"))
+            self.assertNotIn(body["request_key"], (None, key1))  # the next run's request on the same card differs
             self.assertEqual((body["attempts"], body["evidence"], body["meta"]["request_id"], body["meta"]["run_id"]),
                              ([], [], drift["id"], run2))
             self.assertEqual(body["prior_total"], 1)

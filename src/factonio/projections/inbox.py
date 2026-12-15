@@ -74,7 +74,8 @@ def make_item(kind: str, ident: Sequence[Any], *, title: Any, deep_link: str, la
     """One inbox item in ``lane`` (`LANES`; ``needs_you`` iff the lane is ``needs_you``, ``lane_reason`` says why it
     is not); served text is clipped and host-path / barrier-checked (`served.served_text`), and ``refs`` sets
     ``workstream``, ``unit_key``, ``repo``, ``card_id`` and ``created_ms`` (``None`` when absent). ``intervention``
-    defaults to the gate brief (`interventions.gate_brief`) of the served title and Repository."""
+    defaults to the gate brief (`interventions.gate_brief`) of the served title and Repository, keyed by the
+    item id and its actions' pins (a gate's version: its head SHA, digest or card)."""
     if lane not in LANES:
         raise ValueError(f"unknown inbox lane {lane!r}")
     title = served_text(title, TITLE_MAX_CHARS, roots) or KIND_LABELS[kind]
@@ -82,10 +83,11 @@ def make_item(kind: str, ident: Sequence[Any], *, title: Any, deep_link: str, la
            "lane_reason": served_text(lane_reason, roots=roots), "title": title,
            "sentence": SENTENCES[kind], "context": served_text(context, roots=roots)}
     out.update({key: refs.get(key) for key in ("workstream", "unit_key", "repo", "card_id", "created_ms")})
+    acts = [dict(a) for a in actions_]
+    key = interventions.request_key(kind, out["id"], [out["created_ms"], *(a.get("pins") for a in acts)])
     brief = dict(intervention) if intervention is not None else \
-        interventions.gate_brief(kind, title, served_text(refs.get("repo"), roots=roots))
-    return {**out, "deep_link": deep_link, "actions": [dict(a) for a in actions_], "in_session": None,
-            "intervention": brief}
+        interventions.gate_brief(kind, title, served_text(refs.get("repo"), roots=roots), key)
+    return {**out, "deep_link": deep_link, "actions": acts, "in_session": None, "intervention": brief}
 
 
 def _of_kind(unit: Mapping[str, Any], kind: str) -> list[Mapping[str, Any]]:

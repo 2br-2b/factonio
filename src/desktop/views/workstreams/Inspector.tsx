@@ -3,6 +3,7 @@
 // panel, an investigation's report, rounds history and unit decisions.
 import type { PluginContext } from '@hermes/plugin-sdk'
 import type { KeyboardEvent, ReactNode } from 'react'
+import { actionId } from '../../api/actions'
 import { openExternalUrl } from '../../api/host'
 import { useStatusQuery, useV2Query } from '../../api/live'
 import { useEffect } from '../../api/runtime'
@@ -16,7 +17,7 @@ import { FramingGlyph, Spine, framingStepView, legacyFramingStatus } from '../..
 import { shortSha } from '../../pure/formatters'
 import type { ActionV2, FramingStepV2, InboxItemV2, UnitDetailV2, WorkstreamDetailResponse } from '../../types/api.generated'
 import { useGlobalInbox } from '../inbox/data'
-import { ReplyInChat } from '../inbox/InboxItem'
+import { InterventionCard } from '../inbox/InterventionCard'
 import { UnitDecisionPages } from '../rail/Decisions'
 import { StepTime, framingStepsOf } from '../rail/FramingRows'
 import { AuditLink } from '../rail/NavLink'
@@ -175,17 +176,17 @@ function QuietAct({ ctx, item, acts }: { ctx: PluginContext; item: InboxItemV2 |
 }
 
 /**
- * The owner action block under the header: a needs-you item's served sentence alone, its actions (the first filled) and
- * `Reply in chat` for a blocked card; else `QuietAct`; with neither item nor action, "Nothing needed from you" unless
- * the served tone is `bad`/`warn` (a rejected unit without an action is not settled).
+ * The owner action block under the header: a needs-you item's intervention card with the unit's served actions; else
+ * `QuietAct`; with neither item nor action, "Nothing needed from you" unless the served tone is `bad`/`warn` (a
+ * rejected unit without an action is not settled).
  */
 function ActionBlock({ ctx, actions, item, tone }: ActProps) {
   const acts = actions.filter(a => !IN_STAGE_PANEL.has(a.kind))
   if (item?.needs_you === true) {
+    // A blocked card's own served action (`Check again`) is the shown item's, not the unit's.
+    const own = (it: InboxItemV2) => (it.kind === 'reply_blocked' ? it.actions.filter(a => !acts.some(b => actionId(b) === actionId(a))) : [])
     return <div className="fc2-insp-act" data-lane="needs_you" role="region" aria-label="Owner action">
-      <p key="t">{item.sentence}</p>
-      {acts.length > 0 ? <Actions key="a" ctx={ctx} actions={acts} emphasis /> : null}
-      {item.kind === 'reply_blocked' ? <ReplyInChat key="r" ctx={ctx} item={item} /> : null}
+      <InterventionCard key={item.id} ctx={ctx} item={item} variant="insp" actions={it => [...acts, ...own(it)]} />
     </div>
   }
   if (item !== undefined || acts.length > 0) return <QuietAct ctx={ctx} item={item} acts={acts} />

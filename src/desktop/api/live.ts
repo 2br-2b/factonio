@@ -229,11 +229,12 @@ export function liveFeedFor(ctx: PluginContext, client: QueryClient): LiveFeed {
 /** Refetch interval of a `/v2` query: none while the feed is live, 60 s otherwise. */
 export const pollInterval = (health: FeedHealth): number | false => (health.state === 'live' ? false : FALLBACK_REFETCH_MS)
 
-/** The shared `GET /status` query plus the feed health; subscribing starts the feed when `v2_events` is advertised. */
+/** The shared `GET /status` query (its last good read kept, `useKept`) plus the feed health; subscribing starts the feed
+ * when `v2_events` is advertised. */
 export function useStatusQuery(ctx: PluginContext): { status: UseQueryResult<StatusResponse>; health: FeedHealth } {
   const client = useQueryClient()
   const [health, setHealth] = useState<FeedHealth>(OFF)
-  const status = useQuery<StatusResponse>({ queryKey: STATUS_KEY, queryFn: () => getStatus(ctx), refetchInterval: pollInterval(health) })
+  const status = useKept(useQuery<StatusResponse>({ queryKey: STATUS_KEY, queryFn: () => getStatus(ctx), refetchInterval: pollInterval(health) }))
   const enabled = hasCapability(status.data, 'v2_events')
   // Get-or-create is idempotent per ctx, so this survives an unstable query-client identity across renders.
   const feed = enabled ? liveFeedFor(ctx, client) : null
@@ -253,4 +254,15 @@ export function useV2Query<T>(ctx: PluginContext, opts: Omit<UseQueryOptions<T>,
   const { health } = useStatusQuery(ctx)
   const query = useQuery<T>({ ...opts, refetchInterval: pollInterval(health) })
   return { query, paused: health.state === 'paused' }
+}
+
+/**
+ * `query` with its last good data while a refresh loads or fails: a host that drops cached data on invalidation still
+ * shows the last good read (with the refresh's error, if any) instead of a blank surface.
+ */
+export function useKept<T>(query: UseQueryResult<T>): UseQueryResult<T> {
+  const [last, setLast] = useState<{ readonly data: T; readonly at: number } | null>(null)
+  const { data, dataUpdatedAt: at } = query
+  useEffect(() => { if (data !== undefined) setLast({ data, at }) }, [data, at])
+  return data !== undefined || last === null ? query : { ...query, data: last.data, dataUpdatedAt: last.at }
 }

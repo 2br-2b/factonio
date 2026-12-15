@@ -3,7 +3,7 @@
 // capability gate, the session taxonomy cache and the throttled `POST /v2/refresh`.
 import type { PluginContext, PluginRestOptions, QueryKey } from '@hermes/plugin-sdk'
 import type {
-  EventsResponse, EvidenceDraftResponse, InboxResponse, InsightsResponse, LedgerResponse, PolicyResponse, RepoHarnessV2, RepoV2, ReposResponse,
+  EventsResponse, EvidenceDraftResponse, InboxResponse, InsightsResponse, InterventionDetailResponse, InterventionMessageV2, LedgerResponse, PolicyResponse, RepoHarnessV2, RepoV2, ReposResponse,
   StatusResponse, TaxonomyResponse, TrailDecisionResponseV2, V2RefreshResponse, WorkstreamDetailResponse, WorkstreamListResponse,
 } from '../types/api.generated'
 
@@ -86,6 +86,8 @@ function hostError(err: Record<string, unknown>): V2ClientError {
 /** `focus_session` (global scope only): the server marks each row's `in_session` for that chat. */
 export interface WorkstreamsQuery { scope?: 'global' | 'session'; session_id?: string; focus_session?: string; limit?: number; before?: string; status?: string; repo?: string }
 export interface InboxQuery { scope?: 'global' | 'session'; session_id?: string; focus_session?: string }
+/** Served cursors only: `prior_before` a `prior_next`, `decisions_before` a `decisions_next` (with the same `prior_before`). */
+export interface InboxItemQuery { prior_before?: string | null; decisions_before?: string | null }
 /** `unit` (with `workstream`): only that unit's rows. */
 export interface TrailQuery { limit?: number; before?: string; preset?: string; since?: string; until?: string; repo?: string; repo_scope?: string; workstream?: string; unit?: string; q?: string }
 export interface InsightsQuery { range?: '7d' | '30d' | 'all'; repo?: string }
@@ -96,6 +98,7 @@ export const QUERY_PARAMS = {
   events: ['since', 'wait'],
   workstreams: ['scope', 'session_id', 'focus_session', 'limit', 'before', 'status', 'repo'],
   inbox: ['scope', 'session_id', 'focus_session'],
+  inboxItem: ['prior_before', 'decisions_before'],
   trail: ['limit', 'before', 'preset', 'since', 'until', 'repo', 'repo_scope', 'workstream', 'unit', 'q'],
   insights: ['range', 'repo'],
 } as const satisfies Record<string, readonly string[]>
@@ -131,6 +134,23 @@ export const getWorkstreams = (ctx: Rest, query?: WorkstreamsQuery) =>
   ctx.rest<WorkstreamListResponse>(withQuery('/v2/workstreams', QUERY_PARAMS.workstreams, query))
 export const getWorkstream = (ctx: Rest, workstream: string) => ctx.rest<WorkstreamDetailResponse>(`/v2/workstreams/${seg(workstream)}`)
 export const getInbox = (ctx: Rest, query?: InboxQuery) => ctx.rest<InboxResponse>(withQuery('/v2/inbox', QUERY_PARAMS.inbox, query))
+/** `GET /v2/inbox/{item_id}` (`v2_interventions`): one item's worker message, comments, attempts, earlier blocks, ids. */
+export const getInboxItem = (ctx: Rest, itemId: string, query?: InboxItemQuery) =>
+  ctx.rest<InterventionDetailResponse>(withQuery(`/v2/inbox/${seg(itemId)}`, QUERY_PARAMS.inboxItem, query))
+    .then(d => (isRecord(d) ? { ...d, message: messageOf(d['message']) } : d))
+
+/** A served detail `message`, narrowed: one whose `text` is not a string is no message (never a throw). */
+export function messageOf(raw: unknown): InterventionMessageV2 | null {
+  if (!isRecord(raw) || typeof raw['text'] !== 'string') return null
+  const lines = raw['withheld_lines']
+  const at = raw['created_ms']
+  return {
+    text: raw['text'], truncated: raw['truncated'] === true,
+    withheld_lines: typeof lines === 'number' && Number.isSafeInteger(lines) && lines > 0 ? lines : 0,
+    author: typeof raw['author'] === 'string' ? raw['author'] : null,
+    created_ms: typeof at === 'number' && Number.isFinite(at) ? at : null,
+  }
+}
 export const getTrail = (ctx: Rest, query?: TrailQuery) => ctx.rest<LedgerResponse>(withQuery('/v2/trail', QUERY_PARAMS.trail, query))
 export const postTrailDecision = (ctx: Rest, body: Record<string, unknown>) =>
   ctx.rest<TrailDecisionResponseV2>('/v2/trail/decisions', { method: 'POST', body })
@@ -182,7 +202,7 @@ export function taxonomyOnce(ctx: Rest): Promise<TaxonomyResponse> {
   return p
 }
 
-export type TaxonomyGroup = 'decision_types' | 'results' | 'categories' | 'stages' | 'workstream_statuses' | 'inbox_kinds' | 'phases'
+export type TaxonomyGroup = 'decision_types' | 'results' | 'categories' | 'stages' | 'workstream_statuses' | 'inbox_kinds' | 'intervention_types' | 'phases'
 
 /** The served label of `code` in `group`; an unknown code (or no taxonomy yet) renders the raw code. */
 export function taxonomyLabel(taxonomy: TaxonomyResponse | null | undefined, group: TaxonomyGroup, code: string): string {

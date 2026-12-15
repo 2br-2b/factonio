@@ -169,8 +169,6 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-item-act { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 400px; padding: 6px 8px; }
 .fc2-item-body { display: flex; flex-direction: column; gap: 12px; margin: 4px 4px 0; padding: 12px 8px 8px 33px; border-top: 1px solid var(--fc2-line); font-size: var(--fc2-t13); }
 .fc2-item-context { margin: 0; color: var(--fc2-fg-1); text-wrap: pretty; }
-.fc2-reply { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.fc2-reply > p { margin: 0; }
 .fc2-links { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 /* The one filled action of a page detail: the first served action of the selected needs-you item. */
 :is(.fc2-item-act, .fc2-acts)[data-emphasis="primary"] > .fc2-act:first-child:not(.fc2-confirm) .fc2-btn:is([data-action="run"], [data-action="hold"], [data-action="open-confirm"]) { background: var(--fc2-fg-0); border-color: var(--fc2-fg-0); color: var(--ui-bg-chrome, var(--ui-chat-surface-background)); }
@@ -183,6 +181,60 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
   .fc2-item-main { grid-template-columns: minmax(0, 1fr); }
   .fc2-item-act { align-items: flex-start; max-width: none; padding-left: 37px; }
 }
+
+/* == fc2:intervention == The shared intervention card (Work tab detail, Inspector owner action block): every served
+   text wraps in full at any width (no ellipsis, clamp or horizontal scroll); at most one filled button. */
+.fc2-iv { display: flex; flex-direction: column; gap: 20px; min-width: 0; font-size: var(--fc2-t13); }
+.fc2-iv :is(p, ul, ol, dl, h2, h3) { margin: 0; }
+.fc2-iv :is(ul, ol) { padding: 0; list-style: none; }
+.fc2-iv > * { max-width: 72ch; }
+.fc2-iv-head { display: flex; flex-direction: column; gap: 4px; }
+.fc2-iv-headline { font-size: var(--fc2-t15); font-weight: 600; line-height: 20px; text-wrap: balance; overflow-wrap: anywhere; }
+.fc2-iv-meta { color: var(--fc2-fg-2); font-size: var(--fc2-t12); line-height: 16px; overflow-wrap: anywhere; text-wrap: pretty; }
+.fc2-iv-lead { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 16px; }
+.fc2-iv-lead .fc2-link { min-height: 24px; font-size: var(--fc2-t12); font-weight: 400; }
+.fc2-iv-lead > span { display: inline-flex; align-items: center; min-height: 24px; }
+.fc2-iv .fc2-link { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.fc2-iv-sec { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fc2-iv-text { color: var(--fc2-fg-0); text-wrap: pretty; overflow-wrap: anywhere; }
+.fc2-iv-text strong { font-weight: 600; }
+.fc2-iv-pre { white-space: pre-wrap; }
+.fc2-iv-opts { display: flex; flex-direction: column; gap: 10px; }
+.fc2-iv-opt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fc2-iv-opt-h { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-weight: 600; overflow-wrap: anywhere; }
+.fc2-iv-rec { color: var(--fc2-fg-1); font-size: var(--fc2-t12); font-weight: 400; line-height: 16px; }
+.fc2-iv-opt-c { color: var(--fc2-fg-1); text-wrap: pretty; overflow-wrap: anywhere; }
+.fc2-iv-state { display: flex; align-items: flex-start; gap: 8px; color: var(--fc2-fg-0); font-weight: 500; overflow-wrap: anywhere; }
+.fc2-iv-state > .fc2-tone { height: 20px; }
+.fc2-iv-files { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding-left: 19px; color: var(--fc2-fg-1); }
+/* A served file name: verbatim text, spaces kept, isolated from its neighbours; a format character shows as a marker. */
+.fc2-iv-file { padding: 0 4px; border-radius: var(--fc2-r1); background: var(--fc2-bg-2); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.fc2-iv-mark { margin: 0 1px; padding: 0 3px; border: 1px solid var(--fc2-line-2); border-radius: var(--fc2-r1); color: var(--fc2-fg-1); font-size: var(--fc2-t11); unicode-bidi: isolate; }
+.fc2-iv .fc2-kv { align-items: baseline; }
+.fc2-iv .fc2-kv dd { overflow-wrap: anywhere; }
+.fc2-iv-act { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+/* One column, every button as wide as the widest (never wider than the card); a long label wraps inside its button. */
+.fc2-iv-resp { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; width: fit-content; max-width: 100%; min-width: 0; }
+.fc2-iv-resp .fc2-btn { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
+.fc2-iv-act > p { margin: 0; }
+.fc2-iv-status:empty { display: none; }
+.fc2-iv .fc2-item-act { align-items: flex-start; max-width: none; padding: 0; }
+.fc2-iv .fc2-act .fc2-btn { white-space: normal; overflow-wrap: anywhere; }
+.fc2-iv-more { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fc2-iv-more .fc2-disc-btn { margin-left: -4px; color: var(--fc2-fg-1); font-size: var(--fc2-t12); font-weight: 500; }
+.fc2-iv-more .fc2-disc-body:not([hidden]) { display: flex; flex-direction: column; gap: 8px; padding: 4px 0 10px 16px; }
+.fc2-iv .fc2-state { padding: 4px 0; text-align: left; font-size: var(--fc2-t12); }
+.fc2-iv .fc2-note { margin: 0; text-wrap: pretty; overflow-wrap: anywhere; }
+/* The worker's own words: the report block with the UI font; in full up to 70% of the window height, then it scrolls. */
+.fc2-report.fc2-report--prose { max-height: 70vh; font-family: inherit; font-size: var(--fc2-t13); line-height: 20px; }
+.fc2-iv-rows { display: flex; flex-direction: column; gap: 8px; }
+.fc2-iv-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.fc2-iv-row > .fc2-help { margin: 0; }
+.fc2-iv-prior { display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid var(--fc2-line); }
+.fc2-iv-prior > :is(.fc2-iv-opt-c, .fc2-help, .fc2-iv-row) { padding-left: 19px; }
+.fc2-iv-prior > .fc2-link { align-self: flex-start; margin-left: 19px; }
+.fc2-insp-act > .fc2-iv { align-self: stretch; }
+@media (forced-colors: active) { .fc2-iv-prior, .fc2-iv-mark { border-color: CanvasText; } }
 
 /* == fc2:workstreams == */
 .fc2-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }

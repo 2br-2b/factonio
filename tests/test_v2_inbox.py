@@ -25,7 +25,7 @@ from tests.test_mechanical_verify_dashboard import GATE_HEAD, _gate_result
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
 
-from factonio.projections import actions, inbox, memo, taxonomy  # noqa: E402
+from factonio.projections import actions, inbox, interventions, memo, taxonomy  # noqa: E402
 from factonio.projections import repos as proj_repos  # noqa: E402
 from factonio.projections import workstreams as ws  # noqa: E402
 
@@ -204,6 +204,64 @@ class TestWorkstreamItems(unittest.TestCase):
         self.assertRegex(first[0]["id"], r"^review_rejection-[0-9a-f]{16}$")
         land = _items(fx._verified_pr_unit(), meta={"change_gates": [fx._gate()]})
         self.assertNotEqual(land[0]["id"], first[0]["id"])
+
+
+class TestRequestKey(unittest.TestCase):
+    """`interventions.request_key`: one opaque key per request, derived from facts the inbox already loaded."""
+
+    @staticmethod
+    def _brief(event: Any, rows: Sequence[dict[str, Any]] = (), card: str = "t_k1", **kw: Any) -> dict[str, Any]:
+        block = {"event": event, "rows": list(rows), "replies_since": kw.pop("replies", 0)}
+        return interventions.reply_brief("blocked", card, "Define: k", block, kw.pop("reason", "Which?"), "Which?")
+
+    def test_one_block_keeps_its_key_and_every_other_request_differs(self):
+        request = {"schema": 1, "run_id": 3, "kind": "decision", "headline": "Which?", "why": "w", "options": [
+            {"id": "reply", "label": "Keep private", "consequence": "c"}, {"id": "b", "label": "Wait", "consequence": "c"}],
+            "recommendation": {"option_id": "b", "why": "w"}, "attempts": [], "evidence": []}
+        row = {"id": "d_q1", "decision": "intervention_request", "evidence": request, "superseded": False}
+        event = {"id": 40, "run_id": 3, "kind": "blocked", "payload": {}}
+        key = self._brief(event, [row])["request_key"]
+        self.assertRegex(key, r"\Ak[0-9a-f]{20}\Z")
+        # Wording, comments since and the message never move it: the same request, read again.
+        self.assertEqual({self._brief(event, [row], replies=4, reason="Other words")["request_key"]}, {key})
+        others = [self._brief({**event, "id": 41}, [row]), self._brief({**event, "run_id": 4},
+                  [{**row, "evidence": {**request, "run_id": 4}}]), self._brief(event, [{**row, "id": "d_q2"}]),
+                  self._brief(event, [row], card="t_k2"), self._brief(event)]
+        self.assertEqual(len({key, *(o["request_key"] for o in others)}), 6)
+        for event_ in (None, {**event, "id": "40"}):  # no block event with an integer id: no identity, null
+            self.assertIsNone(self._brief(event_, [row])["request_key"])
+        self.assertIsNone(self._brief(event, [row], card=None)["request_key"])
+        # A decision serves its option drafts, then the one generic draft (its id never an option's).
+        drafts = [(r["id"], r["generic"]) for r in self._brief(event, [row])["responses"]]
+        self.assertEqual(drafts, [("reply", False), ("b", False), ("_reply", True)])
+        self.assertEqual([r["generic"] for r in self._brief(event)["responses"]], [True])  # a legacy message
+
+    def test_run_less_blocks_each_get_their_own_key(self):
+        """A run-less (legacy) block still has an identity: its card and block event, so blocks 40 and 41 differ."""
+        keys = [self._brief({"id": i, "run_id": None, "kind": "blocked", "payload": {}})["request_key"]
+                for i in (40, 41)]
+        for k in keys:
+            self.assertRegex(k, r"\Ak[0-9a-f]{20}\Z")
+        self.assertNotEqual(*keys)
+        again = self._brief({"id": 40, "run_id": None, "kind": "blocked", "payload": {}}, replies=2, reason="x")
+        self.assertEqual(again["request_key"], keys[0])
+        # The documented `null` example is a block lacking a card id or an integer block event id, never a run-less one.
+        doc = (PLUGIN_ROOT / "docs" / "cli-and-tools.md").read_text(encoding="utf-8")
+        self.assertIn("`null` without a stable identity, e.g. a block lacking a card id or an integer block event id:", doc)
+        self.assertNotIn("block without a run", doc)
+
+    def test_a_gate_key_moves_with_its_pinned_version_and_the_brief_reads_no_store(self):
+        with mock.patch("sqlite3.connect", side_effect=AssertionError("no I/O")):
+            [land] = _items(fx._verified_pr_unit(), meta={"change_gates": [fx._gate()]})
+            moved = inbox.make_item("land_change", ("ws-a", "pr:7"), title="t", deep_link="/v2/workstreams/ws-a",
+                                    actions_=[{**land["actions"][0], "pins": {"expected_head_sha": "f" * 40}}])
+        again = _items(fx._verified_pr_unit(), meta={"change_gates": [fx._gate()]})[0]["intervention"]
+        keys = [land["intervention"]["request_key"], again["request_key"], moved["intervention"]["request_key"]]
+        self.assertEqual((keys[0] == keys[1], keys[0] == keys[2], land["intervention"]["responses"]), (True, False, []))
+        twice = {**land["intervention"], "responses": [{"id": i, "label": "l", "effect": "e", "draft": "d",
+                                                        "generic": True} for i in ("x", "y")]}
+        with self.assertRaises(ValueError):
+            _schemas().InterventionV2.model_validate(twice)
 
 
 class TestHarnessItems(unittest.TestCase):

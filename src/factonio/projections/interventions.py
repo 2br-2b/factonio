@@ -7,7 +7,10 @@ superseded, so a request raised in an earlier run never becomes the current inte
 ``role_drift`` row is a ``blocker``; a bound ``intervention_request`` row is a ``decision`` / ``blocker`` when it
 validates (`validate_request`), else ``unavailable``; no bound row is a ``legacy`` ``message`` (nothing is inferred
 from the reason text). Gate items are ``projected`` from the facts the inbox already holds. Responses are drafts:
-nothing here (or in any client) sends, comments on, unblocks or edits a Card.
+nothing here (or in any client) sends, comments on, unblocks or edits a Card. Every ``decision`` and ``message`` of
+a card serves one ``generic`` draft naming the card, after any option draft; a ``blocker`` (no one waits for an
+answer) and a gate serve none. Each item's `request_key` tells clients whether two reads describe one request
+without comparing served wording.
 """
 
 from __future__ import annotations
@@ -291,11 +294,24 @@ def bind(event: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]) 
 # --- briefs (pure) ----------------------------------------------------------------------------------------------
 
 
+REQUEST_KEY_HEX = 20
+
+
+def request_key(*parts: Any) -> Optional[str]:
+    """The opaque ``request_key`` of one request: a SHA-256 prefix of what identifies it (never an id itself), so two
+    reads of one request share it and any other request differs. ``None`` when a part is unknown (``None``): such a
+    request has no stable identity."""
+    if any(p is None for p in parts):
+        return None
+    digest = hashlib.sha256(json.dumps(["request", *parts], default=str).encode("utf-8")).hexdigest()
+    return f"k{digest[:REQUEST_KEY_HEX]}"
+
+
 def _base(type_: str, provenance: str, **kw: Any) -> dict[str, Any]:
     out: dict[str, Any] = {"type": type_, "provenance": provenance, "unavailable_reason": None, "headline": None,
                            "why": None, "who_can_act": OWNER, "options": [], "recommendation": None,
                            "condition": None, "parked": None, "replies_since": 0, "message_clipped": False,
-                           "responses": []}
+                           "responses": [], "request_key": None}
     out.update(kw)
     return out
 
@@ -304,24 +320,35 @@ def _draft_head(card_id: str, title: Optional[str]) -> str:
     return f"Re: Factonio card {card_id}" + (f" ({title})" if title else "")
 
 
-def message_responses(card_id: Optional[str], title: Optional[str]) -> list[dict[str, str]]:
-    """The one generic draft of a ``message`` (none without a card id: a draft always names the card)."""
+GENERIC_IDS = ("reply", "_reply")  # the second is no option slug (`OPTION_ID_RE`): used when an option is `reply`
+
+
+def message_responses(card_id: Optional[str], title: Optional[str], taken: Sequence[str] = ()
+                      ) -> list[dict[str, Any]]:
+    """The one ``generic`` draft naming the card (none without a card id: a draft always names the card); its id
+    is the first of `GENERIC_IDS` no other draft of the item (``taken``) uses."""
     if card_id is None:
         return []
-    return [{"id": "reply", "label": "Draft a reply", "effect": EFFECT,
-             "draft": f"{_draft_head(card_id, title)}\n\nMy reply: "}]
+    return [{"id": next(i for i in GENERIC_IDS if i not in taken), "label": "Draft a reply", "effect": EFFECT,
+             "draft": f"{_draft_head(card_id, title)}\n\nMy reply: ", "generic": True}]
 
 
-def resume_responses(card_id: Optional[str], title: Optional[str]) -> list[dict[str, str]]:
+def with_generic(card_id: Optional[str], title: Optional[str], drafts: Sequence[Mapping[str, Any]]
+                 ) -> list[dict[str, Any]]:
+    """``drafts`` (none ``generic``), then the item's one generic draft (`message_responses`)."""
+    return [*({**d, "generic": False} for d in drafts), *message_responses(card_id, title, [d["id"] for d in drafts])]
+
+
+def resume_responses(card_id: Optional[str], title: Optional[str]) -> list[dict[str, Any]]:
     """The one draft of a ``blocker`` whose re-check reads ``cleared``: a resume request naming the card."""
     if card_id is None:
         return []
     return [{"id": "resume", "label": "Draft resume request", "effect": EFFECT,
-             "draft": f"{_draft_head(card_id, title)}\n{RESUME_DRAFT}"}]
+             "draft": f"{_draft_head(card_id, title)}\n{RESUME_DRAFT}", "generic": False}]
 
 
 def decision_responses(card_id: Optional[str], title: Optional[str], options: Sequence[Mapping[str, Any]]
-                       ) -> list[dict[str, str]]:
+                       ) -> list[dict[str, Any]]:
     """One draft per option of a ``decision``, each naming the card and the chosen option's label."""
     if card_id is None:
         return []
@@ -354,7 +381,7 @@ def _structured(request: Request, roots: Sequence[str], card_id: Optional[str], 
         return _base("blocker", "structured", headline=headline, why=why)
     return _base("decision", "structured", headline=headline, why=why, options=shown,
                  recommendation={"option_id": rec["option_id"], "why": rest[-1]} if rec else None,
-                 responses=decision_responses(card_id, title, shown))
+                 responses=with_generic(card_id, title, decision_responses(card_id, title, shown)))
 
 
 def _served_paths(raws: Sequence[Optional[bytes]], roots: Sequence[str]) -> tuple[list[str], int]:
@@ -436,7 +463,7 @@ def reply_brief(status: Any, card_id: Optional[str], title: Optional[str], block
                 reason: Any, context: Optional[str], roots: Sequence[str] = ()) -> dict[str, Any]:
     """The ``intervention`` of one ``reply_blocked`` item. ``block`` is the loader's fact of the card's current block
     (``event``, ``rows``, ``replies_since``), ``reason`` the worker message after redaction and ``context`` the
-    item's served context."""
+    item's served context. Its ``request_key`` is `block_key`."""
     block = block or {}
     event = block.get("event") if isinstance(block.get("event"), Mapping) else None
     row = bind(event, block.get("rows") or ())
@@ -459,9 +486,22 @@ def reply_brief(status: Any, card_id: Optional[str], title: Optional[str], block
             out = _structured(request, roots, card_id, title)
     payload = (event or {}).get("payload")
     replies = block.get("replies_since")
-    return {**out, "parked": _parked(status, payload if isinstance(payload, Mapping) else {}),
+    return {**out, "request_key": block_key(card_id, event, row),
+            "parked": _parked(status, payload if isinstance(payload, Mapping) else {}),
             "replies_since": replies if _int(replies) and replies >= 0 else 0,
             "message_clipped": _clipped(reason, context, roots)}
+
+
+def block_key(card_id: Optional[str], event: Optional[Mapping[str, Any]], row: Optional[Mapping[str, Any]]
+              ) -> Optional[str]:
+    """The `request_key` of a card's current block: its card, block event, run (none: a run-less block) and bound
+    Trail row (none: a ``legacy`` message). ``None`` only without a card id or a block event carrying an integer id:
+    every block has its own key, so two blocks of one card never share one."""
+    event_id, run_id = (event or {}).get("id"), (event or {}).get("run_id")
+    if not (isinstance(card_id, str) and card_id and _int(event_id)):
+        return None
+    return request_key("reply_blocked", card_id, event_id, run_id if _int(run_id) else "",
+                       "" if row is None else str(row.get("id")))
 
 
 # --- detail (pure): `GET /v2/inbox/{item_id}` -----------------------------------------------------------------
@@ -762,7 +802,7 @@ def detail(item: Mapping[str, Any], facts: Optional[Mapping[str, Any]], roots: S
                      "request_id": str(row["id"]) if row is not None else None,
                      **{k: item.get(k) for k in ("workstream", "unit_key", "repo")}}}
     digest = hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
-    return {**body, "version": f"d{digest}"}
+    return {**body, "request_key": (item.get("intervention") or {}).get("request_key"), "version": f"d{digest}"}
 
 
 # --- re-check (pure): `POST /v2/inbox/{item_id}/recheck` --------------------------------------------------------
@@ -850,11 +890,11 @@ def recheck_result(latest: Mapping[str, Any], throttled: bool) -> dict[str, Any]
     return {"ok": True, "check": latest["check"], "checked_ms": latest["ts_ms"], "throttled": throttled}
 
 
-def gate_brief(kind: str, title: str, repo: Optional[str]) -> dict[str, Any]:
+def gate_brief(kind: str, title: str, repo: Optional[str], key: Optional[str] = None) -> dict[str, Any]:
     """The ``projected`` intervention of a gate item: its title as headline, who can act from the kind (and the
-    Repository whose policy is ``ask``); its ``actions[]`` are the item's own."""
+    Repository whose policy is ``ask``) and its ``request_key`` ``key``; its ``actions[]`` are the item's own."""
     who = GATE_WHO.get(kind, OWNER).format(repo=repo or "this Repository")
-    return _base("gate", "projected", headline=title, who_can_act=who)
+    return _base("gate", "projected", headline=title, who_can_act=who, request_key=key)
 
 
 def sentence(intervention: Mapping[str, Any]) -> str:

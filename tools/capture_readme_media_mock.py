@@ -72,12 +72,16 @@ const V2_REPLY_ID = 'reply_blocked-7a2e4c91d0b35f86';
 const V2_DESIGN_ID = 'approve_design-2c5f8e0a91b4d736';
 const V2_WS_RATE = 'acme-payments-api-rate-limit-i42';
 const V2_HARNESS_ID = 'approve_harness-8c1d0e7a2b9f4a63';
+/** The served `intervention` of a gate item (`interventions.gate_brief`): its title as headline and who can act. */
+const gateBrief = (headline, who) => ({ type: 'gate', provenance: 'projected', unavailable_reason: null, headline, why: null, who_can_act: who, options: [],
+  recommendation: null, condition: null, parked: null, replies_since: 0, message_clipped: false, responses: [] });
 export const V2_INBOX = {
   scope: 'global', summary: V2_ATTENTION, version: 'i1',
   items: [{
     id: V2_LAND_ID, kind: 'land_change', needs_you: true, title: 'PR #352 is ready to land',
     sentence: 'A verified Change with a green Merge Gate waits for you to land it.', context: 'UI-v2 Wave 2: thin desktop UI', workstream: V2_WS,
     unit_key: 'pr:352', repo: V2_REPO, card_id: 't_9c9cc2a2', created_ms: V2_NOW - 600000, deep_link: `/v2/workstreams/${V2_WS}`, actions: [LAND], in_session: null,
+    intervention: gateBrief('PR #352 is ready to land', `The Repository owner. The landing policy of ${V2_REPO} is “ask”.`),
   }, {
     id: V2_REPLY_ID, kind: 'reply_blocked', needs_you: true, title: 'Choose where the sidebar keeps open units',
     sentence: 'A worker needs your decision to continue.', context: 'Per session, or one set shared by every session?', workstream: V2_WS,
@@ -86,6 +90,7 @@ export const V2_INBOX = {
     id: V2_DESIGN_ID, kind: 'approve_design', needs_you: true, title: 'Quota badge design',
     sentence: 'A design waits for your approval before Build starts.', context: 'Token-bucket rate limiting for /v1/events', workstream: V2_WS_RATE,
     unit_key: null, repo: 'acme-payments-api', card_id: 't_des42', created_ms: V2_NOW - 1000000, deep_link: `/v2/workstreams/${V2_WS_RATE}`, actions: [], in_session: null,
+    intervention: gateBrief('Quota badge design', 'The Repository owner.'),
   }, {
     id: V2_HARNESS_ID, kind: 'approve_harness', needs_you: true, title: 'Harness commands changed in omnim-ai/factonio',
     sentence: 'The live .factonio/ harness is not approved; Mechanical Verification waits for you.', context: 'Two commands were added since the last approval.', workstream: null,

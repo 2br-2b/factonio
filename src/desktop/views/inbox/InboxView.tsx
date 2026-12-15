@@ -1,6 +1,5 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import { inLane, laneOf } from '../../api/lanes'
-import { taxonomyLabel } from '../../api/v2'
 import { Disclosure } from '../../components/Disclosure'
 import { ScreenState } from '../../components/ScreenState'
 import { plural } from '../../pure/formatters'
@@ -8,7 +7,9 @@ import type { InboxItemV2, InboxResponse, TaxonomyResponse } from '../../types/a
 import { AuditLink } from '../rail/NavLink'
 import { useTaxonomy } from '../workstreams/data'
 import { useGlobalInbox } from './data'
-import { LaneGlyph, createdAgo } from './InboxItem'
+import { LaneGlyph } from './InboxItem'
+import { typeLabel } from './InterventionCard'
+import { createdAgo } from './text'
 
 function NothingNeedsYou({ running }: { running: number }) {
   return <div className="fc2-calm" data-empty="inbox">
@@ -19,11 +20,11 @@ function NothingNeedsYou({ running }: { running: number }) {
   </div>
 }
 
-/** Under a gate's title: kind · repository · age when it needs you, the served `lane_reason` of a maintenance item,
- * else its served sentence. */
+/** Under a gate's title: its type word (a gate's kind label) · repository · age when it needs you, the served
+ * `lane_reason` of a maintenance item, else its served sentence. */
 function pickSub(item: InboxItemV2, taxonomy: TaxonomyResponse | undefined): string {
   const lane = laneOf(item)
-  if (lane === 'needs_you') return [taxonomyLabel(taxonomy, 'inbox_kinds', item.kind), item.repo, createdAgo(item.created_ms)].filter(Boolean).join(' · ')
+  if (lane === 'needs_you') return [typeLabel(item, taxonomy), item.repo, createdAgo(item.created_ms)].filter(Boolean).join(' · ')
   return lane === 'maintenance' ? item.lane_reason || item.sentence : item.sentence
 }
 
