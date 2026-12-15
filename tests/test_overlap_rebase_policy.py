@@ -440,7 +440,7 @@ class TestOverlapRebasePolicyGate(unittest.TestCase):
         from factonio.repos import merge_pr
 
         views = {12: {"state": "MERGED", "mergedAt": "2026-11-30T00:00:00Z", "baseRefName": "main"}}
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = self._setup(home)
             gh = Gh({12: _pr_node(head_branch="feat/x", head_sha=repo.head)}, views=views)
             with mock.patch("factonio.repos._run_gh", gh):

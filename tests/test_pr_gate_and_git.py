@@ -356,7 +356,7 @@ class TestMergeReadbackAndLocalSync(unittest.TestCase):
             return merge_pr("acme/sample", 12, expected_head_sha=HEAD_SHA), fake
 
     def test_queued_closed_and_readback_failures(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             res, fake = self._merge({"state": "OPEN", "mergedAt": None, "baseRefName": "main"})
             self.assertTrue(res["ok"])
             self.assertFalse(res["merged"])
@@ -390,7 +390,7 @@ class TestMergeReadbackAndLocalSync(unittest.TestCase):
             self.assertFalse(any(c[:2] == ["pr", "view"] for c in fake.calls))
 
     def test_merged_without_registered_checkout_does_not_fail(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             res, _ = self._merge({"state": "MERGED", "mergedAt": "2026-11-25T12:00:00Z", "baseRefName": "main"})
             self.assertTrue(res["ok"])
             self.assertTrue(res["merged"])
@@ -400,7 +400,7 @@ class TestMergeReadbackAndLocalSync(unittest.TestCase):
             self.assertIn("skipped", res["local_sync_note"])
 
     def test_merged_fast_forwards_clean_checked_out_default_branch(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             _, local, seed = _make_origin(home)
             new_sha = _commit(seed, {"a.txt": "merged\n"}, "squash merge")
             _git(seed, "push", "-q", "origin", "main")
@@ -413,7 +413,7 @@ class TestMergeReadbackAndLocalSync(unittest.TestCase):
             self.assertEqual((local / "a.txt").read_text(), "merged\n")
 
     def test_merged_skips_dirty_checked_out_default_branch(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             _, local, seed = _make_origin(home)
             before = _git(local, "rev-parse", "main")
             _commit(seed, {"a.txt": "merged\n"}, "squash merge")
@@ -429,7 +429,7 @@ class TestMergeReadbackAndLocalSync(unittest.TestCase):
             self.assertEqual((local / "a.txt").read_text(), "local edit\n")
 
     def test_merged_updates_default_branch_ref_while_other_branch_checked_out(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             _, local, seed = _make_origin(home)
             _git(local, "checkout", "-q", "-b", "feature")
             feature_sha = _commit(local, {"c.txt": "feature\n"}, "feature work")
@@ -448,7 +448,7 @@ class TestMergeReadbackAndLocalSync(unittest.TestCase):
             self.assertEqual((local / "a.txt").read_text(), "a\n")
 
     def test_merged_never_touches_default_branch_checked_out_in_other_worktree(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             _, local, seed = _make_origin(home)
             _git(local, "checkout", "-q", "-b", "feature")
             wt = home / "wt-main"
@@ -466,7 +466,7 @@ class TestMergeReadbackAndLocalSync(unittest.TestCase):
             self.assertEqual((wt / "a.txt").read_text(), "a\n")
 
     def test_diverged_default_branch_is_never_rewritten(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             _, local, seed = _make_origin(home)
             local_only = _commit(local, {"b.txt": "local only\n"}, "local commit")
             _commit(seed, {"a.txt": "merged\n"}, "squash merge")
@@ -951,7 +951,7 @@ class TestTieredTrunkDrift(unittest.TestCase):
     def test_merge_patch_continuity_is_opt_in(self):
         from factonio.repos import merge_pr
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = Repo(home)
             repo.register()
             verified = repo.head
@@ -1128,7 +1128,7 @@ class TestTieredTrunkDrift(unittest.TestCase):
     def test_fetch_applies_to_patch_continuity_without_trunk_drift(self):
         from factonio.repos import inspect_pr_gate, merge_pr
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = Repo(home)
             repo.register()
             verified = repo.head
@@ -1155,7 +1155,7 @@ class TestTieredTrunkDrift(unittest.TestCase):
             self.assertTrue(fetched["patch_continuity"]["ok"], fetched["patch_continuity"])
             self.assertTrue(fetched["patch_continuity"]["continuous"])
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = Repo(home)
             repo.register()
             verified = repo.head
@@ -1484,7 +1484,7 @@ class TestCliAndTools(unittest.TestCase):
             self.assertTrue(any((r.get("evidence") or {}).get("stack_change_ids") == [11, 10, 12] for r in rows), rows)
 
     def test_merge_tool_refuses_stacked_by_default(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             handler = self._tools()["factonio_land_change"]["handler"]
             views = {11: {"state": "MERGED", "mergedAt": "2026-11-26T00:00:00Z", "baseRefName": "s/1"}}
             gh = Gh(_stack_prs(), views=views)
@@ -1533,7 +1533,7 @@ class TestMergeTrailAudit(unittest.TestCase):
         return trail.audit_trail_evidence(workstream=self.CTX["workstream"])
 
     def test_refused_stacked_merge_then_bottom_up_is_clean(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             handler = self._handler()
             prs = _stack_prs()
             views = {10: {"state": "MERGED", "mergedAt": "2026-11-26T00:00:00Z", "baseRefName": "main"},
@@ -1556,7 +1556,7 @@ class TestMergeTrailAudit(unittest.TestCase):
             self.assertTrue(audit["clean"], audit)
 
     def test_refused_head_mismatch_without_continuity_is_not_loosening(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             handler = self._handler()
             with mock.patch("factonio.repos._run_gh", Gh({12: _pr_node(12)})):
                 refused = json.loads(handler({**self.CTX, "change_id": 12, "expected_head_sha": "b" * 40}))
@@ -1566,7 +1566,7 @@ class TestMergeTrailAudit(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("git"), "git is required")
     def test_patch_continuity_override_is_flagged_but_refused_mismatch_is_not(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             handler = self._handler()
             repo = Repo(home)
             repo.register()
@@ -1597,7 +1597,7 @@ class TestMergeTrailAudit(unittest.TestCase):
             self.assertEqual(finding["result"], "merged")
 
     def test_explicit_stacked_override_is_flagged(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             handler = self._handler()
             views = {11: {"state": "MERGED", "mergedAt": "2026-11-26T00:00:00Z", "baseRefName": "s/1"}}
             with mock.patch("factonio.repos._run_gh", Gh(_stack_prs(), views=views)):

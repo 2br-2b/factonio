@@ -13,6 +13,7 @@ from ..harness import check_formal_specs_at_commit
 from ..summaries import enqueue_best_effort
 from ..foundation.validators import normalize_repo, validate_default_branch
 from ..foundation.vocabulary import scrub_loosening_hints
+from ..verification.deferred_criteria import CHECK_CONCLUSIONS
 from .git_ops import (
     assess_trunk_drift,
     fetch_branch,
@@ -48,7 +49,8 @@ from .gate_rules import (
     gate_ci as _gate_ci, gate_conflicts as _gate_conflicts, gate_human_approval as _gate_human_approval,
     gate_result as _gate_result, had_previous_passing_ci as _had_previous_passing_ci,
     is_merge_blocked_by_gate as _is_merge_blocked_by_gate, normalize_thread as _normalize_thread,
-    only_waiting_on_ci as _only_waiting_on_ci, resolve_blocker_category as resolve_blocker_category,
+    only_waiting_on_ci as _only_waiting_on_ci, raw_conclusion as _raw_conclusion,
+    resolve_blocker_category as resolve_blocker_category,
     resolve_highest_blocker_category as resolve_highest_blocker_category,
     should_retry_mergeable as _should_retry_mergeable, unverified_formal_spec_gate as _unverified_formal_spec_gate,
 )
@@ -341,24 +343,36 @@ def inspect_pr_gate(
     actor: str = "orchestrator",
     merge_pinned: bool = False,
     source: Optional[str] = "change_gate",
+    raw_conclusions: bool = False,
 ) -> dict[str, Any]:
     """Inspect a numbered Change's (GitHub PR / GitLab MR) merge gate; with ``record_trail`` append one
-    ``change_gate`` row to ``trail.db``.
+    ``change_gate`` row to ``trail.db``. Only ``raw_conclusions`` (a land path) keeps the internal
+    `CHECK_CONCLUSIONS` key (each check's verbatim forge conclusion); every other result omits it.
 
     Internal callers (stack gate, merge, patch-id, restack) pass ``record_trail=False`` so each
     user-facing call records exactly one row. Every result (healthy or failed) is also persisted best-effort as the
     Change's Merge Gate snapshot tagged ``source`` (`capture_change_gate_snapshot`; ``None`` skips it). See
     ``_inspect_pr_gate`` for the gate semantics.
     """
-    gate = _inspect_pr_gate(
+    gate = _public(_inspect_pr_gate(
         repo_spec, pr_number, verified_head_sha=verified_head_sha, check_trunk_drift=check_trunk_drift,
         fetch=fetch, remote=remote, merge_pinned=merge_pinned,
-    )
+    ), raw_conclusions)
     if source is not None:
         capture_change_gate_snapshot(repo_spec, pr_number, gate, source=source)
     if record_trail:
         record_change_gate(repo_spec, pr_number, gate, workstream=workstream, card_id=card_id, actor=actor)
     return gate
+
+
+def split_conclusions(gate: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """``(the internal `CHECK_CONCLUSIONS`, gate without them)`` of a ``raw_conclusions`` gate result."""
+    return gate.get(CHECK_CONCLUSIONS), {k: v for k, v in gate.items() if k != CHECK_CONCLUSIONS}
+
+
+def _public(gate: dict[str, Any], raw_conclusions: bool) -> dict[str, Any]:
+    """``gate`` without the internal `CHECK_CONCLUSIONS` key unless a land path asked for it."""
+    return gate if raw_conclusions else split_conclusions(gate)[1]
 
 
 def capture_change_gate_snapshot(repo_spec: str, change_id: Any, gate: dict[str, Any], *,
@@ -453,16 +467,18 @@ def _query_gate(full_repo: str, pr_number: int, host: Optional[str]) -> _GateQue
 def inspect_forge_gate(
     repo_spec: str, entry: dict[str, Any], change_id: Any, *, verified_head_sha: Optional[str],
     check_trunk_drift: bool, fetch: bool, remote: str, merge_pinned: bool, source: Optional[str] = None,
+    raw_conclusions: bool = False,
 ) -> dict[str, Any]:
     """The Merge Gate of a GitLab merge request or a local branch Change through its `ports.ForgeAdapter`, in the
-    same result shape as the GitHub gate (local checks: trunk drift, patch continuity, `formal_spec` gate).
+    same result shape as the GitHub gate (local checks: trunk drift, patch continuity, `formal_spec` gate; the internal
+    `CHECK_CONCLUSIONS` key only with ``raw_conclusions``).
 
     With a ``source``, a numbered (non-local) Change's result is also persisted best-effort as its Merge Gate
     snapshot (`capture_change_gate_snapshot`); `inspect_pr_gate` captures GitLab results itself, so its internal
     call passes none."""
-    gate = _inspect_forge_gate(repo_spec, entry, change_id, verified_head_sha=verified_head_sha,
-                               check_trunk_drift=check_trunk_drift, fetch=fetch, remote=remote,
-                               merge_pinned=merge_pinned)
+    gate = _public(_inspect_forge_gate(repo_spec, entry, change_id, verified_head_sha=verified_head_sha,
+                                       check_trunk_drift=check_trunk_drift, fetch=fetch, remote=remote,
+                                       merge_pinned=merge_pinned), raw_conclusions)
     if source is not None and isinstance(gate.get("pr_number"), int):
         capture_change_gate_snapshot(repo_spec, gate["pr_number"], gate, source=source)
     return gate
@@ -503,6 +519,7 @@ def _inspect_forge_gate(
                    "failed": [c.name for c in state.checks if c.status == "fail"],
                    "pending": [c.name for c in state.checks if c.status == "pending"]},
         "check_details": [_forge_check_detail(c) for c in state.checks], "threads_truncated": False,
+        CHECK_CONCLUSIONS: [{"name": c.name, "raw": c.raw} for c in state.checks],
         "checks_green": not categories["ci_failed"] and not categories["ci_pending"], "contexts_truncated": False,
         "ready_to_merge": not blockers, "blockers": blockers, "review_decision": _FORGE_REVIEW[state.approved],
         "unresolved_threads": [_forge_thread(t) for t in state.review_threads],
@@ -551,7 +568,7 @@ def _inspect_pr_gate(
     if repo_entry is not None and repo_forge_id(repo_entry) == "gitlab":
         return inspect_forge_gate(
             repo_spec, repo_entry, pr_number, verified_head_sha=verified_head_sha, check_trunk_drift=check_trunk_drift,
-            fetch=fetch, remote=remote, merge_pinned=merge_pinned,
+            fetch=fetch, remote=remote, merge_pinned=merge_pinned, raw_conclusions=True,
         )
     full_repo = str(repo_entry["repo"]) if repo_entry else normalize_repo(repo_spec)[0]
     identity = repo_entry or {"repo": full_repo}
@@ -653,6 +670,7 @@ def _inspect_pr_gate(
         "merge_state_status": raw_merge_state,
         "checks": {"passed": passed, "failed": failed, "pending": pending},
         "check_details": check_details,
+        CHECK_CONCLUSIONS: [_raw_conclusion(c) for c in contexts if isinstance(c, dict)],
         "checks_green": checks_green,
         "contexts_truncated": contexts_truncated,
         "ready_to_merge": not blockers,

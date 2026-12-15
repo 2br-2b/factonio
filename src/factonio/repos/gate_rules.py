@@ -205,6 +205,13 @@ def _check_duration(item: dict[str, Any]) -> Optional[float]:
         return None
 
 
+def raw_conclusion(item: dict[str, Any]) -> dict[str, Any]:
+    """``{name, raw}``: a check context's verbatim conclusion (a check run) or state (a commit status)."""
+    if _is_status_context(item):
+        return {"name": str(item.get("context") or item.get("name") or "unnamed"), "raw": item.get("state")}
+    return {"name": str(item.get("name") or item.get("context") or "unnamed"), "raw": item.get("conclusion")}
+
+
 def classify_contexts(
     contexts: list[Any], details: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[list[str], list[str], list[str], list[str], list[str]]:

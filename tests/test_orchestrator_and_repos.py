@@ -353,7 +353,7 @@ class TestOrchestratorAndRepos(unittest.TestCase):
         def _proc(stdout: str, rc: int = 0):
             return subprocess.CompletedProcess(args=["gh"], returncode=rc, stdout=stdout, stderr="")
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             with mock.patch("factonio.repos._run_gh", return_value=_proc(red_payload)):
                 gate = inspect_pr_gate("acme/sample", 12)
                 self.assertTrue(gate["ok"])

@@ -9,6 +9,9 @@ header (Repository, Change or branch, base, head, Workstream); a gate also binds
 built-in checks judged. Publication (`publish_change`), every landing path
 (`publish_merge`) and `hermes factonio specialists status` call this function and nothing else decides it. Strictly
 read-only: an unreadable store, an invalid policy or a malformed roster is a ``blocked`` review, never "no policy".
+Every landing path also reads here, through the same publication links, whether Factonio's stores still hold the
+Change's Verification (`land_store_refusal`) and the deferred Merge Gate criteria of the Behavior Checks bound to the
+landed target (`deferral_gate`).
 """
 
 from __future__ import annotations
@@ -22,8 +25,9 @@ from typing import Any, Mapping, Optional, Sequence
 from ..config.config import get_repo
 from ..config.config.specialists import brief_sha256, parse_roster, required_policy_revision, stored_policy, validate_policy
 from ..foundation.store_kanban import load_runs_by_task, open_kanban_ro, resolve_kanban_db_path, select_list, table_columns
+from ..foundation.vocabulary import MECHANICAL_VERIFY_DECISION, VERIFY_PHASES
 from ..foundation.validators import FULL_SHA_LOWER_PATTERN, validate_branch_field, validate_full_sha, validate_pr_number
-from ..trail.audit import ACTIVE_DV_SQL
+from ..trail.audit import ACTIVE_DV_SQL, evidence_rowids
 from ..trail.countersign import (
     SPECIALIST_COUNTERSIGN_DECISION,
     build_specialist_countersign_evidence,
@@ -39,8 +43,14 @@ from ..verification.land_gate import (
     specialist_gate,
     specialist_reviewer_state,
 )
-from ..verification.panel import local_target_from_body, parse_json_dict
-from ..verification.panel_parts.stamps import REPO_LINE_RE, card_header_block, classify_phase, parse_specialist_stamp
+# The `deferred_criteria` core through the `panel` facade, which already applies its supersession rule.
+from ..verification.panel import (
+    card_targets, deferral_ci_status, deferred_kinds, local_target_from_body, parse_json_dict,
+)
+from ..verification.deferred_criteria import store_loss_refusal
+from ..verification.panel_parts.stamps import (
+    BEHAVIOR_TASK_KEYS, CODE_TASK_KEYS, REPO_LINE_RE, card_header_block, classify_phase, parse_specialist_stamp,
+)
 
 Target = Mapping[str, Any]  # {"pr_number": int} or {"branch": str}
 _UNBOUND: Any = object()  # `specialists status`: no built-in round to bind to
@@ -408,3 +418,163 @@ def specialist_summary(review: Mapping[str, Any]) -> dict[str, Any]:
             "round_id": (review.get("round") or {}).get("id"),
             "reviewers": [{"id": r["id"], "role": r["role"], "state": r["state"], "card_id": r["card_id"]}
                           for r in review["reviewers"]]}
+
+
+
+# --- Store loss and deferred Merge Gate criteria of a landing target (`verification.deferred_criteria`) ------------
+
+_VERIFY_COLUMNS = ("id", "title", "status", "skills", "body", "result")
+CardRuns = list[tuple[dict[str, Any], list[dict[str, Any]]]]
+_TRACKED_SQL = "SELECT d.rowid, d.evidence_json FROM decisions d WHERE d.decision IN (?, ?) AND d.repo_slug IN (?, ?, ?)"
+
+
+def _verify_cards() -> CardRuns:
+    """Every Code / Behavior Check card (archived too) with its runs; read errors propagate. Never creates the board
+    (a missing one raises: `land_store_refusal` refuses before any caller gets here)."""
+    conn = open_kanban_ro(resolve_kanban_db_path(), strict=True)
+    if conn is None:
+        raise sqlite3.OperationalError("kanban.db is missing")
+    with closing(conn):
+        available = table_columns(conn, "tasks", strict=True)
+        if not available:
+            return []
+        tasks = [t for t in (dict(r) for r in conn.execute(
+            f"SELECT {select_list(_VERIFY_COLUMNS, available)} FROM tasks")) if classify_phase(t) in VERIFY_PHASES]
+        runs = load_runs_by_task(conn, [t["id"] for t in tasks]) if tasks else {}
+    return [(t, runs.get(t["id"]) or []) for t in tasks]
+
+
+def _store_state(probe: Any) -> Optional[str]:
+    """``None`` when ``probe`` reads its store, else why not (``missing`` / ``unreadable or corrupt``)."""
+    try:
+        return None if probe() else "missing"
+    except (sqlite3.Error, OSError):
+        return "unreadable or corrupt"
+
+
+def _kanban_present() -> bool:
+    conn = open_kanban_ro(resolve_kanban_db_path(), strict=True)
+    if conn is None:
+        return False
+    with closing(conn):
+        table_columns(conn, "tasks", strict=True)  # a corrupt file raises; a board without tasks is no state
+    return True
+
+
+def _trail_present() -> bool:
+    path = resolve_db_path(None)
+    if not trail_db_exists(path):
+        return False
+    with closing(query_trail_ro(path)) as conn:
+        conn.execute("SELECT id FROM decisions LIMIT 1").fetchall()
+    return True
+
+
+def _tracked(entry: Mapping[str, Any], target: Target, links: Mapping[str, list[tuple[str, str]]]) -> bool:
+    """Whether any ``spawn_verify`` / ``mechanical_verify`` row of the Repository (superseded too) binds ``target``
+    (`_round_matches`); a row whose evidence is not a JSON object binds nothing (`evidence_rowids`)."""
+    repo = str(entry.get("repo") or "")
+    with closing(query_trail_ro(resolve_db_path(None))) as conn, read_trail_snapshot(conn):
+        return bool(evidence_rowids(conn, _TRACKED_SQL, ["spawn_verify", MECHANICAL_VERIFY_DECISION,
+                                                         str(entry.get("slug") or ""), repo, repo.lower()],
+                                    lambda ev: ev is not None and _round_matches(ev, target, links)))
+
+
+def _round_cards(row: Optional[Mapping[str, Any]]) -> frozenset[str]:
+    """Every Code / Behavior Check card id a ``spawn_verify`` ``row`` names (standard lanes and panel roster)."""
+    ev = row["evidence"] if row is not None else {}
+    lanes = ev.get("panel_lanes")
+    keys = (*CODE_TASK_KEYS, *BEHAVIOR_TASK_KEYS)
+    return frozenset(src[k].strip() for src in (ev, *(lane for lane in (lanes if isinstance(lanes, list) else [])
+                                                      if isinstance(lane, Mapping)))
+                     for k in keys if isinstance(src.get(k), str) and src[k].strip())
+
+
+def _bound(task: dict[str, Any], runs: list[dict[str, Any]], key: str, target: Target, head_sha: Optional[str],
+           links: Mapping[str, list[tuple[str, str]]]) -> bool:
+    """Whether a Verification card is bound to the landed ``target``: a local branch's card (at exactly ``head_sha``
+    unless it is ``None``); a numbered Change's PR-target card, or a local-target card at a ``(head_sha, base_branch)``
+    a ``published`` ``publish_change`` row links to it (`_published_branches`, the rule `target_rounds` applies)."""
+    try:
+        pr, local = card_targets(task, runs)
+    except (TypeError, ValueError):
+        return False  # malformed run metadata names no target
+    if local is not None and str(local.get("repo") or "").lower() != key:
+        return False
+    if "branch" in target:
+        return local is not None and local["branch"] == target["branch"] and head_sha in (None, local["head_sha"])
+    if local is not None:
+        return (local["head_sha"], local["base_branch"]) in links.get(local["branch"], [])
+    return pr is not None and str(pr.get("repo") or "").lower() == key and pr.get("number") == target["pr_number"]
+
+
+def land_store_health() -> dict[str, Optional[str]]:
+    """`LAND_STORES` name -> ``None`` (readable) or why not; strictly read-only, never creating either store."""
+    return {"kanban.db": _store_state(_kanban_present), "trail.db": _store_state(_trail_present)}
+
+
+def land_store_refusal(full_repo: str, target: Target) -> Optional[str]:
+    """Why landing ``target`` is refused for lost Factonio state (``None``: it is not), decided by
+    `store_loss_refusal` over one read of both stores' health, of whether any Verify row binds the Change (tracked)
+    and of the cards its newest active round names (the round the Verify gate decides on). Strictly read-only; a
+    store that fails mid-read refuses as unreadable."""
+    health = land_store_health()
+    if any(health.values()):
+        return store_loss_refusal(health)
+    entry = get_repo(full_repo) or {"repo": full_repo, "slug": ""}
+    key = full_repo.lower()
+    try:
+        active = _trail_rows(entry)
+        links = _published_branches(active, int(target["pr_number"])) if "pr_number" in target else {}
+        tracked = _tracked(entry, target, links)
+        cards = _verify_cards() if tracked else []
+    except (sqlite3.Error, OSError, ValueError):
+        return store_loss_refusal({})
+    rounds = target_rounds(active, target)
+    return store_loss_refusal(
+        health, tracked=tracked, named=_round_cards(rounds[0] if rounds else None),
+        on_board=frozenset(str(t["id"]) for t, _ in cards),
+        bound_on_board=any(_bound(t, r, key, target, None, links) for t, r in cards))
+
+
+def _card_deferral(runs: list[dict[str, Any]]) -> Optional[frozenset[str]]:
+    return deferred_kinds(parse_json_dict((runs[-1] if runs else {}).get("metadata")))
+
+
+def bound_deferral(full_repo: str, target: Target, head_sha: str) -> Optional[frozenset[str]]:
+    """The union of the ``deferred_criteria`` kinds over every non-archived Behavior Check card bound to the landed
+    ``target`` at ``head_sha`` (`_bound`); ``None`` (fail closed) when a bound card's deferral is malformed. Read errors
+    propagate. Strictly read-only."""
+    entry = get_repo(full_repo) or {"repo": full_repo, "slug": ""}
+    key = full_repo.lower()
+    links = _published_branches(_trail_rows(entry), int(target["pr_number"])) if "pr_number" in target else {}
+    kinds: set[str] = set()
+    for task, runs in _verify_cards():
+        if task.get("status") == "archived" or classify_phase(task) != "verify-behavior" \
+                or not _bound(task, runs, key, target, head_sha.lower(), links):
+            continue
+        found = _card_deferral(runs)
+        if found is None:
+            return None
+        kinds |= found
+    return frozenset(kinds)
+
+
+DEFERRAL_UNREADABLE = ("the Behavior Checks bound to this Change could not be read (kanban.db / trail.db read "
+                       "failed); refusing to land")
+
+
+def deferral_gate(facts: dict[str, Any], gate: dict[str, Any], full_repo: str, target: Target, *, forge: str,
+                  conclusions: Any) -> tuple[dict[str, Any], Optional[str]]:
+    """``(gate, unreadable refusal)``: apply the bound deferral (`bound_deferral`) to the ``ci_status`` fact
+    (`deferral_ci_status` over the gate's raw ``conclusions``) before a land path's `land_authorization`; an unmet
+    deferral joins the returned gate's ``blockers``, so the Merge Gate refusal names its kind. A failed read leaves
+    ``facts`` unchanged and returns `DEFERRAL_UNREADABLE`, which the land path applies as its Verify refusal."""
+    try:
+        kinds = bound_deferral(full_repo, target, str(gate.get("head_sha") or ""))
+    except (sqlite3.Error, OSError, ValueError):
+        return gate, DEFERRAL_UNREADABLE
+    facts["ci_status"], why = deferral_ci_status(
+        facts.get("ci_status"), kinds, forge=forge, checks=gate.get("checks"), check_conclusions=conclusions,
+        blocker_categories=gate.get("blocker_categories"))
+    return (gate if why is None else {**gate, "blockers": [*(gate.get("blockers") or []), why]}), None

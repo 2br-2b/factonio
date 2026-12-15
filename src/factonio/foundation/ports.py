@@ -58,13 +58,15 @@ class RepoIdentity:
 @dataclass(frozen=True)
 class ChangeCheck:
     """One CI check; ``optional`` checks never block (e.g. GitLab ``allow_failure``); adapters set ``duration_s`` only
-    to a finite non-negative wall time (`vocabulary.duration_or_none`)."""
+    to a finite non-negative wall time (`vocabulary.duration_or_none`) and ``raw`` to the forge's verbatim conclusion /
+    state (``status`` normalizes it, e.g. GitHub NEUTRAL is ``pass``)."""
 
     name: str
     status: str
     url: Optional[str] = None
     optional: bool = False
     duration_s: Optional[float] = None
+    raw: Optional[str] = None
 
     def __post_init__(self) -> None:
         _require_member(self.status, CHECK_STATUSES, "check status")

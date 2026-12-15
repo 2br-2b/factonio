@@ -96,7 +96,7 @@ def check_from_job(job: Mapping[str, Any], head_sha: str) -> ChangeCheck:
     if commit_id is not None and not _is_head(commit_id, head_sha):
         status = "pending"
     return ChangeCheck(name=text_field(job, "name"), status=status, url=text_field(job, "web_url") or None,
-                       optional=optional, duration_s=duration_or_none(job.get("duration")))
+                       optional=optional, duration_s=duration_or_none(job.get("duration")), raw=text_field(job, "status"))
 
 
 def pipeline_check(pipeline: Mapping[str, Any], checks: tuple[ChangeCheck, ...]) -> Optional[ChangeCheck]:
@@ -108,7 +108,7 @@ def pipeline_check(pipeline: Mapping[str, Any], checks: tuple[ChangeCheck, ...])
     status = "fail" if _JOB_STATUSES.get(raw) == "fail" else "pending"
     if any(c.status in (status, "fail") for c in checks):
         return None
-    return ChangeCheck(name="pipeline", status=status, url=text_field(pipeline, "web_url") or None)
+    return ChangeCheck(name="pipeline", status=status, url=text_field(pipeline, "web_url") or None, raw=raw)
 
 
 def had_previous_passing_pipeline(pipelines: list[Any], head_sha: str) -> bool:

@@ -107,7 +107,8 @@
         "src/factonio/foundation/**",
         "src/factonio/verification/__init__.py",
         "src/factonio/verification/panel.py",
-        "src/factonio/verification/panel_parts/**"
+        "src/factonio/verification/panel_parts/**",
+        "src/factonio/verification/deferred_criteria.py"
       ],
       "commands": [
         "env -u HERMES_DELEGATED_CHILD_CONTEXT PYTHONPATH=src python3 -m unittest tests.test_foundation_layer tests.test_architecture_invariants tests.test_glossary_read_compat -v",
@@ -490,16 +491,16 @@
         "src/factonio/verification/panel.py",
         "src/factonio/verification/panel_parts/**"
       ],
-      "sync_commit": "2eb4eefdba50b44aaa36458022163394e6c49efd",
+      "sync_commit": "cffcfe56b74f6ba29894dc3ce1d3b0928e9b63eb",
       "bounds": "<= 4 lanes over vendors openai/anthropic/google/unknown; lanes are complete (done + pass/reject/inconclusive) or pending (running, no verdict) and may resolve; quint run --backend typescript --max-samples 500 --max-steps 8 --seed 42",
       "mutation_proof": {
         "command": "python3 tools/formal_trace_check.py --config .factonio/formal/panel_consensus_trace.json --spec .factonio/formal/panel_consensus_broken.qnt --module panel_consensus_broken --json",
-        "verified_commit": "2eb4eefdba50b44aaa36458022163394e6c49efd",
-        "verified_at": "2026-12-14T06:29:13Z",
+        "verified_commit": "cffcfe56b74f6ba29894dc3ce1d3b0928e9b63eb",
+        "verified_at": "2026-12-14T19:09:12Z",
         "exit_code": 1
       },
       "trace_config": ".factonio/formal/panel_consensus_trace.json",
-      "covered_sha256": "5b41923c400c6695c3077689ea7f156561afbccf32668db5bcbfcf184daff43a"
+      "covered_sha256": "95936d12938e807b12f0d24ff8b0cafb51f779e26654a1cc8903a449989a6695"
     },
     {
       "name": "fast-path-formal",

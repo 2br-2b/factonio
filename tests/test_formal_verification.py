@@ -89,7 +89,7 @@ _FIXTURE_FILES = ("tools/formal_trace_check.py", *(f"src/factonio/foundation/{m}
     "src/factonio/verification/panel.py", "src/factonio/verification/formal.py",
     *(f"src/factonio/verification/{m}.py" for m in (
         "formal_parts/__init__", "formal_parts/contracts", "panel_parts/__init__", "panel_parts/stamps",
-        "panel_parts/consensus", "panel_parts/refs", "land_gate")))
+        "panel_parts/consensus", "panel_parts/refs", "land_gate", "deferred_criteria")))
 
 
 def _formal_fixture(root: Path) -> Path:

@@ -305,7 +305,7 @@ class TestMergePrMethod(unittest.TestCase):
     def setUp(self) -> None:
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        self.home = stack.enter_context(isolated_hermes_home())
+        self.home = stack.enter_context(isolated_hermes_home(stores=True))
         stack.enter_context(_no_worker_env())
         _register(self.home, checkout=False)  # formal_spec gate: TestMergePrHardening + test_pr_gate_and_git
 
@@ -581,9 +581,11 @@ class TestMergePrHardening(unittest.TestCase):
         self.assertTrue(res["merged"], res)
 
     def test_unreadable_verification_state_fails_closed(self):
-        Path(os.environ["HERMES_KANBAN_DB"]).mkdir()
+        board = Path(os.environ["HERMES_KANBAN_DB"])
+        board.unlink()
+        board.mkdir()
         res, gh = self._merge(workstream="t-m")
-        self._refused(res, gh, "could not be read")
+        self._refused(res, gh, "kanban.db is unreadable or corrupt")
 
     def test_a_non_regular_trail_db_never_falls_back_to_older_passing_cards(self):
         from factonio import trail
@@ -599,7 +601,7 @@ class TestMergePrHardening(unittest.TestCase):
                 with self.assertRaises(OSError):
                     trail.find_active_spawn_verify(REPO, 21)
                 res, gh = self._merge(workstream="t-m")
-                self._refused(res, gh, "could not be read")
+                self._refused(res, gh, "trail.db is unreadable or corrupt")
                 self.assertEqual(res["check"], "verify_state")
             db.rmdir() if db.is_dir() else db.unlink()
 
@@ -667,7 +669,7 @@ class TestMergePrHardening(unittest.TestCase):
         board = Path(os.environ["HERMES_KANBAN_DB"])
         board.write_bytes(b"definitely not sqlite" * 64)
         res, gh = self._merge(workstream="t-m")
-        self._refused(res, gh, "could not be read")
+        self._refused(res, gh, "kanban.db is unreadable or corrupt")
         self.assertEqual(res["check"], "verify_state")
         board.unlink()
         import sqlite3
@@ -1018,7 +1020,7 @@ class TestPolicyGate(unittest.TestCase):
 
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        self.home = stack.enter_context(isolated_hermes_home())
+        self.home = stack.enter_context(isolated_hermes_home(stores=True))
         stack.enter_context(_no_worker_env())
         stack.enter_context(mock.patch.object(agent_tools, "_PENDING_ESCALATIONS", {}))
         stack.enter_context(mock.patch.object(agent_tools, "_AUTHORIZED_ESCALATIONS", []))

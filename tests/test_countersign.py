@@ -808,7 +808,7 @@ class TestLocalBranchCountersign(unittest.TestCase):
 
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        home = stack.enter_context(isolated_hermes_home())
+        home = stack.enter_context(isolated_hermes_home(stores=True))
         stack.enter_context(_no_worker_env())
         self.repo = _local_git(home, branch="main")
         with _git_env():

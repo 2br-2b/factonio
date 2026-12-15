@@ -539,7 +539,7 @@ class TestLandChangeRoute(unittest.TestCase):
         from factonio.repos import add_repo
         from tests._repo_fixtures import HEAD_SHA, FakeGh, _pr
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             (home / "dev" / "sample" / ".git").mkdir(parents=True)
             add_repo("acme/sample", local_path=str(home / "dev" / "sample"), clone=False, inspect_remote=False)
             (home / "dev" / "sample" / ".git").rmdir()  # no readable checkout: the pinned formal_spec gate is skipped
@@ -588,7 +588,7 @@ class TestLandChangeRoute(unittest.TestCase):
         from tests._harness_fixtures import _make_repo
         from tests._repo_fixtures import HEAD_SHA, FakeGh, _pr
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             gh = FakeGh(_pr())
             with mock.patch("factonio.repos._run_gh", gh):
                 slug = add_repo(local_only=True, local_path=str(_make_repo(home, "solo")))["repo"]["slug"]
@@ -606,6 +606,14 @@ class TestLandChangeRoute(unittest.TestCase):
                                                  "expected_head_sha": HEAD_SHA})
             self.assertEqual(failed.status_code, 502, failed.text)
             self.assertNotIn("refused", failed.json()["detail"])
+            board = Path(os.environ["HERMES_KANBAN_DB"])
+            board.unlink()  # owner store-loss rule: refused before any forge call, the store is never re-created
+            with mock.patch("factonio.repos._run_gh", FakeGh(_pr())) as lost_gh:
+                lost = post("/land-change", json={"confirmed": True, "repo": "acme/sample", "change_id": 12,
+                                                  "expected_head_sha": HEAD_SHA})
+            self.assertEqual((lost.status_code, lost.json()["detail"]["check"]), (409, "verify_state"), lost.text)
+            self.assertIn("kanban.db is missing", lost.json()["detail"]["error"])
+            self.assertEqual((lost_gh.calls, board.exists()), ([], False))
 
 
 class TestCountersignRoute(unittest.TestCase):

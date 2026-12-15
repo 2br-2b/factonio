@@ -504,7 +504,7 @@ class TestTrueBaseGateMergeAndPatchId(unittest.TestCase):
     def test_merge_stacked_pr_syncs_true_base_and_honors_delete_branch(self):
         from factonio.repos import merge_pr
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             # Upstream merges the child into feat/parent.
@@ -537,7 +537,7 @@ class TestTrueBaseGateMergeAndPatchId(unittest.TestCase):
     def test_merge_refuses_stacked_pr_by_default(self):
         from factonio.repos import merge_pr
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             gh = StackGh(
                 {7: _pr_node(7, "feat/child", "c" * 40, "feat/parent")},
                 views={7: {"state": "MERGED", "mergedAt": "2026-11-25T00:00:00Z", "baseRefName": "feat/parent"}},

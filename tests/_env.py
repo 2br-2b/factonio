@@ -50,8 +50,10 @@ def profile_free_temp_root() -> Path:
 
 
 @contextlib.contextmanager
-def isolated_hermes_home(root: Path | None = None) -> Iterator[Path]:
-    """Run inside a brand-new temporary HERMES_HOME (under ``root`` when given) with isolated Kanban env vars."""
+def isolated_hermes_home(root: Path | None = None, *, stores: bool = False) -> Iterator[Path]:
+    """Run inside a brand-new temporary HERMES_HOME (under ``root`` when given) with isolated Kanban env vars;
+    ``stores`` initializes Factonio's `kanban.db` and `trail.db` there (every land path refuses while either is
+    missing)."""
     with tempfile.TemporaryDirectory(prefix="factonio-test-home-", dir=root) as tmp:
         fake_user_home = Path(tmp)
         home = fake_user_home / ".hermes"
@@ -103,6 +105,8 @@ def isolated_hermes_home(root: Path | None = None) -> Iterator[Path]:
         # Test seam: the owner-only `/proc` ancestry probe would see the Kanban worker running this suite.
         try:
             with mock.patch("factonio.config.config._ancestor_environs", return_value=[]):
+                if stores:
+                    init_land_stores()
                 yield home
         finally:
             _join_gate_refresher()
@@ -111,3 +115,14 @@ def isolated_hermes_home(root: Path | None = None) -> Iterator[Path]:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+
+def init_land_stores() -> None:
+    """Create the active home's empty `kanban.db` and `trail.db` (schemas only)."""
+    from hermes_cli.kanban_db_connect import connect_closing
+
+    from factonio.trail.store import connect
+
+    with connect_closing():
+        pass
+    connect().close()

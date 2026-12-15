@@ -696,7 +696,11 @@ class TestJourneyReceiptMergePr(unittest.TestCase):
         from factonio.foundation.vocabulary import MECHANICAL_VERIFY_DECISION
         from factonio.repos import merge_pr
         from factonio.trail import log_decision
-        from tests.test_merge_method_and_ask_defaults import REPO, SHA as PR_SHA, FakeGh
+        from tests._repo_fixtures import _complete
+        from tests.test_merge_method_and_ask_defaults import REPO, SHA as PR_SHA, FakeGh, _verify_card
+
+        for kind in ("code", "behavior"):  # a receipt tracks the Change: its passing cards must be on the board
+            _complete(_verify_card(kind), "pass")
 
         def merge(receipt: dict[str, Any]) -> tuple[dict[str, Any], FakeGh]:
             log_decision(MECHANICAL_VERIFY_DECISION, workstream="t-pr", repo_slug=REPO, phase="verify", card_id="",

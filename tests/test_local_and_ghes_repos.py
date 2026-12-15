@@ -756,7 +756,7 @@ class TestForgeRouting(unittest.TestCase):
         sha = "a" * 40
         gate = {"ok": True, "forge": "gitlab", "repo": "grp/sub/app", "change_id": 3, "head_sha": sha,
                 "base_branch": "main", "default_branch": "main", "ready_to_merge": True, "url": None}
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             add_repo("https://gitlab.com/grp/sub/app", local_path=str(_local_git(home, "gl")), clone=False,
                      inspect_remote=False)
             with mock.patch("factonio.repos.publish_merge.inspect_forge_gate", return_value=gate) as gates, \
@@ -810,7 +810,7 @@ class TestForgeRouting(unittest.TestCase):
         from factonio.repos import add_repo, get_repo, inspect_change_gate, land_change
         from factonio.repos.forge import change_head_refspec
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             remote, checkout = home / "remote.git", home / "work" / "gl"
             seed = _local_git(home, "seed", branch="main")
             _git(home, "init", "--bare", "-q", str(remote))
@@ -992,7 +992,7 @@ class TestForgeRouting(unittest.TestCase):
         from factonio.repos import add_repo, land_change
         from tests._repo_fixtures import _trail_rows
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _local_git(home, branch="main")
             with _git_env():
                 _git(repo, "checkout", "-q", "-b", "feat/x")
@@ -1028,7 +1028,7 @@ class TestForgeRouting(unittest.TestCase):
         from factonio.repos import add_repo, land_change
         from factonio.trail import merged_prs_from_trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _local_git(home, branch="main")
             shas = {}
             with _git_env():
@@ -1080,7 +1080,7 @@ class TestLocalLandingWorkstreamAndFastForward(unittest.TestCase):
         from factonio.trail import merged_prs_from_trail
         from tests._repo_fixtures import _trail_rows
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _repo, shas = self._fixture(home)
             seed_local_verification("local/app", "feat/x", shas["feat/x"], "main", workstream="ws-a")
             seed_local_verification("local/app", "feat/x", shas["feat/x"], "main", verdict="reject", workstream="ws-b")
@@ -1096,7 +1096,7 @@ class TestLocalLandingWorkstreamAndFastForward(unittest.TestCase):
     def test_omitted_workstream_refuses_before_git_when_ambiguous_or_split_across_workstreams(self):
         from hermes_cli.kanban_db_connect import connect_closing
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, shas = self._fixture(home, ("feat/x", "feat/y", "feat/z"))
             main = self._main(repo)
             for ws in ("ws-a", "ws-b"):
@@ -1123,7 +1123,7 @@ class TestLocalLandingWorkstreamAndFastForward(unittest.TestCase):
     def test_fast_forward_lands_linear_history_and_refuses_divergence_before_moving_the_base(self):
         from tests._repo_fixtures import _trail_rows
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, shas = self._fixture(home, ("feat/x", "feat/y"))
             for branch in ("feat/x", "feat/y"):
                 seed_local_verification("local/app", branch, shas[branch], "main", workstream="ws-a")
@@ -1141,7 +1141,7 @@ class TestLocalLandingWorkstreamAndFastForward(unittest.TestCase):
         from factonio.entrypoints.agent_tools import escalation_key
         from factonio.repos import add_repo, land_change
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _repo, shas = self._fixture(home)
             for spec in ("acme/sample", "https://gitlab.com/grp/app"):
                 path = home / "dev" / spec.rsplit("/", 1)[-1]
@@ -1170,7 +1170,7 @@ class TestLocalLandingWorkstreamAndFastForward(unittest.TestCase):
         from dashboard import plugin_api
         from factonio.trail import merged_prs_from_trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, shas = self._fixture(home, ("feat/x", "feat/y", "feat/z"))
             for branch in shas:
                 for ws in ("ws-a", "ws-b") if branch == "feat/z" else ("ws-a",):
@@ -1460,7 +1460,7 @@ class TestGhesPropagation(unittest.TestCase):
     def test_pr_gate_and_merge(self):
         from factonio.repos import inspect_pr_gate, merge_pr
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             sha = _git(_ghes_entry(home), "rev-parse", "HEAD")  # a local head: the pinned gate never fetches
             pr = {"number": 4, "state": "OPEN", "headRefOid": sha, "headRefName": "feat", "baseRefName": "trunk",
                   "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "isDraft": False, "url": "u", "title": "t",

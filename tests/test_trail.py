@@ -422,7 +422,7 @@ class TestAutomaticTransitions(unittest.TestCase):
         gate_blocked = _gh_pr_fixture(head_sha=head, passed=["lint"], failed=["CI check failed: unit"])
         green = _gh_pr_fixture(head_sha=head, passed=["lint", "unit"], failed=[])
 
-        with isolated_hermes_home() as home, _no_worker_env():
+        with isolated_hermes_home(stores=True) as home, _no_worker_env():
             _register_repo(home)
             (home / "dev" / "sample" / ".git").rmdir()  # no readable checkout: the pinned formal_spec gate is skipped
             tools = _tools()

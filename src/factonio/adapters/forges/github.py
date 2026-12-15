@@ -79,12 +79,14 @@ def check_from_rollup(item: Mapping[str, Any]) -> ChangeCheck:
     """One ``statusCheckRollup`` entry (``CheckRun`` or ``StatusContext``) as a normalized `ChangeCheck`."""
     if item.get("__typename") == "StatusContext":
         status = _CONTEXT_STATES.get(text_field(item, "state").upper(), "pending")
-        return ChangeCheck(name=text_field(item, "context"), status=status, url=text_field(item, "targetUrl") or None)
+        return ChangeCheck(name=text_field(item, "context"), status=status, url=text_field(item, "targetUrl") or None,
+                           raw=text_field(item, "state"))
     if text_field(item, "status").upper() != "COMPLETED":
         status = "pending"
     else:
         status = _RUN_CONCLUSIONS.get(text_field(item, "conclusion").upper(), "fail")
-    return ChangeCheck(name=text_field(item, "name"), status=status, url=text_field(item, "detailsUrl") or None)
+    return ChangeCheck(name=text_field(item, "name"), status=status, url=text_field(item, "detailsUrl") or None,
+                       raw=text_field(item, "conclusion"))
 
 
 def thread_from_node(node: Mapping[str, Any]) -> ReviewThread:

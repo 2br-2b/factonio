@@ -146,10 +146,12 @@ def _git_repo(path: Path) -> Path:
 
 
 class _Base(unittest.TestCase):
+    STORES = False  # landing suites need Factonio's kanban.db and trail.db
+
     def setUp(self) -> None:
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        self.home = stack.enter_context(isolated_hermes_home())
+        self.home = stack.enter_context(isolated_hermes_home(stores=self.STORES))
         stack.enter_context(_no_worker_env())
         from factonio.repos import add_repo
 
@@ -239,6 +241,8 @@ class TestPrGateParity(_Base):
 
 
 class TestMergeParity(_Base):
+    STORES = True
+
     def test_merge_records_exactly_one_merge_row_and_no_gate_row(self):
         from factonio.repos import merge_pr
 
@@ -423,6 +427,8 @@ class TestUpdateRepoTrail(_Base):
 class TestMergeWorkstreamInference(_Base):
     """`merge_pr(..., workstream=None)` recovers its workstream from kanban.db, read-only and fail-closed."""
 
+    STORES = True
+
     WS = "acme-sample-workstream"
     PR21 = {"repo": REPO, "pr_number": 21}
 
@@ -467,11 +473,12 @@ class TestMergeWorkstreamInference(_Base):
 
     def test_ambiguous_zero_and_absent_board_fail_closed_without_creating_kanban_db(self):
         board = self._board()
-        self.assertFalse(board.exists())
-        _res, row, snap = self._merge(workstream=None)
-        self.assertEqual((row["workstream"], row["card_id"]), ("", ""))
-        self.assertIsNone(snap.call_args.kwargs["workstream"])
-        self.assertFalse(board.exists(), "inference never creates kanban.db")
+        board.unlink()
+        res, row, snap = self._merge(workstream=None)
+        self.assertEqual((res["merged"], res["check"], row["workstream"], row["card_id"]), (False, "verify_state", "", ""))
+        self.assertIn("kanban.db is missing", res["error"])
+        snap.assert_not_called()
+        self.assertFalse(board.exists(), "neither inference nor the land gate creates kanban.db")
 
         _seed_board(board, [("t_x", "[implement] other", self.WS, 100, {"repo": REPO, "pr_number": 99})])
         _res, row, _snap = self._merge(workstream=None)
