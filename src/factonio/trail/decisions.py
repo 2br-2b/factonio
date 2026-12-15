@@ -174,13 +174,16 @@ def log_decision_once(
 
     In the same ``BEGIN IMMEDIATE`` transaction as the append: a committed ``idempotency_key`` replays
     (``"replayed"``); else ``existing(conn)`` names an already recorded row id, which is returned (``"existing"``)
-    and the key, if any, is bound to it; else the row is appended (``"written"``). ``request_evidence`` (default:
-    the evidence) is what the key's request fingerprint covers, so mutable observations can stay out of it.
+    and the key, if any, is bound to it; else the row is appended (``"written"``) with the ``repo_slug`` and
+    ``evidence`` an optional ``late()`` returns then (what ``existing`` observed), else the given ones. The key's
+    request fingerprint covers ``request_evidence`` (default: the evidence), so mutable observations can stay out of
+    it. An exception from ``existing`` or ``late`` writes nothing.
     """
     return _append_decision(decision, existing=existing, request_evidence=request_evidence, **kwargs)
 
 
 Chain = Callable[[list[dict[str, Any]]], Optional[str]]
+Late = Callable[[], Mapping[str, Any]]
 
 
 def log_decision_superseding(decision: str, *, chain: Chain, card_id: str, **kwargs: Any) -> dict[str, Any]:
@@ -213,6 +216,17 @@ def _decision_evidence(evidence: Optional[Mapping[str, Any]]) -> Any:
     return json.loads(json.dumps(dict(evidence), default=str))
 
 
+def _evidence_json(plain: Any) -> str:
+    # Round-trip first so non-JSON values (paths, ...) are scrubbed in the exact text form they are stored in.
+    return json.dumps(scrub_public(plain), sort_keys=True)
+
+
+def _late_values(values: tuple[Any, ...], fields: Mapping[str, Any]) -> tuple[Any, ...]:
+    """``values`` with the ``repo_slug`` and ``evidence`` a `log_decision_once` ``late`` callable decided."""
+    return (*values[:3], _public(resolve_repo_slug(fields.get("repo_slug"))), *values[4:9],
+            _evidence_json(_decision_evidence(fields.get("evidence"))), *values[10:])
+
+
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -235,6 +249,7 @@ def _append_decision(
     existing: Optional[Callable[[sqlite3.Connection], Optional[str]]] = None,
     request_evidence: Optional[Mapping[str, Any]] = None,
     chain: Optional[Chain] = None,
+    late: Optional[Late] = None,
 ) -> tuple[dict[str, Any], str]:
     text = str(decision or "").strip()
     if not text:
@@ -242,8 +257,7 @@ def _append_decision(
     if reject_reserved:
         validate_user_decision(text)
     plain_evidence = _decision_evidence(evidence)
-    # Round-trip first so non-JSON values (paths, ...) are scrubbed in the exact text form they are stored in.
-    evidence_json = json.dumps(scrub_public(plain_evidence), sort_keys=True)
+    evidence_json = _evidence_json(plain_evidence)
     sup = str(supersedes_id).strip() if supersedes_id else None
     repo = resolve_repo_slug(repo_slug)
     idem: Optional[tuple[str, str]] = None
@@ -269,7 +283,7 @@ def _append_decision(
             try:
                 row_values = values if chain is None else _chain_head(conn, values, chain)
                 stored_id, status = _append_in_transaction(conn, row_values, idem, reject_reserved=reject_reserved,
-                                                           existing=existing)
+                                                           existing=existing, late=late)
                 stored = conn.execute("SELECT * FROM decisions WHERE id = ?", (stored_id,)).fetchone()
                 row = enrich(conn, [stored])[0]
                 # A replay wrote nothing: release the write lock without a commit.
@@ -317,6 +331,7 @@ _APPEND_SQL = (
 def _append_in_transaction(
     conn: sqlite3.Connection, values: tuple[Any, ...], idem: Optional[tuple[str, str]], *, reject_reserved: bool,
     existing: Optional[Callable[[sqlite3.Connection], Optional[str]]] = None,
+    late: Optional[Late] = None,
 ) -> tuple[str, str]:
     """Inside one write transaction: ``(row id, "written" | "replayed" | "existing")`` (nothing appended unless
     ``"written"``; an ``"existing"`` row gets the idempotency key bound)."""
@@ -337,7 +352,7 @@ def _append_in_transaction(
         return str(row_id), "written"
     found = existing(conn) if existing is not None else None
     if found is None:
-        conn.execute(_APPEND_SQL, values)
+        conn.execute(_APPEND_SQL, values if late is None else _late_values(values, late()))
     if idem is not None:
         conn.execute(
             "INSERT INTO decision_idempotency(key_hash, request_hash, decision_id, created_at) VALUES (?, ?, ?, ?)",

@@ -115,6 +115,7 @@ _CAPABILITY_ROUTES: dict[str, tuple[str, str]] = {
     "repo_settings": ("PATCH", "/repos/{slug}"),
     "trail_audit": ("GET", "/trail/audit"),
     "workstream_archive": ("POST", "/workstreams/{workstream}/archive"),
+    "workstream_done": ("POST", "/workstreams/{workstream}/done"),
     "workstream_report": ("GET", "/workstreams/{workstream}/report"),
     "v2_events": ("GET", "/v2/events"),
     "v2_evidence_draft": ("POST", "/v2/trail/evidence-draft"),
@@ -357,6 +358,13 @@ def workstream_report(workstream: str, profile: Optional[str] = Query(None)):
 def archive_workstream_route(workstream: str, payload: Any = Body(None), profile: Optional[str] = Query(None)):
     """Archive every Factonio card of ``workstream`` (explicit human confirmation; refuses while any card runs)."""
     return _control_actions.archive_workstream(workstream, payload)
+
+
+@router.post("/workstreams/{workstream}/done")
+def mark_workstream_done_route(workstream: str, payload: Any = Body(None), profile: Optional[str] = Query(None)):
+    """Mark ``workstream`` Done (explicit human confirmation; refuses while a card is live or a started unit's Change
+    is neither merged nor closed; a repeat is ``already_done``)."""
+    return _control_actions.mark_workstream_done(workstream, payload)
 
 
 @router.post("/repos/{slug}/harness/audit")

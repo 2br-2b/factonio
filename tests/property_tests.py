@@ -82,6 +82,7 @@ _load("adapters.reports").register_builtin_report_parsers()
 ports = _load("foundation.ports")
 git_cli = _load("foundation.git_cli")
 build_progress = _load("metrics.build_progress")
+closure = _load("metrics.workstream_closure")
 template = _load_template()
 crap_check = _load_template("crap_check")
 baseline_ratchet = _load_template("baseline_ratchet")
@@ -1447,6 +1448,58 @@ class TestGlossaryUnitRetryProperties(unittest.TestCase):
         self.assertLessEqual(res["merged_units"], res["units_total"])
         self.assertEqual(verification.evaluate_workstream_closure(kind, tasks, [], report_exists=report)["closed"],
                          res["closed"] and kind == "investigate")
+
+    @BOUNDED
+    @given(cards=st.lists(RETRY_CARD, max_size=8), merged=st.lists(st.integers(1, 3), max_size=3),
+           kind=st.sampled_from([None, "feature", "quick", "investigate"]), report=st.booleans(),
+           planned=st.one_of(st.none(), st.integers(-1, 4), st.booleans()), quick=st.booleans(),
+           done_at=st.one_of(st.none(), st.floats(allow_nan=True, allow_infinity=True)),
+           created=st.lists(st.one_of(st.none(), st.floats(0, 400)), min_size=8, max_size=8))
+    def test_one_closure_rule_never_infers_done(self, cards: list[dict[str, Any]], merged: list[int], kind: Any,
+                                                report: bool, planned: Any, quick: bool, done_at: Any,
+                                                created: list[Any]) -> None:
+        tasks = [{**t, "created_at": created[i]} for i, t in enumerate(_retry_inputs(cards)[0])]
+        prs = [{"repo": "A/B", "number": n} for n in merged]
+        marks = {"quick": quick, "marked_done_at": done_at}
+        res = closure.workstream_closure(kind, tasks, prs, planned_units=planned, marks=marks, report_exists=report)
+        base = verification.evaluate_workstream_closure(kind, tasks, prs, report_exists=report)
+        self.assertEqual(res, closure.workstream_closure(kind, tasks, prs, planned_units=planned, marks=marks,
+                                                         report_exists=report))
+        self.assertEqual(res["closed"], res["reason"] is not None)
+        if res["closed"]:
+            self.assertEqual(res["active_cards"], 0)  # never done with a live card
+            self.assertIsNone(res["waiting_reason"])
+        if kind == "investigate":
+            self.assertEqual((res["closed"], res["reason"]), (base["closed"], base["reason"]))
+        elif closure.planned_unit_count(planned, quick or kind == "quick") is None and done_at is None:
+            self.assertFalse(res["closed"])  # an unknown planned count and no Done row never reads done
+        self.assertEqual(res["waiting_reason"] == "between_units",
+                         kind != "investigate" and base["closed"] and not res["closed"])
+
+    @BOUNDED
+    @given(cards=st.lists(RETRY_CARD, max_size=8), merged=st.lists(st.integers(1, 3), max_size=3),
+           kind=st.sampled_from([None, "feature", "quick", "investigate"]), report=st.booleans(),
+           planned=st.one_of(st.none(), st.integers(0, 3)), held=st.booleans(),
+           units=st.lists(st.sampled_from(["merged", "closed", "open", "unknown"]), max_size=3))
+    def test_manual_done_succeeds_only_when_the_closure_rule_then_closes(
+            self, cards: list[dict[str, Any]], merged: list[int], kind: Any, report: bool, planned: Any, held: bool,
+            units: list[str]) -> None:
+        tasks = [{**t, "created_at": 100.0} for t in _retry_inputs(cards)[0]]
+        marks = {"marked_done_at": 200.0, "marked_done_id": "d_1", "card_ids": ["c0", "c1"]} if held else None
+        inputs = {"mode": kind, "cards": tasks, "merged_prs": [{"repo": "a/b", "number": n} for n in merged],
+                  "planned_units": planned, "marks": marks, "report_exists": report}
+        started = [{"key": f"u{i}", "state": state} for i, state in enumerate(units)]
+        res = closure.manual_done_decision(inputs, started, 300.0)
+        self.assertIn(res["action"], ("refuse", "already_done", "write"))
+        if res["action"] == "refuse":
+            self.assertTrue(res["error"])
+            return
+        self.assertIsNone(closure.manual_done_refusal(tasks, started))
+        row = {"marked_done_at": 300.0, "marked_done_id": "d_2", "card_ids": res["card_ids"]}
+        after = {**inputs, "marks": row} if res["action"] == "write" else inputs
+        self.assertIs(closure.workstream_closure(**after)["closed"], True)  # every success is served done
+        again = closure.manual_done_decision(after, started, 301.0)
+        self.assertEqual(again["action"], "already_done")  # idempotent: a repeat never writes a second row
 
 
 def _load_formal_tool() -> types.ModuleType:

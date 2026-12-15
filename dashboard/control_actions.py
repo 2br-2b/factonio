@@ -1,4 +1,5 @@
-"""Confirmation-gated control actions: workstream archive, harness audit / approval, panel and arena evaluation."""
+"""Confirmation-gated control actions: workstream archive and Done, harness audit / approval, panel and arena
+evaluation."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ _harness = importlib.import_module(f"{bootstrap.PKG_NAME}.harness")
 _orchestrator = importlib.import_module(f"{bootstrap.PKG_NAME}.orchestrator")
 _projection_actions = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.actions")
 _repos = importlib.import_module(f"{bootstrap.PKG_NAME}.repos")
+_workstream_done = importlib.import_module(f"{bootstrap.PKG_NAME}.orchestrator.workstream_done")
 
 
 def _archive_status(res: dict[str, Any]) -> int:
@@ -55,6 +57,27 @@ def archive_workstream(workstream: str, payload: Any) -> Any:
         detail = "kanban.db unreadable"
     else:
         detail = res.get("error") or "archive failed"
+    raise HTTPException(status_code=code, detail=validation.scrub_public(detail))
+
+
+def mark_workstream_done(workstream: str, payload: Any) -> Any:
+    """`POST /workstreams/{workstream}/done`: the owner's manual Done (`orchestrator.workstream_done`, actor human)."""
+    workstream = validation.validate_workstream_slug(workstream)
+    body = validation.require_json_object(payload)
+    validation.reject_unknown_keys(body, ("confirmed", "why", "idempotency_key"))
+    validation.require_confirmed(body)
+    why = validation.require_clean_str(body, "why", max_len=_workstream_done.WHY_MAX_CHARS)
+    key = validation.require_clean_str(body, "idempotency_key")
+    res = _workstream_done.mark_workstream_done(workstream, why=why, actor="human", idempotency_key=key)
+    code = _archive_status(res)
+    if code == 200:
+        return validation.scrub_public({k: res[k] for k in ("ok", "done", "already_done", "decision_id")})
+    if code == 409:
+        detail: Any = {"ok": False, "code": "conflict", "refused": True, "error": res.get("error"),
+                       "message": res.get("error"), "live_card_ids": res.get("live_card_ids") or [],
+                       "open_unit_keys": res.get("open_unit_keys") or []}
+    else:
+        detail = "a Factonio store is unreadable" if code == 503 else res.get("error") or "Done failed"
     raise HTTPException(status_code=code, detail=validation.scrub_public(detail))
 
 

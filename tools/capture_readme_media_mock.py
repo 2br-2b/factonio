@@ -114,8 +114,8 @@ const V2_UNIT = { key: 'pr:352', title: 'v2 client foundation', state: 'gate_wai
   change: V2_CHANGE, featured_stage: 'merge_gate', status_line: 'Land #352', active_seconds: 4300, live_anchors_ms: [],
   need: { item_id: V2_LAND_ID, kind: 'land_change' } };
 const V2_SUMMARY = {
-  workstream: V2_WS, title: 'UI-v2 Wave 2: thin desktop UI', repo: V2_REPO, mode: 'feature', status: 'needs_you', status_label: 'Needs you', tone: 'warn',
-  framing: { define: 'done', design: 'done' }, planned_units: 7, done_units: 1, running_count: 1, needs_you_count: 2, active: true, audit_count: 1,
+  workstream: V2_WS, title: 'UI-v2 Wave 2: thin desktop UI', repo: V2_REPO, mode: 'feature', status: 'needs_you', status_label: 'Needs you', status_reason: null,
+  tone: 'warn', framing: { define: 'done', design: 'done' }, planned_units: 7, done_units: 1, running_count: 1, needs_you_count: 2, active: true, audit_count: 1,
   latest_activity_ms: V2_NOW - 600000, created_ms: V2_NOW - 86400000, version: 'w1', human_decision_count: 3,
   framing_steps: framingSteps({ define: 'done', design: 'done' }),
   needs: [{ item_id: V2_LAND_ID, kind: 'land_change', title: 'PR #352 is ready to land', unit_key: 'pr:352' },
@@ -358,8 +358,8 @@ export const railUnit = (key, title, state, spine, { live = 60, ...o } = {}) => 
   live_anchors_ms: state === 'running' ? [V2_NOW - live * 1000] : [], need: null, ...o });
 export const railWs = (workstream, title, status, units, o = {}) => {
   const framing = o.framing ?? { define: 'done', design: 'done' };
-  return { workstream, title, repo: V2_REPO, mode: 'feature', status, status_label: RAIL_LABEL[status], tone: RAIL_TONE[status],
-    framing, planned_units: units.length, done_units: units.filter(u => u.state === 'merged').length,
+  return { workstream, title, repo: V2_REPO, mode: 'feature', status, status_label: RAIL_LABEL[status], status_reason: null,
+    tone: RAIL_TONE[status], framing, planned_units: units.length, done_units: units.filter(u => u.state === 'merged').length,
     running_count: units.filter(u => u.state === 'running').length, needs_you_count: 0, active: status !== 'done', audit_count: 0, latest_activity_ms: V2_NOW - 60000,
     created_ms: V2_NOW - 86400000, version: `rw-${workstream}`, human_decision_count: 0, framing_steps: framingSteps(framing),
     needs: [], framing_need: null, framing_active: null, in_session: null, units, ...o };

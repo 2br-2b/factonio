@@ -97,6 +97,7 @@ from .decisions import (
     workstream_modes_from_trail as workstream_modes_from_trail,
     workstream_repos_from_trail as workstream_repos_from_trail,
 )
+from .closure_marks import workstream_closure_marks_from_trail as workstream_closure_marks_from_trail
 from .gate_snapshots import (
     MAX_GATE_CHECKS as MAX_GATE_CHECKS,
     PENDING_TTL_S as PENDING_TTL_S,
@@ -262,6 +263,7 @@ __all__ = [
     "trail_writable",
     "validate_user_decision",
     "workstream_column",
+    "workstream_closure_marks_from_trail",
     "workstream_modes_from_trail",
     "workstream_repos_from_trail",
 ]

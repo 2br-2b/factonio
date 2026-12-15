@@ -28,6 +28,7 @@ provides_tools:
   - factonio_spawn_build
   - factonio_spawn_verify
   - factonio_status
+  - factonio_mark_done
   - factonio_change_gate
   - factonio_land_change
   - factonio_publish_change

@@ -98,8 +98,7 @@ class AttentionSummaryV2(_Wire):
 
 
 class StatusResponse(_Wire):
-    """`GET /status`: status pill summary plus the backend's API version and capability manifest; ``attention`` is
-    the `GET /v2/inbox?scope=global` summary (``null`` while a store it reads is unreadable)."""
+    """`GET /status`: status pill, API version, capabilities and the global inbox summary (null: store unreadable)."""
 
     ok: bool
     repos_count: int
@@ -390,8 +389,7 @@ class OtlpEndpointV2(_Wire):
 
 
 class TelemetryPolicyV2(_Wire):
-    """Trace export (OTLP), server-resolved and fail-closed: never a file path, an invalid endpoint or a header; only
-    the number of auth headers the env configures."""
+    """Trace export (OTLP), server-resolved, fail-closed: never a file path, bad endpoint or header (only a count)."""
 
     otlp_export: PolicyFieldV2
     otlp_endpoint: OtlpEndpointV2
@@ -670,8 +668,7 @@ class _UnitFieldsV2(_Wire):
 
 
 class UnitSummaryV2(_UnitFieldsV2):
-    """A unit row of a workstream summary: ``spine`` is its 4 stage statuses, Build .. Merge Gate; ``badge`` /
-    ``tone`` / ``change`` / ``featured_stage`` are the unit detail's own."""
+    """A workstream summary's unit row: ``spine`` = its 4 stage statuses (Build .. Merge Gate); the rest as detail."""
 
     status_line: str  # the served phase sentence (non-blank, <= 80 chars)
     active_seconds: Optional[int]  # the detail's timers: live = active_seconds + sum((now - a) / 1000); null: no clock
@@ -684,9 +681,11 @@ class UnitSummaryV2(_UnitFieldsV2):
         return self
 
 
-def _check_workstream(status: str, tone: str, counts: tuple[Optional[int], ...]) -> None:
+def _check_workstream(status: str, tone: str, counts: tuple[Optional[int], ...], reason: Optional[str]) -> None:
     if _STATUS_TONE[status] != tone:
         raise ValueError("tone must be the status tone")
+    if reason is not None and (status != "waiting" or not reason.strip() or any(ord(ch) < 32 for ch in reason)):
+        raise ValueError("status_reason must be one line of text, set only on a waiting workstream")
     for value in counts:
         _non_negative(value, "counts and timestamps")
 
@@ -700,6 +699,7 @@ class _WorkstreamFieldsV2(_Wire):
     mode: Optional[str]
     status: WorkstreamStatusV2
     status_label: str
+    status_reason: Optional[str] = Field(max_length=80)  # why a ``waiting`` workstream waits (``Between units``)
     tone: ToneV2
     framing: FramingV2
     planned_units: Optional[int]
@@ -717,7 +717,7 @@ class _WorkstreamFieldsV2(_Wire):
     @model_validator(mode="after")
     def _workstream_consistent(self) -> "_WorkstreamFieldsV2":
         _check_workstream(self.status, self.tone, (self.planned_units, self.done_units, self.running_count,
-                                                   self.needs_you_count, self.latest_activity_ms, self.created_ms))
+                          self.needs_you_count, self.latest_activity_ms, self.created_ms), self.status_reason)
         _non_blank(self.title, "title")
         if [s.phase for s in self.framing_steps] != ["define", "design"]:
             raise ValueError("framing_steps must be the define and design steps, in order")

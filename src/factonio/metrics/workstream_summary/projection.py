@@ -233,7 +233,7 @@ def attention_subtitle(scope: Scope, state: str, units: Sequence[Mapping[str, An
 
 # Opt-in meta fields copied verbatim from `GET /cards` ``workstreams[workstream]`` (``mode`` is projected explicitly).
 _META_FIELDS = ("read_only", "report_exists", "planned_units", "max_retries", "closed", "closed_reason",
-                "merged_prs")
+                "waiting_reason", "merged_prs")
 
 
 def _latest_activity(cards: Sequence[Card]) -> float:

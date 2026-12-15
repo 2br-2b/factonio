@@ -488,9 +488,9 @@ class TestDefinePlannedUnits(unittest.TestCase):
     """`workstreams[workstream].planned_units`: latest done canonical Define run, fail closed to ``None``."""
 
     def _planned(self, *cards: tuple[dict, list], mode: Any = "feature") -> Any:
-        from factonio.metrics.cards import _define_planned_units
+        from factonio.metrics.cards import define_planned_units
 
-        return _define_planned_units(_snapshot(*cards), mode)
+        return define_planned_units(_snapshot(*cards), mode)
 
     def test_positive_int_from_latest_run_metadata(self):
         self.assertEqual(self._planned(_define("t_d", {"planned_units": 3}, runs=2)), 3)
@@ -506,11 +506,11 @@ class TestDefinePlannedUnits(unittest.TestCase):
         self.assertIsNone(self._planned(_define("t_d", {"planned_units": 2}, runs=0)))
 
     def test_investigate_unreadable_and_no_define_return_none(self):
-        from factonio.metrics.cards import _define_planned_units
+        from factonio.metrics.cards import define_planned_units
 
         good = _define("t_d", {"planned_units": 2})
         self.assertIsNone(self._planned(good, mode="investigate"))
-        self.assertIsNone(_define_planned_units(None, "feature"))
+        self.assertIsNone(define_planned_units(None, "feature"))
         build = ({"id": "t_b", "title": "[build] x", "status": "done", "skills": '["factonio:build"]'},
                  [{"metadata": {"planned_units": 4}}])
         self.assertIsNone(self._planned(build))

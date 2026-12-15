@@ -204,21 +204,29 @@ NEEDS_YOU_KINDS: tuple[str, ...] = ("reply_blocked", "approve_design", "publish_
 
 
 def workstream_status(summary: Mapping[str, Any], units: Sequence[Mapping[str, Any]], needs: Mapping[str, int]) -> str:
-    """5-state status, highest first: ``needs_you`` (a live human gate of `needs_you_counts`: reply, design awaiting,
-    publish, land-ready or an enabled countersign of an open Change) > ``attention`` (unresolved reject / block /
-    inconclusive or a held unit) > ``in_progress`` (a running card or live check) > ``waiting`` (CI wait, queued,
-    planned units not spawned, defined-only) > ``done``."""
+    """5-state status: ``done`` whenever the one closure rule (`metrics.workstream_closure.workstream_closure`) holds,
+    so a standing Done outranks historical rejections (a new or live card reopens it); otherwise, highest first,
+    ``needs_you`` (a live human gate of `needs_you_counts`: reply, design awaiting, publish, land-ready or an enabled
+    countersign of an open Change) > ``attention`` (unresolved reject / block / inconclusive or a held unit) >
+    ``in_progress`` (a running card or live check) > ``waiting`` (between units, CI wait, queued, defined-only)."""
+    if summary["closed"]:
+        return "done"
     if any(needs.get(k) for k in NEEDS_YOU_KINDS):
         return "needs_you"
     if summary["state"] == "attention":
         return "attention"
     if summary["running_count"] or summary["has_live_checks"] or any(u["state"] == "running" for u in units):
         return "in_progress"
-    planned = summary.get("planned_units")
-    unplanned = type(planned) is int and planned > len(units)
-    if summary["closed"] or (units and summary["state"] == "completed" and not unplanned):
-        return "done"
     return "waiting"
+
+
+# Served ``status_reason`` of a ``waiting`` workstream, keyed by the closure's ``waiting_reason``.
+STATUS_REASONS: dict[str, str] = {"between_units": "Between units"}
+
+
+def status_reason(status: str, summary: Mapping[str, Any]) -> Optional[str]:
+    """The one-line reason a ``waiting`` workstream waits, else ``None``."""
+    return STATUS_REASONS.get(str(summary.get("waiting_reason"))) if status == "waiting" else None
 
 
 def _arena_view(arena: Mapping[str, Any], roots: Sequence[str] = ()) -> Optional[dict[str, Any]]:
@@ -414,8 +422,8 @@ def project_view(facts: WorkstreamFacts) -> WorkstreamView:
                                   facts.host_roots),
         "repo": served_text(summary["repo"], roots=facts.host_roots),
         "mode": served_text(summary["mode"], 40, facts.host_roots), "status": status,
-        "status_label": STATUS_LABELS[status], "tone": STATUS_TONES[status], "framing": summary["framing"],
-        "units": [_unit_detail(u, facts, panels) for u in unit_rows],
+        "status_label": STATUS_LABELS[status], "status_reason": status_reason(status, summary),
+        "tone": STATUS_TONES[status], "framing": summary["framing"], "units": [_unit_detail(u, facts, panels) for u in unit_rows],
         "planned_units": planned if type(planned) is int and planned >= 0 else None,
         "done_units": sum(1 for u in units if u["is_complete"] or u["merged"] or u["state"] in _DONE_STATES),
         "running_count": int(summary["running_count"]), "needs_you_count": sum(needs.values()),
@@ -446,7 +454,7 @@ def _framing_raw(facts: WorkstreamFacts, unit_rows: Sequence[Mapping[str, Any]])
 
 
 SUMMARY_KEYS: tuple[str, ...] = (
-    "workstream", "title", "repo", "mode", "status", "status_label", "tone", "framing", "planned_units", "done_units",
+    "workstream", "title", "repo", "mode", "status", "status_label", "status_reason", "tone", "framing", "planned_units", "done_units",
     "running_count", "needs_you_count", "active", "audit_count", "latest_activity_ms", "created_ms", "version",
     "human_decision_count", "framing_steps",
 )

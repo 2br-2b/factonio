@@ -878,7 +878,8 @@ def _seed_mode_cards(db_path: Path, now_ts: float, report: Path) -> None:
 # Additive fail-closed enrichment: no registered repo and no merged `merge_pr` rows.
 _UNENRICHED = {
     "repo": None, "max_retries": None, "merged_prs": [], "mechanical_verifications": [],
-    "closed": False, "closed_reason": None, "units": {}, "planned_units": None, "governing_trail": [], "change_gates": [],
+    "closed": False, "closed_reason": None, "waiting_reason": None, "units": {}, "planned_units": None,
+    "governing_trail": [], "change_gates": [],
     # Opt-in `summaries.db` fields: empty while no summary row exists.
     "display_name": None, "unit_names": {}, "panel_summaries": {}, "gate_summaries": {},
 }
@@ -3057,7 +3058,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
             )
             self.assertEqual((ws["closed"], ws["closed_reason"]), (False, None))
 
-    def test_closed_when_every_unit_merged_and_nothing_active(self):
+    def test_between_units_when_every_unit_merged_and_the_planned_count_is_unknown(self):
         from factonio import metrics
 
         now = time.time()
@@ -3073,7 +3074,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
             self.assertEqual((ws["closed"], ws["closed_reason"]), (False, None))  # PR 9 not merged yet
             self._merge(9)
             ws = metrics.thread_cards(db, workstream="ws-u")["workstreams"]["ws-u"]
-            self.assertEqual((ws["closed"], ws["closed_reason"]), (True, "all_units_merged"))
+            self.assertEqual((ws["closed"], ws["closed_reason"], ws["waiting_reason"]), (False, None, "between_units"))
             self.assertEqual(ws["units"]["auth"]["retries"], 0)
 
     def test_no_stamps_no_units_and_read_only(self):
@@ -3106,7 +3107,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
                     ws = metrics.thread_cards(db, workstream="ws-u")["workstreams"]["ws-u"]
                     self.assertEqual((ws["closed"], ws["closed_reason"], ws["units"]), (False, None, {}))
             ws = metrics.thread_cards(db, workstream="ws-u")["workstreams"]["ws-u"]
-            self.assertEqual((ws["closed"], ws["closed_reason"]), (True, "all_units_merged"))
+            self.assertEqual((ws["closed"], ws["waiting_reason"]), (False, "between_units"))
 
     def test_closure_and_merges_independent_of_card_page(self):
         from factonio import metrics, trail
@@ -3128,7 +3129,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
                     out = metrics.thread_cards(db, workstream="ws-u", limit=limit)
                     self.assertEqual(len(out["cards"]), min(limit, 3))
                     ws = out["workstreams"]["ws-u"]
-                    self.assertEqual((ws["closed"], ws["closed_reason"]), (True, "all_units_merged"))
+                    self.assertEqual((ws["closed"], ws["waiting_reason"]), (False, "between_units"))
                     self.assertEqual(sorted(ws["merged_prs"], key=lambda m: m["number"]), expected)
                     self.assertEqual(set(ws["units"]), {"auth", "billing", "search"})
 

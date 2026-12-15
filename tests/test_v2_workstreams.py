@@ -234,7 +234,7 @@ class TestStatusAndActions(unittest.TestCase):
 
     def test_an_open_audit_finding_never_needs_you_and_is_served_as_audit_count(self):
         audit = [{"id": "d_1", "workstream": "ws-a"}, {"id": "d_2", "workstream": "ws-a"}]
-        merged = {"merged_prs": [{"repo": "acme/api", "number": 7}]}
+        merged = {"merged_prs": [{"repo": "acme/api", "number": 7}], "closed": True}  # closure: planned count reached
         for cards, meta in (([_card("t_b", "build", "done", T0, pr=_pr())], {}), (_verified_pr_unit(), merged)):
             clean = ws.project_workstream(_facts(cards, meta=meta))
             detail = ws.project_workstream(_facts(cards, meta=meta, audit=audit))
@@ -266,11 +266,17 @@ class TestStatusAndActions(unittest.TestCase):
         self.assertEqual([a["kind"] for a in detail["actions"]], ["approve_design", "request_design_revision"])
         self.assertEqual((detail["status"], detail["needs_you_count"]), ("needs_you", 1))
 
-        merged = ws.project_workstream(_facts(_verified_pr_unit(), meta={"merged_prs": [{"repo": "acme/api",
-                                                                                         "number": 7}]}))
+        landed = {"merged_prs": [{"repo": "acme/api", "number": 7}]}
+        merged = ws.project_workstream(_facts(_verified_pr_unit(), meta={**landed, "closed": True}))
         unit = merged["units"][0]
-        self.assertEqual((merged["status"], unit["state"], unit["actions"], unit["spine"][-1], merged["done_units"]),
-                         ("done", "merged", [], "pass", 1))
+        self.assertEqual((merged["status"], merged["status_reason"], unit["state"], unit["actions"], unit["spine"][-1],
+                          merged["done_units"]), ("done", None, "merged", [], "pass", 1))
+        # Every unit merged but the closure is open (planned count not reached or unknown): waiting, between units.
+        between = ws.project_workstream(_facts(_verified_pr_unit(), meta={**landed, "waiting_reason": "between_units"}))
+        self.assertEqual((between["status"], between["status_label"], between["status_reason"]),
+                         ("waiting", ws.STATUS_LABELS["waiting"], "Between units"))
+        self.assertEqual(ws.summary_of(between, [])["status_reason"], "Between units")
+        _schemas().WorkstreamDetailResponse.model_validate(between)
 
     def test_a_merged_unit_serves_the_settled_merge_gate_without_changing_its_holds(self):
         landed = {"merged_prs": [{"repo": "acme/api", "number": 7}]}
@@ -1239,6 +1245,8 @@ class TestV2WorkstreamRoutes(unittest.TestCase):
         with _home() as home:
             pr_meta = {"repo": "omnim-ai/factonio", "pr_number": 152}
             _fixtures()[1]._insert_cards(home / "kanban.db", "ws-pr152", [
+                {"id": "t_d", "title": "[define] Plan", "status": "done", "skill": "factonio:define", "offset": -5,
+                 "meta": {"planned_units": 1}},
                 {"id": "t_i", "title": "[build] Retry 1", "status": "done", "skill": "factonio:build", "offset": 0,
                  "meta": pr_meta},
                 {"id": "t_c", "title": "[verify:code] #152", "status": "done", "skill": "factonio:verify-code",
@@ -1249,8 +1257,8 @@ class TestV2WorkstreamRoutes(unittest.TestCase):
             _, client = _client()
             detail = self._get(client, "/v2/workstreams/ws-pr152").json()
         unit = detail["units"][0]
-        self.assertEqual((detail["status"], unit["state"], unit["spine"][-1], unit["actions"]),
-                         ("done", "merged", "pass", []))
+        self.assertEqual((detail["status"], detail["status_reason"], unit["state"], unit["spine"][-1], unit["actions"]),
+                         ("done", None, "merged", "pass", []))
         self.assertEqual({k: unit["merge_gate"][k] for k in ("state", "head_sha", "cells", "snapshot_ms", "stale")},
                          {"state": "pass", "head_sha": None, "cells": [], "snapshot_ms": None, "stale": False})
         self.assertEqual([c["active_seconds"] for c in unit["rounds"][0]["cards"]], [5, 5])

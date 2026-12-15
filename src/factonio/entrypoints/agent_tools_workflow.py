@@ -7,6 +7,7 @@ from typing import Any
 from ..arena.arena import ARENA_TARGETS, evaluate_arena, spawn_arena
 from ..config.config import (
     DESIGN_PROVIDERS,
+    in_worker_context,
     GATE_VERIFY_ON_CI_POLICIES,
     check_cross_model_warning,
     list_repos,
@@ -24,6 +25,7 @@ from ..orchestrator import (
     start_workstream,
     workstream_status,
 )
+from ..orchestrator.workstream_done import mark_workstream_done
 from ..repos import AGENT_EDITABLE_REPO_FIELDS, add_repo, owner_only_fields_error, update_repo
 from ..foundation.vocabulary import FORGE_IDS
 from .agent_tools_common import (
@@ -549,4 +551,30 @@ STATUS_TOOL = ToolSpec(
         },
     },
     handler=tool_status,
+)
+
+
+def tool_mark_done(args: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    if in_worker_context(kwargs.get("plugin_ctx")):
+        raise PermissionError("factonio_mark_done is owner-only and refused in the factonio worker profile and Kanban "
+                              "worker runs; the owner runs `hermes factonio done`.")
+    return mark_workstream_done(args.get("workstream"), why=args.get("why"), actor="agent")
+
+
+MARK_DONE_TOOL = ToolSpec(
+    name="factonio_mark_done",
+    description=(
+        "Mark a Workstream Done by hand (one close_workstream Decision Trail row) when no further Unit is planned. "
+        "Refused while any Card is live or a started Unit's Change is neither merged nor closed; a repeat is "
+        "already_done. Owner and orchestrator sessions only."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "workstream": {"type": "string", "description": "Workstream slug."},
+            "why": {"type": "string", "description": "Optional rationale (at most 500 characters)."},
+        },
+        "required": ["workstream"],
+    },
+    handler=tool_mark_done,
 )

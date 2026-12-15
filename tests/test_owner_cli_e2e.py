@@ -238,6 +238,19 @@ class TestWorkerContextRefusal(unittest.TestCase):
             self.assertEqual((_tree(h.data), _tree(h.repo)), before)
             self.assertFalse((h.data / "trail.db").exists())
 
+    def test_a_worker_marker_or_ancestor_refuses_done_with_zero_mutations(self) -> None:
+        with _hermes() as h:
+            before = _tree(h.data)
+            runners: list[tuple[str, Any]] = [("env marker", lambda *argv: h.run(*argv, HERMES_KANBAN_TASK="t_probe"))]
+            if os.path.isdir("/proc"):
+                runners.append(("ancestor marker", h.via_worker_ancestor))
+            for name, run in runners:
+                code, res = run("done", "acme-svc-ws", "--why", "scope complete")
+                self.assertEqual((code, res["ok"]), (1, False), (name, res))
+                self.assertIn("owner-only", res["error"], name)
+            self.assertEqual(_tree(h.data), before)
+            self.assertFalse((h.data / "trail.db").exists())
+
     def test_ci_never_skips_the_owner_context_flows(self) -> None:
         ci = (PLUGIN_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn('FACTONIO_REQUIRE_OWNER_CLI_TESTS: "1"', ci)
@@ -256,6 +269,32 @@ class TestOwnerContextCli(unittest.TestCase):
         def git(*argv: str) -> str:
             return subprocess.run(["git", *argv], cwd=repo, capture_output=True, text=True, check=True).stdout
         return git("rev-parse", "HEAD"), git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+
+    def test_done_marks_a_between_units_workstream_done_once(self) -> None:
+        from factonio import trail
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        with _hermes() as h:
+            with connect_closing(db_path=h.home / "kanban.db") as conn:
+                conn.execute("INSERT INTO tasks (id, title, body, assignee, status, tenant, skills, created_at) VALUES "
+                             "('t_a', '[build] A', '', 'factonio', 'done', 'acme-svc-ws', '[\"factonio:build\"]', 100)")
+                conn.execute("INSERT INTO task_runs (task_id, profile, status, started_at, ended_at, outcome, metadata) "
+                             "VALUES ('t_a', 'factonio', 'completed', 100, 101, 'completed', ?)",
+                             (json.dumps({"pr_number": 5, "repo": "acme/svc"}),))
+                conn.commit()
+            db = h.data / "trail.db"
+            trail.log_decision("land_change", workstream="acme-svc-ws", repo_slug="acme/svc", phase="merge",
+                               evidence={"change_id": 5}, result="merged", db_path=db)
+            code, res = h.run("done", "acme-svc-ws", "--why", "No more units planned")
+            self.assertEqual((code, res["ok"], res["done"], res["already_done"]), (0, True, True, False), res)
+            code, again = h.run("done", "acme-svc-ws")
+            self.assertEqual((code, again["already_done"], again["decision_id"]), (0, True, res["decision_id"]), again)
+            rows = trail.query_decisions(workstream="acme-svc-ws", db_path=db)
+            done = [r for r in rows if r["decision"] == "close_workstream"]
+            self.assertEqual([(r["id"], r["actor"], r["why"]) for r in done],
+                             [(res["decision_id"], "cli", "No more units planned")])
+            code, missing = h.run("done", "acme-svc-none")
+            self.assertEqual((code, missing["ok"], missing["not_found"]), (1, False, True), missing)
 
     def test_specialist_policy_set_list_and_remove(self) -> None:
         with _hermes() as h:

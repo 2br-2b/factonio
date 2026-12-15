@@ -88,7 +88,8 @@ def _merged(number: int, workstream: str = WS) -> None:
 
 
 def _closed_delivery_ws() -> None:
-    _seed([("t_done", "[implement] Unit A", WS, "done", {"pr_number": 5, "repo": REPO})])
+    _seed([("t_plan", "[define] Plan", WS, "done", {"planned_units": 1}),
+           ("t_done", "[implement] Unit A", WS, "done", {"pr_number": 5, "repo": REPO})])
     _merged(5)
 
 
@@ -142,9 +143,12 @@ class TestWorkstreamClosureStatus(unittest.TestCase):
             st = workstream_closure_status(WS)
             self.assertEqual((st["ok"], st["closed"], st["units_total"], st["merged_units"]), (True, False, 2, 1))
             _merged(6)
+            st = workstream_closure_status(WS)  # no planned count: between units, never closed by inference
+            self.assertEqual((st["closed"], st["reason"], st["waiting_reason"]), (False, None, "between_units"))
+            _seed([("t_plan", "[define] Plan", WS, "done", {"planned_units": 2})])
             st = workstream_closure_status(WS)
-            self.assertEqual((st["closed"], st["reason"], st["closed_reason"]), (True, "all_units_merged",
-                                                                                 "all_units_merged"))
+            self.assertEqual((st["closed"], st["reason"], st["closed_reason"]), (True, "planned_units_merged",
+                                                                                 "planned_units_merged"))
             _seed([("t_c", "[implement] C", WS, "running", None)])
             st = workstream_closure_status(WS)
             self.assertEqual((st["closed"], st["active_cards"]), (False, 1))
@@ -302,10 +306,10 @@ class TestSpawnImplementationGuards(unittest.TestCase):
         with isolated_hermes_home() as home:
             _register(home)
             _closed_delivery_ws()
-            with self.assertRaisesRegex(ValueError, r"is closed \(all_units_merged\).*factonio_start.*"
+            with self.assertRaisesRegex(ValueError, r"is closed \(planned_units_merged\).*factonio_start.*"
                                                     r"allow_closed_workstream=True"):
                 spawn_build_card(REPO, WS, "Late", "Late unit")
-            self.assertEqual(set(_tasks()), {"t_done"})
+            self.assertEqual(set(_tasks()), {"t_plan", "t_done"})
             self.assertEqual(_rows("spawn_build"), [])
             self.assertFalse((get_root_hermes_home_path() / "plugin-data" / "factonio" / "runs" / WS).exists())
             res = spawn_build_card(REPO, WS, "Late", "Late unit", allow_closed_workstream=True)
@@ -342,7 +346,7 @@ class TestSpawnDesignGuard(unittest.TestCase):
                     spawn_design_card(REPO, WS, allow_closed_workstream=bad)
             with self.assertRaisesRegex(ValueError, "is closed"):
                 spawn_design_card(REPO, WS, title="Late design")
-            self.assertEqual(set(_tasks()), {"t_done"})
+            self.assertEqual(set(_tasks()), {"t_plan", "t_done"})
             self.assertFalse((get_root_hermes_home_path() / "plugin-data" / "factonio" / "runs" / WS).exists())
             self.assertEqual(_rows("spawn_design"), [])
             res = spawn_design_card(REPO, WS, title="Late design", allow_closed_workstream=True)
@@ -668,7 +672,7 @@ class TestSpawnSerialization(unittest.TestCase):
                              first["task_id"])
             with self.assertRaisesRegex(ValueError, "is closed"):
                 spawn_design_card(REPO, WS, title="Design", idempotency_key="d2")
-            self.assertEqual(set(_tasks()), {first["task_id"], "t_done"})
+            self.assertEqual(set(_tasks()), {first["task_id"], "t_plan", "t_done"})
 
 
 class TestWorkstreamSlugAndShellQuoting(unittest.TestCase):
