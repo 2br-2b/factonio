@@ -503,7 +503,7 @@ class TestRejection(unittest.TestCase):
 
 class TestStoreControls(unittest.TestCase):
     """`sidebar_history_probe.py controls` on a synthetic home: restart parity, changed history and rejection, in ~70
-    probe children. Kept out of `test_journey_dogfood` (the heaviest CI shard target) so they run on another worker."""
+    probe children. A class of its own so `tools/run_tests.py` shards it apart from the other store tests."""
 
     @classmethod
     def setUpClass(cls) -> None:

@@ -6,7 +6,9 @@ bounded worker pool, scheduling the slowest targets first so wall-clock time app
 critical-path target instead of the serial sum. The oversized modules in ``_EXPAND_MODULES`` are
 split into one ``tests.<mod>.<TestCase>`` target per class (via ``unittest.TestLoader`` in one
 clean-room subprocess), falling back to the whole module whenever the split cannot be proven to
-cover exactly the same tests.
+cover exactly the same tests; with ``--shard`` any such fallback is an error (exit 2) instead, so every
+shard partitions the identical target list. ``--shard I/N`` balances the measured seconds of ``tools/test_durations.json``
+over the N shards (greedy longest-first); refresh it from the CI shard logs' ``-v`` lines when they drift.
 
 Always sets ``PYTHONDONTWRITEBYTECODE=1``, unsets ``HERMES_DELEGATED_CHILD_CONTEXT``, gives every
 target a private ``TMPDIR`` (removed afterwards), and puts the checkout's ``src/`` directory on
@@ -28,6 +30,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -65,6 +68,8 @@ _PRIORITY_RANK: dict[str, int] = {name: idx for idx, name in enumerate(_PRIORITY
 
 # Modules large enough to dominate a worker or CI shard on their own; split per TestCase class.
 _EXPAND_MODULES: frozenset[str] = frozenset({
+    "tests.test_journey_dogfood",
+    "tests.test_projection_store",
     "tests.test_mechanical_checks",
     "tests.test_mechanical_verify_gate",
     "tests.test_harness_gates_and_baselines",
@@ -72,34 +77,11 @@ _EXPAND_MODULES: frozenset[str] = frozenset({
     "tests.test_watchdog_metrics_api",
 })
 
-# Heaviest targets first, in descending order of mean measured seconds (4 workers pinned to 4 CPUs), so
-# the snake split of --shard I/N spreads them evenly; the rest follow by estimated weight in order_targets.
-_PRIORITY_TARGETS: tuple[str, ...] = (
-    "tests.test_journey_dogfood",
-    "tests.test_worktree_audit",
-    "tests.test_formal_verification",
-    "tests.test_trail",
-    "tests.test_arena",
-    "tests.test_code_health_and_profiles",
-    "tests.test_generated_drift_restack",
-    "tests.test_metrics_history",
-    "tests.test_recall_and_principles",
-    "tests.test_pr_gate_and_git",
-    "tests.test_mutation_and_sensitivity",
-    "tests.test_publish_pr",
-    "tests.test_issue_intake",
-    "tests.test_mutation_hardening",
-    "tests.test_harness_gates_and_baselines.TestFrozenBaselinesAreRegularFiles",
-    "tests.test_harness_gates_and_baselines.TestVisualDiffByteIdenticalCommandAndMaxDiff",
-    "tests.test_mechanical_checks.TestMechanicalChecksMetricsTargetMatching",
-    "tests.test_summary_triggers",
-    "tests.test_mechanical_verify_setup_command",
-    "tests.test_orchestrator_unit_guards",
-    "tests.test_mechanical_verify_gate.TestSpawnGate",
-    "tests.test_mechanical_verify_gate.TestRunMechanicalVerify",
-    "tests.test_mechanical_verify_gate.TestRunMechanicalVerifyLocal",
-)
-_PRIORITY_TARGET_RANK: dict[str, int] = {name: idx for idx, name in enumerate(_PRIORITY_TARGETS)}
+# Measured seconds per target (median of CI `-v` shard logs, under coverage on 4-core runners). Targets
+# missing from it are estimated: a class target pro-rates its module's entry by test count, anything else
+# weighs its file size at _BYTES_PER_SECOND (about the median CI ratio).
+DURATIONS_FILE = Path(__file__).resolve().with_name("test_durations.json")
+_BYTES_PER_SECOND = 3000
 _EXPAND_TIMEOUT_S = 120
 
 # Pinned packages tests run via `npx --yes`. Concurrent cold installs of one package race on the same
@@ -108,15 +90,15 @@ _NPX_PACKAGES: tuple[str, ...] = ("@informalsystems/quint@0.35.0", "jscpd@4.0.5"
 _NPX_WARM_TIMEOUT_S = 600
 
 # Runs inside the clean-room subprocess: argv = [out_json_path, json_module_list]. A module maps to
-# its per-class targets, or to null (run whole) when it defines load_tests, has no classes, fails to
-# import/load, or its class counts do not sum to loadTestsFromModule's count.
+# its per-class targets, or to a reason string (run whole) when it defines load_tests, has no classes,
+# fails to import/load, or its class counts do not sum to loadTestsFromModule's count.
 _EXPAND_SCRIPT = """
 import importlib, json, sys, unittest
 loader = unittest.TestLoader()
 def expand(name):
     mod = importlib.import_module(name)
     if callable(getattr(mod, "load_tests", None)):
-        return None
+        return "defines load_tests"
     full = loader.loadTestsFromModule(mod).countTestCases()
     seen, out = set(), []
     for attr in dir(mod):
@@ -126,15 +108,17 @@ def expand(name):
             cnt = loader.loadTestsFromTestCase(obj).countTestCases()
             if cnt > 0:
                 out.append([name + "." + attr, cnt])
-    if full <= 0 or not out or sum(c for _, c in out) != full:
-        return None
+    if full <= 0 or not out:
+        return "no tests in TestCase classes"
+    if sum(c for _, c in out) != full:
+        return f"class tests {sum(c for _, c in out)} != module tests {full}"
     return out
 result = {}
 for name in json.loads(sys.argv[2]):
     try:
         result[name] = expand(name)
-    except Exception:
-        result[name] = None
+    except Exception as exc:
+        result[name] = f"{type(exc).__name__}: {exc}"[:300]
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
     json.dump(result, fh)
 """
@@ -198,15 +182,21 @@ def parse_shard(spec: str) -> tuple[int, int]:
     return index, count
 
 
-def shard_modules(modules: list[str], index: int, count: int) -> list[str]:
-    """Deterministically assign heaviest-first ``modules`` to shard ``index`` of ``count`` (snake order)."""
-    target = index - 1
+def shard_modules(targets: list[str], index: int, count: int, seconds: Optional[dict[str, float]] = None) -> list[str]:
+    """Targets of 1-based shard ``index`` of ``count``: a greedy longest-first split by ``seconds``.
+
+    Each target of heaviest-first ``targets`` goes to the shard with the least assigned seconds, ties
+    broken by fewer targets, then the lower shard, so the split is deterministic and without weights
+    (or with equal ones) reduces to round-robin. The shard keeps the input order.
+    """
+    weights = seconds or {}
+    loads = [(0.0, 0)] * count
     selected: list[str] = []
-    for pos, mod in enumerate(modules):
-        row, col = divmod(pos, count)
-        bucket = col if row % 2 == 0 else (count - 1 - col)
-        if bucket == target:
-            selected.append(mod)
+    for target in targets:
+        bucket = min(range(count), key=lambda b: (loads[b], b))
+        loads[bucket] = (loads[bucket][0] + weights.get(target, 0.0), loads[bucket][1] + 1)
+        if bucket == index - 1:
+            selected.append(target)
     return selected
 
 
@@ -225,28 +215,52 @@ def discover_modules(root: Path, requested: Optional[list[str]] = None) -> list[
     return sorted(modules, key=lambda m: _sort_key(root, m))
 
 
-def order_targets(targets: list[str], sizes: dict[str, int], test_counts: dict[str, int]) -> list[str]:
-    """Order de-duplicated ``targets`` heaviest-first: known-slow priority targets, then by weight.
+def load_durations(path: Path = DURATIONS_FILE) -> dict[str, float]:
+    """Read the ``{"seconds": {target: seconds}}`` timing table; raise ValueError on any malformed entry."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Unreadable test duration table {path}: {exc}") from exc
+    table = raw.get("seconds") if isinstance(raw, dict) else None
+    if not isinstance(table, dict):
+        raise ValueError(f"Test duration table {path} needs a 'seconds' object")
+    seconds: dict[str, float] = {}
+    for name, secs in table.items():
+        try:
+            value = float(secs) if type(secs) in (int, float) else math.nan
+        except OverflowError:
+            value = math.nan
+        if not (_MODULE_RE.fullmatch(name) and math.isfinite(value) and value >= 0):
+            raise ValueError(f"Invalid test duration entry in {path}: {name!r}")
+        seconds[name] = value
+    return seconds
 
-    An unexpanded module weighs its file size (``sizes[module]``); an expanded class target weighs its
-    module's size pro-rated by its share of that module's tests, so classes and modules compare in one
-    unit. Ties break on the target name, keeping the order (and every ``--shard`` split) deterministic.
-    """
-    unique = list(dict.fromkeys(targets))
+
+def estimate_seconds(
+    targets: list[str], sizes: dict[str, int], test_counts: dict[str, int], table: dict[str, float],
+) -> dict[str, float]:
+    """Seconds per target: its ``table`` entry, else its module's entry (or file size at ``_BYTES_PER_SECOND``),
+    pro-rated for a class target ``test_counts`` lists by its share of that module's listed tests."""
     totals: dict[str, int] = {}
-    for target in unique:
+    for target in dict.fromkeys(targets):
         if target in test_counts:
             module = target.rsplit(".", 1)[0]
             totals[module] = totals.get(module, 0) + test_counts[target]
 
-    def weight(target: str) -> int:
-        if target not in test_counts:
-            return sizes.get(target, 0)
-        module = target.rsplit(".", 1)[0]
-        return sizes.get(module, 0) * test_counts[target] // max(totals[module], 1)
+    def seconds(target: str) -> float:
+        if target in table:
+            return table[target]
+        module = target.rsplit(".", 1)[0] if target in test_counts else target
+        whole = table.get(module, sizes.get(module, 0) / _BYTES_PER_SECOND)
+        return whole * test_counts[target] / max(totals[module], 1) if target in test_counts else whole
 
-    fallback = len(_PRIORITY_TARGETS)
-    return sorted(unique, key=lambda t: (_PRIORITY_TARGET_RANK.get(t, fallback), -weight(t), t))
+    return {target: seconds(target) for target in targets}
+
+
+def order_targets(targets: list[str], seconds: dict[str, float]) -> list[str]:
+    """De-duplicated ``targets`` heaviest-first by ``seconds`` (missing: 0), ties broken on the name, so the
+    order (and every ``--shard`` split) is deterministic."""
+    return sorted(dict.fromkeys(targets), key=lambda t: (-seconds.get(t, 0.0), t))
 
 
 def coverage_data_file(coverage_dir: Path, target: str) -> Path:
@@ -279,8 +293,8 @@ def _parse_expansion(payload: object, module: str) -> Optional[list[tuple[str, i
     return parsed
 
 
-def _load_expansion(root: Path, modules: list[str], python_exe: str) -> object:
-    """Run the TestLoader script once in a clean-room subprocess; ``None`` on any failure."""
+def _load_expansion(root: Path, modules: list[str], python_exe: str) -> tuple[object, str]:
+    """Run the TestLoader script once in a clean-room subprocess: ``(payload, "")``, or ``(None, reason)`` on failure."""
     with tempfile.TemporaryDirectory(prefix="factonio-test-expand-") as tmp:
         out_path = Path(tmp) / "expansion.json"
         try:
@@ -290,27 +304,36 @@ def _load_expansion(root: Path, modules: list[str], python_exe: str) -> object:
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=_EXPAND_TIMEOUT_S, check=False,
             )
             if proc.returncode != 0:
-                return None
-            return json.loads(out_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None
+                return None, f"loader exited {proc.returncode}"
+            return json.loads(out_path.read_text(encoding="utf-8")), ""
+        except subprocess.TimeoutExpired:
+            return None, f"loader timed out after {_EXPAND_TIMEOUT_S}s"
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return None, f"loader failed: {type(exc).__name__}"
 
 
 def expand_targets(
-    root: Path, modules: list[str], *, python_exe: str = sys.executable,
+    root: Path, modules: list[str], *, python_exe: str = sys.executable, strict: bool = False,
 ) -> tuple[list[str], dict[str, int]]:
     """Split ``_EXPAND_MODULES`` members of ``modules`` into per-class targets.
 
     Returns ``(targets, test_counts)`` where ``test_counts`` maps each class target to its test count.
-    Any module whose split cannot be proven exact stays a single module target (fail closed).
+    Any module whose split cannot be proven exact stays a single module target (fail closed); with
+    ``strict`` (shard mode) it raises ValueError naming the module and why instead, since another
+    shard's run may have split it and the shards would then partition different lists.
     """
     candidates = [m for m in modules if m in _EXPAND_MODULES]
-    payload = _load_expansion(root, candidates, python_exe) if candidates else None
+    payload, load_error = _load_expansion(root, candidates, python_exe) if candidates else (None, "")
     targets: list[str] = []
     counts: dict[str, int] = {}
     for module in modules:
         expansion = _parse_expansion(payload, module) if module in _EXPAND_MODULES else None
         if expansion is None:
+            if strict and module in _EXPAND_MODULES:
+                raw = payload.get(module) if isinstance(payload, dict) else None
+                why = load_error or (raw if isinstance(raw, str) else "malformed loader output")
+                raise ValueError(f"--shard: cannot split {module} into class targets ({why}); "
+                                 "refusing to shard a target list other shards may not share")
             targets.append(module)
             continue
         for name, cnt in expansion:
@@ -647,9 +670,10 @@ def build_parser() -> argparse.ArgumentParser:
 def _resolve_target_modules(args: argparse.Namespace) -> list[str]:
     shard = parse_shard(args.shard) if args.shard is not None else None
     modules = discover_modules(args.root, args.modules or None)
-    targets, counts = expand_targets(args.root, modules)
-    ordered = order_targets(targets, _module_sizes(args.root, modules), counts)
-    return shard_modules(ordered, *shard) if shard is not None else ordered
+    targets, counts = expand_targets(args.root, modules, strict=shard is not None)
+    seconds = estimate_seconds(targets, _module_sizes(args.root, modules), counts, load_durations(DURATIONS_FILE))
+    ordered = order_targets(targets, seconds)
+    return shard_modules(ordered, *shard, seconds) if shard is not None else ordered
 
 
 def main(argv: Optional[list[str]] = None) -> int:

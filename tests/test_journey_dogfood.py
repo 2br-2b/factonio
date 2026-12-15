@@ -327,7 +327,9 @@ def run_history_probe(case: unittest.TestCase, trace_env: dict[str, str], *args:
     return json.loads(result.stdout)
 
 
-class TestHistorySidebarProbe(unittest.TestCase):
+class _HistoryProbeCase(unittest.TestCase):
+    """One coverage trace env per class. The history probe tests are split over several classes because
+    `tools/run_tests.py` shards per class: one class holding every probe run dominated its CI shard."""
     probe = HISTORY_PROBE
 
     @classmethod
@@ -336,6 +338,9 @@ class TestHistorySidebarProbe(unittest.TestCase):
 
     def run_probe(self, *args: str, **env: str) -> dict[str, Any]:
         return run_history_probe(self, self.trace_env, *args, **env)
+
+
+class TestHistorySidebarProbe(_HistoryProbeCase):
 
     def test_inactive_history_proposal_is_valid_without_changing_live_journeys(self) -> None:
         example = json.loads((PROPOSAL.parent / "factonio-sidebar-history.json").read_text())
@@ -419,23 +424,6 @@ class TestHistorySidebarProbe(unittest.TestCase):
         with self.assertRaises(ValueError):
             workload.distribution(1, 2)
 
-    def test_repeated_new_workstreams_keep_physical_and_expected_counts_equal(self) -> None:
-        import sqlite3
-        with tempfile.TemporaryDirectory(prefix="factonio-history-repeat-") as tmp:
-            directory = Path(tmp)
-            self.run_probe("seed", "--scale", "smoke", "--dir", str(directory))
-            affected = []
-            for i in range(3):
-                result = self.run_probe("mutate", "--dir", str(directory), "--change", "new-workstream")
-                affected.extend(result["affected_workstreams"])
-                with sqlite3.connect(f"{(directory / 'home/kanban.db').as_uri()}?mode=ro", uri=True) as conn:
-                    physical = conn.execute("SELECT count(*), count(DISTINCT tenant) FROM tasks").fetchone()
-                expected = json.loads((directory / "expected.json").read_text())
-                self.assertEqual(physical, (expected["cards"], expected["workstreams"]))
-                self.assertEqual((expected["cards"], expected["listed"]), (13 + i, 4 + i))
-                self.assertEqual(self.run_probe("read", "--dir", str(directory))["outcome"], "success")
-            self.assertEqual(len(set(affected)), 3)
-
     def test_failed_calibration_is_recorded_and_refused_without_a_ratio(self) -> None:
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -481,6 +469,52 @@ class TestHistorySidebarProbe(unittest.TestCase):
         self.assertEqual(len(restart_homes), 2)
         self.assertTrue(all(home.name != "home" for home in restart_homes))
 
+    def test_seed_and_read_smoke_are_deterministic(self) -> None:
+        probe = PLUGIN_ROOT / "tools/journeys/sidebar_history_probe.py"
+        results = []
+        with tempfile.TemporaryDirectory(prefix="factonio-history-test-") as tmp:
+            for i in range(2):
+                directory = str(Path(tmp) / str(i))
+                def run(*args: str) -> dict[str, Any]:
+                    result = subprocess.run([sys.executable, str(probe), *args], env=_env(), cwd=PLUGIN_ROOT,
+                                            capture_output=True, text=True, timeout=60, check=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return json.loads(result.stdout)
+                seed = run("seed", "--scale", "smoke", "--dir", directory)
+                self.assertEqual((seed["workstreams"], seed["listed"], seed["cards"], seed["trail_rows"]),
+                                 (4, 3, 12, 24))
+                read = run("read", "--dir", directory)
+                self.assertEqual(read["outcome"], "success")
+                self.assertEqual(read["projected_workstreams"], 3)
+                self.assertEqual(set(read["digests"]), {"workstreams", "inbox", "status_counts"})
+                for read_set in ("first-useful", "complete", "batch"):
+                    selected = run("read", "--dir", directory, "--read-set", read_set)
+                    self.assertEqual(selected["outcome"], "success")
+                    expected = {k: v for k, v in read["digests"].items()
+                                if read_set != "first-useful" or k != "inbox"}
+                    self.assertEqual(selected["digests"], expected)
+                results.append((seed, read["digests"]))
+        self.assertEqual(results[0], results[1])
+
+
+class TestHistorySyntheticHomes(_HistoryProbeCase):
+    def test_repeated_new_workstreams_keep_physical_and_expected_counts_equal(self) -> None:
+        import sqlite3
+        with tempfile.TemporaryDirectory(prefix="factonio-history-repeat-") as tmp:
+            directory = Path(tmp)
+            self.run_probe("seed", "--scale", "smoke", "--dir", str(directory))
+            affected = []
+            for i in range(3):
+                result = self.run_probe("mutate", "--dir", str(directory), "--change", "new-workstream")
+                affected.extend(result["affected_workstreams"])
+                with sqlite3.connect(f"{(directory / 'home/kanban.db').as_uri()}?mode=ro", uri=True) as conn:
+                    physical = conn.execute("SELECT count(*), count(DISTINCT tenant) FROM tasks").fetchone()
+                expected = json.loads((directory / "expected.json").read_text())
+                self.assertEqual(physical, (expected["cards"], expected["workstreams"]))
+                self.assertEqual((expected["cards"], expected["listed"]), (13 + i, 4 + i))
+                self.assertEqual(self.run_probe("read", "--dir", str(directory))["outcome"], "success")
+            self.assertEqual(len(set(affected)), 3)
+
     def test_home_is_copied_read_only_and_active_home_is_refused(self) -> None:
         import hashlib
         with tempfile.TemporaryDirectory(prefix="factonio-history-source-") as tmp:
@@ -518,47 +552,6 @@ class TestHistorySidebarProbe(unittest.TestCase):
                                  env=_env(HERMES_HOME=str(home)), capture_output=True, text=True, timeout=60)
             self.assertEqual((run.returncode, out.exists(), fingerprint()), (2, False, before))
 
-    def test_pinned_scales_seed_exact_physical_counts_and_representative_shape(self) -> None:
-        import sqlite3
-        import statistics
-        def untraced(*args: str) -> dict[str, Any]:
-            # Seeding thousands of rows under a child trace overloads the host; the smoke tests trace these paths.
-            return self.run_probe(*args, COVERAGE_PROCESS_START="")
-
-        scales = {"calibration": (190, 177, 4310, 11715), "1x": (203, 189, 4546, 12420),
-                  "2x": (406, 378, 9092, 24840)}
-        with tempfile.TemporaryDirectory(prefix="factonio-history-scales-") as tmp:
-            for scale, counts in scales.items():
-                with self.subTest(scale):
-                    directory = Path(tmp) / scale
-                    result = untraced("seed", "--scale", scale, "--dir", str(directory))
-                    home = directory / "home"
-                    with sqlite3.connect(f"{(home / 'kanban.db').as_uri()}?mode=ro", uri=True) as conn:
-                        physical = (conn.execute("SELECT count(DISTINCT tenant) FROM tasks").fetchone()[0],
-                                    conn.execute("SELECT count(DISTINCT tenant) FROM tasks WHERE status != 'archived'").fetchone()[0],
-                                    conn.execute("SELECT count(*) FROM tasks").fetchone()[0])
-                        bodies = sorted(row[0] for row in conn.execute("SELECT length(body) FROM tasks"))
-                        self.assertEqual((statistics.median(bodies), bodies[(9 * len(bodies) + 9) // 10 - 1]), (4582, 7814))
-                        if scale == "calibration":
-                            status = dict(conn.execute("SELECT status, count(*) FROM tasks GROUP BY status"))
-                            self.assertEqual(status, {"done": 4155, "archived": 150, "running": 5})
-                            self.assertEqual(conn.execute("SELECT count(*) FROM task_runs").fetchone()[0], 4676)
-                            self.assertEqual(conn.execute("SELECT count(*) FROM task_events").fetchone()[0], 77752)
-                            self.assertEqual(conn.execute("SELECT count(*) FROM task_comments").fetchone()[0], 233)
-                            sizes = sorted(row[0] for row in conn.execute("SELECT count(*) FROM tasks WHERE status != 'archived' GROUP BY tenant"))
-                            self.assertEqual((statistics.median(sizes), sizes[(9 * len(sizes) + 9) // 10 - 1], max(sizes)), (15, 58, 238))
-                    with sqlite3.connect(f"{(home / 'plugin-data/factonio/trail.db').as_uri()}?mode=ro", uri=True) as conn:
-                        trail_rows = conn.execute("SELECT count(*) FROM decisions").fetchone()[0]
-                    self.assertEqual((*physical, trail_rows), counts)
-                    self.assertEqual(tuple(result[k] for k in ("workstreams", "listed", "cards", "trail_rows")), counts)
-                    read = untraced("read", "--dir", str(directory))
-                    self.assertEqual((read["outcome"], read["projected_workstreams"]), ("success", counts[1]))
-                    if scale == "calibration":
-                        for _ in range(2):
-                            untraced("mutate", "--dir", str(directory), "--change", "gate-snapshot")
-                            read = untraced("read", "--dir", str(directory))
-                            self.assertEqual(read["outcome"], "success", read)
-
     def test_every_mutation_runs_against_synthetic_history(self) -> None:
         import shutil
         with tempfile.TemporaryDirectory(prefix="factonio-history-mutations-") as tmp:
@@ -575,32 +568,60 @@ class TestHistorySidebarProbe(unittest.TestCase):
                     read = self.run_probe("read", "--dir", str(directory))
                     self.assertEqual(read["outcome"], "success", read)
 
-    def test_seed_and_read_smoke_are_deterministic(self) -> None:
-        probe = PLUGIN_ROOT / "tools/journeys/sidebar_history_probe.py"
-        results = []
-        with tempfile.TemporaryDirectory(prefix="factonio-history-test-") as tmp:
-            for i in range(2):
-                directory = str(Path(tmp) / str(i))
-                def run(*args: str) -> dict[str, Any]:
-                    result = subprocess.run([sys.executable, str(probe), *args], env=_env(), cwd=PLUGIN_ROOT,
-                                            capture_output=True, text=True, timeout=60, check=False)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    return json.loads(result.stdout)
-                seed = run("seed", "--scale", "smoke", "--dir", directory)
-                self.assertEqual((seed["workstreams"], seed["listed"], seed["cards"], seed["trail_rows"]),
-                                 (4, 3, 12, 24))
-                read = run("read", "--dir", directory)
-                self.assertEqual(read["outcome"], "success")
-                self.assertEqual(read["projected_workstreams"], 3)
-                self.assertEqual(set(read["digests"]), {"workstreams", "inbox", "status_counts"})
-                for read_set in ("first-useful", "complete", "batch"):
-                    selected = run("read", "--dir", directory, "--read-set", read_set)
-                    self.assertEqual(selected["outcome"], "success")
-                    expected = {k: v for k, v in read["digests"].items()
-                                if read_set != "first-useful" or k != "inbox"}
-                    self.assertEqual(selected["digests"], expected)
-                results.append((seed, read["digests"]))
-        self.assertEqual(results[0], results[1])
+
+def check_pinned_scale(case: _HistoryProbeCase, scale: str, counts: tuple[int, int, int, int]) -> None:
+    """Seeds pinned ``scale`` and checks its exact physical ``counts`` (workstreams, listed, cards, trail rows),
+    representative body shape and a successful read; the calibration scale also pins its full history shape."""
+    import sqlite3
+    import statistics
+    def untraced(*args: str) -> dict[str, Any]:
+        # Seeding thousands of rows under a child trace overloads the host; the smoke tests trace these paths.
+        return case.run_probe(*args, COVERAGE_PROCESS_START="")
+
+    with tempfile.TemporaryDirectory(prefix="factonio-history-scales-") as tmp:
+        directory = Path(tmp) / scale
+        result = untraced("seed", "--scale", scale, "--dir", str(directory))
+        home = directory / "home"
+        with sqlite3.connect(f"{(home / 'kanban.db').as_uri()}?mode=ro", uri=True) as conn:
+            physical = (conn.execute("SELECT count(DISTINCT tenant) FROM tasks").fetchone()[0],
+                        conn.execute("SELECT count(DISTINCT tenant) FROM tasks WHERE status != 'archived'").fetchone()[0],
+                        conn.execute("SELECT count(*) FROM tasks").fetchone()[0])
+            bodies = sorted(row[0] for row in conn.execute("SELECT length(body) FROM tasks"))
+            case.assertEqual((statistics.median(bodies), bodies[(9 * len(bodies) + 9) // 10 - 1]), (4582, 7814))
+            if scale == "calibration":
+                status = dict(conn.execute("SELECT status, count(*) FROM tasks GROUP BY status"))
+                case.assertEqual(status, {"done": 4155, "archived": 150, "running": 5})
+                case.assertEqual(conn.execute("SELECT count(*) FROM task_runs").fetchone()[0], 4676)
+                case.assertEqual(conn.execute("SELECT count(*) FROM task_events").fetchone()[0], 77752)
+                case.assertEqual(conn.execute("SELECT count(*) FROM task_comments").fetchone()[0], 233)
+                sizes = sorted(row[0] for row in conn.execute("SELECT count(*) FROM tasks WHERE status != 'archived' GROUP BY tenant"))
+                case.assertEqual((statistics.median(sizes), sizes[(9 * len(sizes) + 9) // 10 - 1], max(sizes)), (15, 58, 238))
+        with sqlite3.connect(f"{(home / 'plugin-data/factonio/trail.db').as_uri()}?mode=ro", uri=True) as conn:
+            trail_rows = conn.execute("SELECT count(*) FROM decisions").fetchone()[0]
+        case.assertEqual((*physical, trail_rows), counts)
+        case.assertEqual(tuple(result[k] for k in ("workstreams", "listed", "cards", "trail_rows")), counts)
+        read = untraced("read", "--dir", str(directory))
+        case.assertEqual((read["outcome"], read["projected_workstreams"]), ("success", counts[1]))
+        if scale == "calibration":
+            for _ in range(2):
+                untraced("mutate", "--dir", str(directory), "--change", "gate-snapshot")
+                read = untraced("read", "--dir", str(directory))
+                case.assertEqual(read["outcome"], "success", read)
+
+
+class TestHistoryCalibrationScale(_HistoryProbeCase):
+    def test_calibration_scale_seeds_exact_physical_counts_and_representative_shape(self) -> None:
+        check_pinned_scale(self, "calibration", (190, 177, 4310, 11715))
+
+
+class TestHistory1xScale(_HistoryProbeCase):
+    def test_1x_scale_seeds_exact_physical_counts_and_representative_shape(self) -> None:
+        check_pinned_scale(self, "1x", (203, 189, 4546, 12420))
+
+
+class TestHistory2xScale(_HistoryProbeCase):
+    def test_2x_scale_seeds_exact_physical_counts_and_representative_shape(self) -> None:
+        check_pinned_scale(self, "2x", (406, 378, 9092, 24840))
 
 
 if __name__ == "__main__":

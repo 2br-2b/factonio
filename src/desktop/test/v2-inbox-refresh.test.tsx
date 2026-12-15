@@ -94,11 +94,25 @@ async function settle(m: Mounted, n = 12): Promise<unknown> {
   return m.render()
 }
 
-/** Advance fake time by `ms` in 250 ms steps, rendering each step. */
+/** Advance fake time by `ms` in 250 ms steps, rendering each step. Once a settled tree has no timer pending (the card
+ * reads only on a timer), the rest of `ms` passes in one step, so the real time a long idle takes stays bounded. */
 async function idle(m: Mounted, ms: number): Promise<unknown> {
-  for (let t = 0; t < ms; t += 250) { jest.advanceTimersByTime(250); await settle(m, 2) }
+  const quiet = async () => {
+    if (jest.getTimerCount() > 0) return false
+    await settle(m)
+    return jest.getTimerCount() === 0
+  }
+  for (let t = 0; t < ms; t += 250) {
+    if (t > 0 && (await quiet())) {
+      jest.advanceTimersByTime(ms - t)
+      break
+    }
+    jest.advanceTimersByTime(250)
+    await settle(m, 2)
+  }
   return settle(m)
 }
+const CACHES = [false, true].map(keep => ({ keep, name: keep ? 'a kept cache' : 'a dropped cache' }))
 
 const cardOf = (tree: unknown): HostNode => get(get(tree, hasCls('fc2-work-detail')), hasCls('fc2-iv'), 'intervention card')
 const checkOf = (c: HostNode) => find(c, n => n.props['data-check'] !== undefined)?.node.props['data-check'] ?? null
@@ -133,57 +147,54 @@ describe('the opened card reads a bounded number of times', () => {
   }
   const CLEARED = { list: 2, detail: 2, post: 1 }
 
-  test('(a)+(d) a delayed cleared re-check settles in 2 list and 2 detail reads, then stays idle 60 s; a double press posts once', async () => {
-    for (const variant of [
-      { version: (check: string) => `d${check.length}${check}` },
-      { version: (check: string) => (check === 'cleared' ? 'ri-2' : 'ri-1') },
-      // The detail's served wording of the same request (one key) differs from the list's: still one request, still idle.
-      { version: () => 'ri-1', detailOver: { sentence: 'The detail words this differently.', created_ms: NOW } },
-    ]) {
-      for (const keep of [false, true]) {
+  const VARIANTS = [
+    { name: 'a new version', version: (check: string) => `d${check.length}${check}` },
+    { name: 'a new request id', version: (check: string) => (check === 'cleared' ? 'ri-2' : 'ri-1') },
+    // The detail's served wording of the same request (one key) differs from the list's: still one request, still idle.
+    { name: 'the same version, other wording', version: () => 'ri-1', detailOver: { sentence: 'The detail words this differently.', created_ms: NOW } },
+  ]
+  for (const variant of VARIANTS) {
+    for (const { keep, name } of CACHES) {
+      test(`(a)+(d) a delayed cleared re-check settles in 2 list and 2 detail reads, then stays idle 60 s; a double press posts once (${variant.name}, ${name})`, async () => {
         expect(await recheckCleared(keep, variant)).toEqual({ settled: CLEARED, idle: CLEARED, check: 'cleared', drafts: ['resume'], read: 'settled', updating: false })
-      }
+      })
     }
+  }
+
+  for (const { keep, name } of CACHES) test(`(c) a detail of another request key is read again at once, then after 1 s, 2 s and 4 s, then stops; the list\u2019s card and drafts stay (${name})`, async () => {
+    // The list keeps serving a decision; every detail read serves a blocker (another request key) of the same item.
+    const { m, counts } = mount({ list: () => inboxOf([decision()]), detail: () => detailOf(blocker('not_checked', null), 'ri-9') }, keep)
+    let tree = await settle(m)
+    const reads = [counts.detail]
+    for (const step of [1000, 2000, 4000]) {
+      tree = await idle(m, step)
+      reads.push(counts.detail)
+    }
+    tree = await idle(m, 60_000)
+    const c = cardOf(tree)
+    expect([reads, counts.list, counts.detail, c.props['data-type'], drafts(c), c.props['data-read'], find(c, byAttr('data-disc', 'Worker message')), normText(get(c, byAttr('data-part', 'still-updating')))])
+      .toEqual([[2, 3, 4, 5], 1, 5, 'decision', ['a', 'b'], 'mismatch', null, 'Still updating. The worker message, comments and history return once the details match this request.'])
   })
 
-  test('(c) a detail of another request key is read again at once, then after 1 s, 2 s and 4 s, then stops; the list\u2019s card and drafts stay', async () => {
-    for (const keep of [false, true]) {
-      // The list keeps serving a decision; every detail read serves a blocker (another request key) of the same item.
-      const { m, counts } = mount({ list: () => inboxOf([decision()]), detail: () => detailOf(blocker('not_checked', null), 'ri-9') }, keep)
-      let tree = await settle(m)
-      const reads = [counts.detail]
-      for (const step of [1000, 2000, 4000]) {
-        tree = await idle(m, step)
-        reads.push(counts.detail)
-      }
-      tree = await idle(m, 60_000)
-      const c = cardOf(tree)
-      expect([reads, counts.list, counts.detail, c.props['data-type'], drafts(c), c.props['data-read'], find(c, byAttr('data-disc', 'Worker message')), normText(get(c, byAttr('data-part', 'still-updating')))])
-        .toEqual([[2, 3, 4, 5], 1, 5, 'decision', ['a', 'b'], 'mismatch', null, 'Still updating. The worker message, comments and history return once the details match this request.'])
-    }
-  })
-
-  test('(c) agreeing keys end the disagreement: the same pair after an agreement gets a fresh bounded budget; without one the cap holds', async () => {
-    for (const keep of [false, true]) {
-      // The list keeps serving the decision; the detail serves the blocker (another key) unless `agree`.
-      const state = { agree: false }
-      const { m, counts } = mount({ list: () => inboxOf([decision()]), detail: () => (state.agree ? detailOf(decision(), 'ri-a') : detailOf(blocker('not_checked', null), 'ri-9')) }, keep)
-      const reread = async () => { await m.client.invalidateQueries({ queryKey: ['factonio', 'v2', 'inbox', 'item', B_ID] }); return idle(m, 60_000) }
-      let tree = await idle(m, 60_000)
-      const capped = counts.detail
-      // Still the same pair, no agreement in between: one read (the reread itself), the cap holds.
-      tree = await reread()
-      const held = counts.detail - capped
-      state.agree = true
-      tree = await reread()
-      const agreed = [cardOf(tree).props['data-read'], find(cardOf(tree), byAttr('data-part', 'still-updating'))]
-      const before = counts.detail
-      state.agree = false
-      tree = await reread()
-      // The same pair again: the reread, then at once, after 1 s, 2 s and 4 s, then the cap.
-      expect([capped, held, agreed, counts.detail - before, cardOf(tree).props['data-read'], normText(get(cardOf(tree), byAttr('data-part', 'still-updating'))).startsWith('Still updating.')])
-        .toEqual([5, 1, ['settled', null], 5, 'mismatch', true])
-    }
+  for (const { keep, name } of CACHES) test(`(c) agreeing keys end the disagreement: the same pair after an agreement gets a fresh bounded budget; without one the cap holds (${name})`, async () => {
+    // The list keeps serving the decision; the detail serves the blocker (another key) unless `agree`.
+    const state = { agree: false }
+    const { m, counts } = mount({ list: () => inboxOf([decision()]), detail: () => (state.agree ? detailOf(decision(), 'ri-a') : detailOf(blocker('not_checked', null), 'ri-9')) }, keep)
+    const reread = async () => { await m.client.invalidateQueries({ queryKey: ['factonio', 'v2', 'inbox', 'item', B_ID] }); return idle(m, 60_000) }
+    let tree = await idle(m, 60_000)
+    const capped = counts.detail
+    // Still the same pair, no agreement in between: one read (the reread itself), the cap holds.
+    tree = await reread()
+    const held = counts.detail - capped
+    state.agree = true
+    tree = await reread()
+    const agreed = [cardOf(tree).props['data-read'], find(cardOf(tree), byAttr('data-part', 'still-updating'))]
+    const before = counts.detail
+    state.agree = false
+    tree = await reread()
+    // The same pair again: the reread, then at once, after 1 s, 2 s and 4 s, then the cap.
+    expect([capped, held, agreed, counts.detail - before, cardOf(tree).props['data-read'], normText(get(cardOf(tree), byAttr('data-part', 'still-updating'))).startsWith('Still updating.')])
+      .toEqual([5, 1, ['settled', null], 5, 'mismatch', true])
   })
 
   test('a served message whose text is not a string is no message: the card renders the rest of the detail and never throws', async () => {
