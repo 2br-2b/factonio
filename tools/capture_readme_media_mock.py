@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from capture_readme_media_interventions import INTERVENTION_SCENES_JS
 from capture_readme_media_verify import VERIFY_SCENES_JS
 
 
@@ -32,7 +33,8 @@ const LAND = v2Action({
 export const V2_CAPABILITIES = [
   'arena_evaluate', 'countersign', 'harness_approve', 'harness_audit', 'land_change', 'metrics_history', 'panel_evaluate', 'publish_change',
   'record_decision', 'refresh_gate', 'repo_settings', 'trail_audit', 'workstream_archive', 'workstream_report', 'v2_events', 'v2_inbox',
-  'v2_insights', 'v2_meta_taxonomy', 'v2_policy', 'v2_refresh', 'v2_repos', 'v2_trail', 'v2_trail_decisions', 'v2_workstreams',
+  'v2_insights', 'v2_interventions', 'v2_meta_taxonomy', 'v2_policy', 'v2_recheck_blocker', 'v2_refresh', 'v2_repos', 'v2_trail', 'v2_trail_decisions',
+  'v2_workstreams',
 ];
 export const V2_ATTENTION = {
   need_you_count: 4, running_count: 3, audit_count: 1, outside_need_you_count: null, maintenance_count: 0,
@@ -72,39 +74,61 @@ const V2_REPLY_ID = 'reply_blocked-7a2e4c91d0b35f86';
 const V2_DESIGN_ID = 'approve_design-2c5f8e0a91b4d736';
 const V2_WS_RATE = 'acme-payments-api-rate-limit-i42';
 const V2_HARNESS_ID = 'approve_harness-8c1d0e7a2b9f4a63';
+/** Who can act on each gate kind (`interventions.GATE_WHO`). */
+const GATE_WHO = { approve_design: 'The Repository owner.', publish_change: 'The Repository owner. The publish policy of {repo} is \u201cask\u201d.',
+  land_change: 'The Repository owner. The landing policy of {repo} is \u201cask\u201d.', review_rejection: 'The Repository owner, by countersigning the round.',
+  approve_harness: 'The Repository owner. Workers cannot approve a harness.' };
+/** An opaque fixture `request_key` of item `id`. */
+const fixtureKey = (id) => `k${[...String(id)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, '0')}`;
 /** The served `intervention` of a gate item (`interventions.gate_brief`): its title as headline and who can act. */
-const gateBrief = (headline, who) => ({ type: 'gate', provenance: 'projected', unavailable_reason: null, headline, why: null, who_can_act: who, options: [],
-  recommendation: null, condition: null, parked: null, replies_since: 0, message_clipped: false, responses: [] });
+const gateBrief = (id, kind, headline, repo) => ({ type: 'gate', provenance: 'projected', unavailable_reason: null, headline, why: null,
+  who_can_act: (GATE_WHO[kind] ?? GATE_WHO.approve_design).replace('{repo}', repo ?? 'this Repository'), options: [], recommendation: null, condition: null,
+  parked: null, replies_since: 0, message_clipped: false, responses: [], request_key: fixtureKey(id) });
+/** The served `intervention` of a worker's structured `decision` on card `card` (`title`): option drafts, then the generic one. */
+const decisionBrief = (id, card, title, headline, why, options, recommended, recWhy) => {
+  const effect = 'Puts this draft in the chat composer. Nothing is sent or changed until you send it.';
+  const head = `Re: Factonio card ${card} (${title})`;
+  return { type: 'decision', provenance: 'structured', unavailable_reason: null, headline, why, who_can_act: 'The Repository owner.',
+    options: options.map(([oid, label, consequence]) => ({ id: oid, label, consequence, recommended: oid === recommended })),
+    recommendation: { option_id: recommended, why: recWhy }, condition: null, parked: null, replies_since: 0, message_clipped: false, request_key: fixtureKey(id),
+    responses: [...options.map(([oid, label]) => ({ id: oid, label: `Draft answer: ${label}`, effect, draft: `${head}\nDecision: ${label}\n\nNotes: `, generic: false })),
+      { id: 'reply', label: 'Draft a reply', effect, draft: `${head}\n\nMy reply: `, generic: true }] };
+};
 export const V2_INBOX = {
   scope: 'global', summary: V2_ATTENTION, version: 'i1',
   items: [{
     id: V2_LAND_ID, kind: 'land_change', needs_you: true, title: 'PR #352 is ready to land',
     sentence: 'A verified Change with a green Merge Gate waits for you to land it.', context: 'UI-v2 Wave 2: thin desktop UI', workstream: V2_WS,
     unit_key: 'pr:352', repo: V2_REPO, card_id: 't_9c9cc2a2', created_ms: V2_NOW - 600000, deep_link: `/v2/workstreams/${V2_WS}`, actions: [LAND], in_session: null,
-    intervention: gateBrief('PR #352 is ready to land', `The Repository owner. The landing policy of ${V2_REPO} is “ask”.`),
+    intervention: gateBrief(V2_LAND_ID, 'land_change', 'PR #352 is ready to land', V2_REPO),
   }, {
     id: V2_REPLY_ID, kind: 'reply_blocked', needs_you: true, title: 'Choose where the sidebar keeps open units',
     sentence: 'A worker needs your decision to continue.', context: 'Per session, or one set shared by every session?', workstream: V2_WS,
     unit_key: null, repo: V2_REPO, card_id: 't_1c246b01', created_ms: V2_NOW - 900000, deep_link: `/v2/workstreams/${V2_WS}`, actions: [], in_session: null,
+    intervention: decisionBrief(V2_REPLY_ID, 't_1c246b01', 'Choose where the sidebar keeps open units', 'Should open units be remembered per chat or shared by every chat?',
+      'The sidebar keeps the units you open across remounts. Where that set lives decides what a second chat shows when you switch to it.',
+      [['per-chat', 'One set per chat', 'Each chat reopens its own units. A new chat starts with none open.'],
+        ['shared', 'One set shared by every chat', 'Every chat shows the same open units, so opening one in a chat opens it everywhere.']],
+      'per-chat', 'A chat is the owner\u2019s context: units opened for one goal should not crowd another.'),
   }, {
     id: V2_DESIGN_ID, kind: 'approve_design', needs_you: true, title: 'Quota badge design',
     sentence: 'A design waits for your approval before Build starts.', context: 'Token-bucket rate limiting for /v1/events', workstream: V2_WS_RATE,
     unit_key: null, repo: 'acme-payments-api', card_id: 't_des42', created_ms: V2_NOW - 1000000, deep_link: `/v2/workstreams/${V2_WS_RATE}`, actions: [], in_session: null,
-    intervention: gateBrief('Quota badge design', 'The Repository owner.'),
+    intervention: gateBrief(V2_DESIGN_ID, 'approve_design', 'Quota badge design', 'acme-payments-api'),
   }, {
     id: V2_HARNESS_ID, kind: 'approve_harness', needs_you: true, title: 'Harness commands changed in omnim-ai/factonio',
     sentence: 'The live .factonio/ harness is not approved; Mechanical Verification waits for you.', context: 'Two commands were added since the last approval.', workstream: null,
     unit_key: null, repo: V2_REPO, card_id: null, created_ms: V2_NOW - 1200000, deep_link: `/v2/repos/${V2_REPO}/harness`, actions: [v2Action({
       kind: 'approve_harness', label: 'Approve harness', consequence_label: 'Approves the reviewed .factonio/ command digest feedbeef00 of omnim-ai-factonio for Mechanical Verification.',
       endpoint: `/repos/${V2_REPO}/harness/approve`, pins: { expected_digest: 'feedbeef00' }, confirmation: 'hold_or_sha',
-    })], in_session: null,
+    })], in_session: null, intervention: gateBrief(V2_HARNESS_ID, 'approve_harness', 'Harness commands changed in omnim-ai/factonio', V2_REPO),
   }, {
     id: 'review_rejection-51b7e09c3a2d8f14', kind: 'review_rejection', needs_you: false, title: 'Rail, Beacon popover and ::your-turn',
     sentence: 'Retry 2 of 4 is running.', context: 'Build Retry 2 of 4 is running; countersign opens when it ends.',
     workstream: V2_WS, unit_key: 'pr:356', repo: V2_REPO, card_id: 't_6e2a90b1', created_ms: V2_NOW - 2400000, deep_link: `/v2/workstreams/${V2_WS}`, actions: [v2Action({
       kind: 'countersign', label: 'Countersign', consequence_label: 'Accepts the rejected round of change 356 at 51b7e09 and sends it to the Merge Gate.',
       endpoint: '/countersign', enabled: false, disabled_reason: 'A Build retry is running; countersign opens when it ends.', accepts_idempotency_key: true,
-    })], in_session: null,
+    })], in_session: null, intervention: gateBrief('review_rejection-51b7e09c3a2d8f14', 'review_rejection', 'Rail, Beacon popover and ::your-turn', V2_REPO),
   }],
 };
 
@@ -387,9 +411,11 @@ export function railDetail({ needs: _needs, framing_need: _framingNeed, framing_
     }),
   };
 }
+/** A served item; a gate kind carries its `gateBrief`, a blocked card the `o.intervention` given (none: an older backend). */
 export const railItem = (id, kind, needs, title, o = {}) => ({
   id, kind, needs_you: needs, title, sentence: o.sentence || title, context: o.context ?? null, workstream: o.workstream ?? null, unit_key: o.unit_key ?? null,
-  repo: o.repo ?? V2_REPO, card_id: null, created_ms: V2_NOW - (o.ago ?? 10) * 60000, deep_link: o.workstream ? `/v2/workstreams/${o.workstream}` : '/v2/inbox', actions: [], in_session: null,
+  repo: o.repo ?? V2_REPO, card_id: o.card_id ?? null, created_ms: V2_NOW - (o.ago ?? 10) * 60000, deep_link: o.workstream ? `/v2/workstreams/${o.workstream}` : '/v2/inbox', actions: [], in_session: null,
+  ...(kind !== 'reply_blocked' ? { intervention: gateBrief(id, kind, title, o.repo ?? V2_REPO) } : o.intervention ? { intervention: o.intervention } : {}),
 });
 /** A served card (`agoSecs` set: running since then, the live anchor). */
 export const railCard = (id, phase, status, model, { agoSecs, ...o } = {}) => ({ id, phase, title: `[${phase}] ${id}`, status, verdict: null,
@@ -495,7 +521,12 @@ export const RAIL_INBOX = railInbox('session', [
   { ...railItem(RAIL_DESIGN_ID, 'approve_design', true, 'Status-bar pill design', { workstream: RW_PILL, context: 'Status-bar pill redesign', ago: 25,
     sentence: 'A design waits for your approval before Build starts.' }), actions: railDesignActions(RW_PILL) },
   railItem(RAIL_REPLY_ID, 'reply_blocked', true, 'Choose where idempotency keys are stored', { workstream: RW_CHK, unit_key: 'branch:idem', ago: 40,
-    context: 'Per payment intent, or one key per capture attempt?', sentence: 'A worker needs your decision to continue.' }),
+    card_id: 't_5e0b7d21', context: 'Per payment intent, or one key per capture attempt?', sentence: 'A worker needs your decision to continue.',
+    intervention: decisionBrief(RAIL_REPLY_ID, 't_5e0b7d21', 'Choose where idempotency keys are stored', 'Should a capture retry reuse its payment intent\u2019s key or get its own?',
+      'A retried capture must never charge twice. The key decides which retries the processor treats as the same request.',
+      [['per-intent', 'One key per payment intent', 'Every retry of a capture is deduplicated, so a timed-out capture is safe to resend. A partial capture needs a new intent.'],
+        ['per-attempt', 'One key per capture attempt', 'Partial captures work on one intent. A retry after a timeout can charge twice unless the attempt id is stored first.']],
+      'per-intent', 'It makes the timeout retry safe today. Partial captures are not offered yet.') }),
   railItem(`review_rejection:${V2_REPO}:68`, 'review_rejection', false, 'Code Check rejected PR #68', { workstream: RW_CHK, unit_key: 'pr:68', ago: 50,
     context: RAIL_RETRY_LINE, sentence: RAIL_RETRY_LINE }),
 ], 1);
@@ -539,6 +570,8 @@ export const RAIL_TRAIL = { ...V2_TRAIL, total_count: 3, facets: { by_category: 
 export const RAIL_TRAIL_PATH = `/v2/trail?workstream=${RW_UI}&preset=human&limit=5`;
 /** The units the sidebar scene opens (`ctx.storage` `rail.open` ids: workstream NUL unit key). */
 export const RAIL_OPEN = [`${RW_UI}\u0000pr:352`];
+/** The inbox items the sidebar scene opens in its stack (`ctx.storage` `rail.items`): the worker's decision. */
+export const RAIL_ITEMS_OPEN = [RAIL_REPLY_ID];
 export const RAIL_STATUS = { ...V2_STATUS, attention: { ...V2_ATTENTION, need_you_count: 4, running_count: 5, preview: RAIL_GLOBAL_INBOX.summary.preview } };
 export const V2_RAIL_SCHEMAS = {
   [`/v2/workstreams?scope=session&session_id=${RAIL_SESSION}`]: 'WorkstreamListResponse', [`/v2/inbox?scope=session&session_id=${RAIL_SESSION}`]: 'InboxResponse',
@@ -657,8 +690,56 @@ export function v2Fixture(path) {
   if (V2_DRAFT_STATES.includes(draft) && V2_DRAFT_ROUTES[route]) return v2DraftScene(draft)(route);
   const rail = v2RailFixture(route, query);
   if (rail !== undefined) return rail;
+  if (/^\/v2\/inbox\/[^/]+$/u.test(route)) return inboxDetail(decodeURIComponent(route.slice('/v2/inbox/'.length)));
   const answer = V2_ROUTES[route];
   return answer ? answer() : undefined;
+}
+
+/** `GET /v2/inbox/{item_id}` of an item the page's inbox reads serve, without a scene detail: the item and its ids
+ * and no supporting material; an unknown id answers `404` (a closed item). */
+function inboxDetail(id) {
+  const item = [v2Fixture('/v2/inbox?scope=global'), v2Fixture(`/v2/inbox?scope=session&session_id=${RAIL_SESSION}`)]
+    .flatMap(box => box?.items ?? []).find(i => i.id === id);
+  if (item === undefined) return httpReject(404, 'No such inbox item.');
+  return { item, message: null, attempts: [], evidence: [], runs: [], comments: [], comments_total: 0, prior: [], prior_total: 0, prior_next: null,
+    meta: { card_id: item.card_id, run_id: null, request_id: null, workstream: item.workstream, unit_key: item.unit_key, repo: item.repo },
+    request_key: item.intervention?.request_key ?? null, version: `d-${id}` };
+}
+
+/**
+ * What `data-qa-overflow` lists for each element matching `selectors` (the rail, or the page's Work columns): controls
+ * clipped by its edges, a horizontally scrolling root, and inside every intervention card and item head a box whose
+ * content is wider than it, that ellipsizes or that clamps lines. `expand` (`?qa=1`) first opens every closed
+ * disclosure of every card, so the measure covers the worker message, comments, attempts and earlier blocks too; one
+ * left closed is listed as `closed:<card>|<name>`. Roots are found again after each press: a re-render may replace them.
+ */
+export async function qaOverflow(selectors, settle, expand = false) {
+  const roots = () => selectors.map(s => document.querySelector(s)).filter(Boolean);
+  const closed = () => roots().flatMap(root => [...root.querySelectorAll('.fc2-iv')]).flatMap((card, i) =>
+    [...card.querySelectorAll('.fc2-disc-btn[aria-expanded="false"]')].map(b => [`${i}|${b.closest('[data-disc]')?.dataset.disc}`, b]));
+  const pressed = new Set();
+  for (let next; expand && (next = closed().find(([key]) => !pressed.has(key)));) {
+    pressed.add(next[0]);
+    next[1].click();
+    await settle();
+  }
+  const out = expand ? closed().map(([key]) => `closed:${key}`) : [];
+  const name = (el) => el.dataset.action || el.dataset.part || el.dataset.sec || el.classList[0] || el.tagName;
+  for (const root of roots()) {
+    const edge = root.getBoundingClientRect();
+    out.push(...[...root.querySelectorAll('button, a')].filter(b => {
+      const r = b.getBoundingClientRect();
+      return r.width > 0 && (r.left < edge.left - 0.5 || r.right > edge.right + 0.5);
+    }).map(b => b.dataset.action || b.textContent.trim()));
+    if (root.scrollWidth > root.clientWidth + 1) out.push(`${root.classList[0]}:scroll-x`);
+    for (const el of root.querySelectorAll('.fc2-iv, .fc2-iv *, .fc2-item-head, .fc2-item-head *')) {
+      const cs = getComputedStyle(el);
+      if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1) out.push(`wide:${name(el)}`);
+      if (cs.textOverflow === 'ellipsis' && cs.overflowX !== 'visible') out.push(`ellipsis:${name(el)}`);
+      if ((cs.webkitLineClamp || 'none') !== 'none') out.push(`clamp:${name(el)}`);
+    }
+  }
+  return [...new Set(out)];
 }
 
 /** Boots the bundle; `stored` seeds `ctx.storage` (for example the rail's open units). */
@@ -698,4 +779,4 @@ export async function bootPlugin(restHandler, stored = {}) {
   plugin.register(ctx);
   return { regs, settingsPage, ctx };
 }
-""" + VERIFY_SCENES_JS
+""" + VERIFY_SCENES_JS + INTERVENTION_SCENES_JS

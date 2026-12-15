@@ -199,7 +199,9 @@ contract: every label, state, eligibility and change notification a `/v2` client
   needs-you item count and `/status.attention` is the global inbox `summary`.
 - `interventions.py` (pure) gives every inbox item its `intervention`. It binds an `intervention_request` or
   `role_drift` Trail row to a needs-input Card's newest block event only when both carry the same run id, so a request
-  from an earlier run never resurfaces. `intervention_reads.py` loads those facts with three card-id-indexed queries
+  from an earlier run never resurfaces. Each `intervention` carries a `request_key` (an opaque digest, the same for every
+  read of one request), and its draft-only `responses[]` mark the one draft naming the Card `generic`.
+  `intervention_reads.py` loads those facts with three card-id-indexed queries
   per read, whatever the number of Cards, and replaces every reported checkout path with its registered slug.
   The producer side is `entrypoints/agent_tools_intervention.py`: the worker tool `factonio_request_intervention`
   appends a validated, run-bound `intervention_request` row, and the `pre_tool_call` handoff check refuses a
@@ -248,6 +250,10 @@ index.tsx -> views/ -> components/ -> api/ -> pure/ | styles/ | types/
 - `views/` holds one directory per surface (`page/` shell, `inbox/`, `workstreams/`, `ledger/`, `insights/`,
   `repos/`, `rail/`, `ambient/` Beacon, `directives/` `::your-turn`, `settings/`). Each renders loading, error, empty
   and content states from server-projected status, labels, tones and actions.
+- `views/inbox/InterventionCard.tsx` is the one card of an inbox item in the Work tab, the Inspector and the sidebar
+  stack. It renders the served `intervention` and `actions[]` and reads `GET /v2/inbox/{item_id}` only while the card
+  is shown, keeping that detail only while its `request_key` matches the listed item's. A draft button places the
+  served `draft` in the chat composer (else the clipboard) and sends nothing.
 - `pure/` holds Pure Presentation Helpers only (durations, relative time, plurals, sparkline geometry, route query
   params), never mirrored domain logic. [.factonio/frontend_mirror_baseline.json](../.factonio/frontend_mirror_baseline.json)
   pins zero mirror violations and its exact production LOC, so it can only shrink.

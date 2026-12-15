@@ -39,7 +39,7 @@ A headless `factonio` worker profile runs each request through four Phases. The 
 
 ## Desktop UI
 
-A zero-build Hermes Desktop sidebar lets you land, approve and reply without leaving the chat. It adds a `/factonio` page (Work, Ledger, Insights, Settings) and a Settings page. The [Manual](https://factonio.omnim.ai/docs/guides/desktop-ui/) tours them.
+A zero-build Hermes Desktop sidebar lets you land, approve and answer a blocked Card without leaving the chat: it shows the decision the worker needs, and an answer is a draft you send yourself. It adds a `/factonio` page (Work, Ledger, Insights, Settings) and a Settings page. The [Manual](https://factonio.omnim.ai/docs/guides/desktop-ui/) tours them.
 
 ## Quick start
 

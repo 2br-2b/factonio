@@ -64,6 +64,7 @@ A rejected **Verdict** starts a bounded Retry, and a Change lands only at its ex
 - **`role_drift` block:** a Define Card's tool calls except `kanban_block` are refused while its workspace, or a checkout within three levels of `<HERMES_HOME>/cache/scratch/<card id>`, has a modified or staged tracked file (`git status --porcelain --untracked-files=no`). Keep what you want on a Build branch, restore the listed checkout (`git restore --staged --worktree --recurse-submodules .`) and unblock. The [Manual](https://factonio.omnim.ai/docs/learn/safety-gates-and-threat-model/#the-role-drift-guard) explains the guard.
   - The worker blocks the Card `needs_input`, reason `role_drift:` plus each checkout and file. The first hit writes one reserved `role_drift` Trail row.
   - The guard reverts nothing. The restore resets listed submodules too, and the next call re-checks.
+  - Its Needs you card reads the report as is until you press `Check again` (see [intervention cards](#needs-you-intervention-cards)).
   - A workspace with no `.git` entry is walked like scratch: each checkout within three levels counts.
   - A copy also blocks: a directory in that walk with no `.git` entry that holds every root file of a registered Repository with four or more. Keep what you want from it, delete it or move it out, and unblock.
   - A registered path that exists but is no git checkout fails closed for every Define Card. Repair it or run `hermes factonio remove <slug>`.
@@ -72,6 +73,17 @@ A rejected **Verdict** starts a bounded Retry, and a Change lands only at its ex
   - A worker ending its turn without `kanban_block` is respawned and refused. Three in a row park the Card `blocked` (sticky) with a `protocol_violation` error.
   - The `role_drift` row carries the worker's run id, so the block that follows is served as a guard `blocker`.
 - **`kanban_block` handoff check:** on a Card carrying a `factonio:*` skill, a worker's `kanban_block` with kind `needs_input` is refused, with instructions, until `factonio_request_intervention` recorded a request in the same run. It refuses at most twice per worker process (overlapping checks run one at a time, so the count and numbering stay exact), then the block proceeds. Hermes tells overlapping hook calls apart by their `tool_call_id`. Calls sent without one are one call to Hermes, and Hermes refuses the overlapping ones itself (`timed out or is still running`) before Factonio sees them. It never refuses other kinds, a run without `HERMES_KANBAN_RUN_ID`, a process whose calls the `role_drift` guard refused, or when its own read fails.
+
+## Needs you: intervention cards
+
+A blocked Card brings you a decision, not a log to read. Each inbox item renders as one intervention card in the Work tab, the Inspector and the sidebar `Needs you` stack. The card shows the fields the item serves in `intervention` and never reads the worker's prose for meaning.
+
+- **Brief:** the headline, why it matters, who can act, the worker's recommendation, then each option with its consequence, all in full at any width. `N comments since this was raised` counts comments by anyone but the assignee since the block (`replies_since`). A Card in `triage` reads `Parked after N blocks` (`parked`).
+- **Request:** a worker calls `factonio_request_intervention` before its `needs_input` `kanban_block` (the handoff check above). The request binds only to that run's block, so an answered question shows under `Earlier on this card`, never as the current one.
+- **Drafts only place text:** each response button shows its served `label`, and its served `effect` shows before you press it. A press puts the served `draft`, which names the Card (and the option of a decision), in the chat composer, or on the clipboard when no composer is open. Nothing is sent, unblocked or resumed until you send the draft yourself.
+- **Re-check:** a `role_drift` blocker first reads `Reported (age). Not checked since.` `Check again` (`POST /v2/inbox/{item_id}/recheck`) reads `git status` in the reported registered checkout and records one `blocker_recheck` Trail row. The card then reads `Still present` with the files modified now, `Cleared` with `Draft resume request`, or `The checkout could not be read`. It changes nothing in the checkout.
+- **Missing context:** a notice names what is missing for a block with no bound request (`legacy`), a request that cannot be served (`unavailable`: `invalid_request`, `unsupported_schema` or `withheld`) or an older backend's item. The worker message as served and one generic `Draft a reply` follow.
+- **Details on demand:** an opened sidebar item, the selected Work item and the Inspector read `GET /v2/inbox/{item_id}` for the whole worker message, comments, what the worker tried and earlier blocks. A closed sidebar item reads nothing.
 
 ## Local-first publishing (`publish_policy: ask`)
 

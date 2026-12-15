@@ -52,12 +52,16 @@ DASHBOARD_HTML = f"""<!doctype html>
   </div>
   <script type="module">
     import {{ __mount }} from 'react';
-    import {{ bootPlugin, laneScene, V2_DRAFT_STATES, v2DraftScene }} from '/__harness/mock-data.js';
+    import {{ bootPlugin, interventionScene, laneScene, qaOverflow, V2_DRAFT_STATES, v2DraftScene }} from '/__harness/mock-data.js';
 
     window.__fcMock = {{ sessionId: 'sess_dash', visible: true, __version: 1 }};
     // QA-only: `?scene=calm|blocking` serves inbox lanes (calm: five maintenance items, nothing blocking; blocking: the
     // blockers, then the same five); calm lands on the Work list with nothing selected.
-    const lanes = laneScene(new URLSearchParams(location.search).get('scene'), 'dashboard');
+    // `?scene=decision|recovery|recovery-cleared|long|missing` serves intervention cards and lands on the Work tab with
+    // the first one selected (`interventionScene`; `&check=present|unavailable` on `recovery`, `&tab=work&item=<id>`).
+    const qs = new URLSearchParams(location.search);
+    const cards = interventionScene(qs.get('scene'), 'dashboard', qs.get('check') ?? undefined);
+    const lanes = cards?.answer ?? laneScene(qs.get('scene'), 'dashboard');
     if (lanes) window.__fcV2Scene = lanes;
     // QA-only: `?tab=ledger&draft=ready|partial|unconfigured` opens `Add evidence` on the first flagged row and
     // drafts it (`ready` with a model, `partial` the model timed out, `unconfigured` no evidence model).
@@ -82,7 +86,7 @@ DASHBOARD_HTML = f"""<!doctype html>
 
     // dashboard.png is the Work tab with PR #352 open in the Inspector beside the list, unless the URL names a tab
     // (`?tab=work&item=` is inbox.png: the selected gate). The status-bar Beacon reads GET /status.attention.
-    if (!new URLSearchParams(location.search).has('tab')) history.replaceState(null, '', location.pathname + (lanes && location.search.includes('scene=calm') ? '?tab=work' : '?tab=work&ws=omnim-ai-factonio-ui-v2-w2-thin-desktop-ui&unit=pr%3A352'));
+    if (!qs.has('tab')) history.replaceState(null, '', location.pathname + (cards || qs.get('scene') === 'calm' ? '?tab=work' : '?tab=work&ws=omnim-ai-factonio-ui-v2-w2-thin-desktop-ui&unit=pr%3A352'));
     if (drafting && !new URLSearchParams(location.search).has('preset')) history.replaceState(null, '', `${{location.pathname}}${{location.search}}&preset=flagged`);
     __mount(document.getElementById('page-mount'), () => regs.page.render());
     __mount(document.getElementById('pill-mount'), () => regs['status-pill'].render());
@@ -92,6 +96,15 @@ DASHBOARD_HTML = f"""<!doctype html>
       await new Promise(r => setTimeout(r, 40));
       document.querySelector('[data-action="draft-evidence"]')?.click();
       await new Promise(r => setTimeout(r, 80));
+    }}
+    // Controls clipped by the Work columns, a horizontally scrolling column and clipped card text land in data-qa-overflow
+    // (no card rendered: `fc2-iv:missing`); `?qa=1` measures every card disclosure open.
+    if (cards) {{
+      const settle = () => new Promise(r => setTimeout(r, 80));
+      await settle();
+      const found = await qaOverflow(['.fc2-work-list', '.fc2-work-detail'], settle, qs.get('qa') === '1');
+      if (!document.querySelector('.fc2-work-detail .fc2-iv')) found.push('fc2-iv:missing');
+      document.body.dataset.qaOverflow = found.join(',');
     }}
     window.__ready = true;
   </script>
@@ -135,7 +148,7 @@ SIDEBAR_HTML = f"""<!doctype html>
             <div class="hd-tool-chip"><span class="dot"></span>factonio_start · repo=omnim-ai/factonio · 4 units</div>
             <div>Definition and the approved design are shared by every unit. <strong>PR #352</strong> passed every gate and waits for you to land it; two more units are building.</div>
             <div class="hd-tool-chip"><span class="dot run"></span>PR #354 · AI Verification running · PR #355 · Build running</div>
-            <div>A design and a blocked question also wait on you. Land, approve or reply in the Factonio sidebar without leaving this chat; the Beacon below counts what needs you in every chat.</div>
+            <div>A design and a worker's question also wait on you. Land, approve or draft your answer in the Factonio sidebar without leaving this chat; the Beacon below counts what needs you in every chat.</div>
             <div class="hd-yt" id="yt-mount"></div>
           </div>
         </div>
@@ -158,7 +171,7 @@ SIDEBAR_HTML = f"""<!doctype html>
   </div>
   <script type="module">
     import {{ __mount }} from 'react';
-    import {{ bootPlugin, laneScene, railFault, verifyScene, RAIL_GLOBAL_INBOX, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
+    import {{ bootPlugin, interventionScene, laneScene, qaOverflow, railFault, verifyScene, RAIL_GLOBAL_INBOX, RAIL_ITEMS_OPEN, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
 
     // Global reads of this scene: 4 need you across chats (3 here), with the real inbox-kind labels.
     window.__fcV2Scene = (route, query) => {{
@@ -172,11 +185,14 @@ SIDEBAR_HTML = f"""<!doctype html>
     // `?scene=calm|blocking` serves inbox lanes (calm: five maintenance items and nothing blocking, so no warn tone and
     // no hold control; blocking: the blockers, one hold control in the sidebar, then the same five);
     // `?scene=verify-<name>` serves one Workstream whose Unit opens on its verification state (`verifyScene`);
+    // `?scene=decision|recovery|recovery-cleared|long|missing` serves intervention cards, opened in the stack
+    // (`interventionScene`; `&check=present|unavailable` on `recovery`);
     // `?status=pending|legacy|error` and `?v2=missing|error` fail the `/status` and rail list reads (`railFault`).
     const qs = new URLSearchParams(location.search);
     window.__fcRestFault = railFault(qs.get('status'), qs.get('v2'));
     const verify = verifyScene(qs.get('scene'));
-    const lanes = verify?.answer ?? laneScene(qs.get('scene'), 'sidebar');
+    const cards = interventionScene(qs.get('scene'), 'sidebar', qs.get('check') ?? undefined);
+    const lanes = verify?.answer ?? cards?.answer ?? laneScene(qs.get('scene'), 'sidebar');
     if (lanes) {{
       const base = window.__fcV2Scene;
       window.__fcV2Scene = (route, query) => lanes(route, query) ?? base(route, query);
@@ -189,7 +205,7 @@ SIDEBAR_HTML = f"""<!doctype html>
     const {{ regs }} = await bootPlugin((path) => {{
       if (path.startsWith('/workstreams/') && path.endsWith('/archive')) return {{ ok: true, archived: true, archived_count: 0 }};
       return {{}};
-    }}, verify?.stored ?? {{ 'rail.open': RAIL_OPEN }});
+    }}, verify?.stored ?? cards?.stored ?? {{ 'rail.open': RAIL_OPEN, 'rail.items': RAIL_ITEMS_OPEN }});
 
     const paneW = Number(qs.get('pane'));
     if ([260, 280, 320, 344, 480, 560].includes(paneW)) document.documentElement.style.setProperty('--hd-pane-w', `${{paneW}}px`);
@@ -202,6 +218,9 @@ SIDEBAR_HTML = f"""<!doctype html>
     // A verify scene's Workstream is not Active (waiting / done): open its section so the stored Unit shows.
     if (verify) document.querySelectorAll('[data-action="toggle-ws"][aria-expanded="false"]').forEach(b => b.click());
     if (verify) await settle(120);
+    // An intervention scene opens more items than the stack's fold shows: unfold it.
+    if (cards?.unfold) document.querySelector('[data-action="fold-needs"][aria-expanded="false"]')?.click();
+    if (cards?.unfold) await settle(120);
     if (qs.get('archive') === '1') {{
       document.querySelector('[data-action="ws-menu"]')?.click();
       await settle();
@@ -215,15 +234,11 @@ SIDEBAR_HTML = f"""<!doctype html>
       document.querySelector('.fc2-beacon')?.click();
       await settle(120);
     }}
-    // Controls clipped by the pane edge, or a horizontally scrolling rail, land in data-qa-overflow.
-    const rail = document.querySelector('.fc2-rail');
-    const edge = rail?.getBoundingClientRect();
-    const clipped = edge ? [...rail.querySelectorAll('button, a')].filter(b => {{
-      const r = b.getBoundingClientRect();
-      return r.width > 0 && (r.left < edge.left - 0.5 || r.right > edge.right + 0.5);
-    }}).map(b => b.dataset.action || b.textContent.trim()) : [];
-    if (rail && rail.scrollWidth > rail.clientWidth + 1) clipped.push('fc2-rail:scroll-x');
-    document.body.dataset.qaOverflow = clipped.join(',');
+    // Controls clipped by the pane edge, a horizontally scrolling rail and clipped card text land in data-qa-overflow
+    // (an intervention scene with no card rendered: `fc2-iv:missing`); `?qa=1` measures every card disclosure open.
+    const found = await qaOverflow(['.fc2-rail'], settle, qs.get('qa') === '1');
+    if (cards && !document.querySelector('.fc2-rail .fc2-iv')) found.push('fc2-iv:missing');
+    document.body.dataset.qaOverflow = found.join(',');
     window.__ready = true;
   </script>
 </body>
