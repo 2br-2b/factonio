@@ -89,6 +89,7 @@ def _snapshot(home: Path) -> dict[str, bytes]:
 # --- ActionV2 builders (pure) ---------------------------------------------------------------------------------
 
 SHA = "a" * 40
+ITEM = "reply_blocked-0123456789abcdef"
 
 
 def _all_actions(**disabled: Any) -> list[dict[str, Any]]:
@@ -116,8 +117,9 @@ class TestActions(unittest.TestCase):
                    "/countersign": api._COUNTERSIGN_FIELDS, "/trail/decisions": api._HUMAN_DECISION_FIELDS,
                    "/v2/trail/decisions": api._V2_DECISION_FIELDS,
                    "/repos/acme/harness/approve": ("confirmed", "expected_digest", "revoke"),
-                   "/changes/acme/7/refresh-gate": api._REFRESH_GATE_FIELDS, "/panels/evaluate": api._PANEL_EVALUATE_FIELDS}
-        built = _all_actions()
+                   "/changes/acme/7/refresh-gate": api._REFRESH_GATE_FIELDS, "/panels/evaluate": api._PANEL_EVALUATE_FIELDS,
+                   f"/v2/inbox/{ITEM}/recheck": actions.RECHECK_BLOCKER_BODY}
+        built = [*_all_actions(), actions.recheck_blocker_action(item_id=ITEM)]
         self.assertEqual([a["kind"] for a in built], list(actions.ACTION_KINDS))
         for act in built:
             with self.subTest(kind=act["kind"]):
@@ -125,7 +127,7 @@ class TestActions(unittest.TestCase):
                 self.assertEqual((act["enabled"], act["disabled_reason"], act["method"]), (True, None, "POST"))
                 self.assertIn(act["confirmation"], actions.CONFIRMATIONS)
                 path = act["endpoint"].replace("/repos/acme/", "/repos/{slug}/").replace(
-                    "/changes/acme/7/", "/changes/{slug}/{change_id}/")
+                    "/changes/acme/7/", "/changes/{slug}/{change_id}/").replace(ITEM, "{item_id}")
                 self.assertIn(("POST", path), routes)
                 body = {**act["pins"], **{i["name"]: "x" for i in act["inputs"]}, "confirmed": True}
                 self.assertEqual(set(body) - set(allowed[act["endpoint"]]), set())
@@ -133,7 +135,7 @@ class TestActions(unittest.TestCase):
         for land in (built[0], _all_actions(disabled_reason="Not yet.")[0]):  # enabled or not, it names its Change
             self.assertEqual(land["label"], "Land #7")
         self.assertEqual([a["accepts_idempotency_key"] for a in built],
-                         [False, False, True, True, True, True, False, False, True, False, False])
+                         [False, False, True, True, True, True, False, False, True, False, False, False])
         self.assertEqual(actions.IDEMPOTENT_ENDPOINTS, {"/trail/decisions", "/countersign", "/v2/trail/decisions"})
         for endpoint, accepts in (("/trail/decisions", True), ("/countersign", True), ("/v2/trail/decisions", True),
                                   ("/land-change", False), ("/publish-change", False), ("/trail/decisions/x", False),
@@ -160,6 +162,11 @@ class TestActions(unittest.TestCase):
                          ("/panels/evaluate", {"panel_id": "vp_0123abcdef", "workstream": "ws-a"}, "none",
                           "Re-check panel"))
         self.assertEqual(api.PANEL_ID_RE, actions.PANEL_ID_RE)
+        self.assertEqual((built[11]["pins"], built[11]["confirmation"], built[11]["label"], built[11]["inputs"]),
+                         ({}, "none", "Check again", []))
+        for bad in ("reply_blocked-" + "A" * 16, "x", "../reply_blocked-" + "a" * 16, None):
+            with self.assertRaisesRegex(ValueError, "inbox item id"):
+                actions.recheck_blocker_action(item_id=bad)  # type: ignore[arg-type]
 
     def test_disabled_actions_carry_a_reason_and_bad_facts_fail(self):
         for act in _all_actions(disabled_reason="Retry 2 of 4 is running"):

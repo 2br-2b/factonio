@@ -18,7 +18,7 @@ import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, Optional
 
-from . import interventions, taxonomy
+from . import actions, interventions, taxonomy
 from .served import TITLE_MAX_CHARS, served_text
 
 KINDS: tuple[str, ...] = tuple(code for code, _ in taxonomy.INBOX_KINDS)
@@ -141,9 +141,9 @@ def unit_items(unit: Mapping[str, Any], detail: Mapping[str, Any], base: Mapping
 
 
 def reply_items(replies: Iterable[Mapping[str, Any]], roots: Sequence[str] = (), **base: Any) -> list[Item]:
-    """One ``reply_blocked`` item per `attention_facts` ``reply`` fact: ``actions: []``, the block reason as context,
-    its `interventions.reply_brief` and the sentence of that brief's type; ``base`` sets ``workstream``, ``repo`` and
-    ``deep_link``."""
+    """One ``reply_blocked`` item per `attention_facts` ``reply`` fact: the block reason as context, its
+    `interventions.reply_brief`, the sentence of that brief's type and ``actions`` (``recheck_blocker`` iff
+    `interventions.recheckable`, else none); ``base`` sets ``workstream``, ``repo`` and ``deep_link``."""
     out = []
     for card in replies:
         item = make_item("reply_blocked", (base.get("workstream"), card["card_id"]),
@@ -151,13 +151,14 @@ def reply_items(replies: Iterable[Mapping[str, Any]], roots: Sequence[str] = (),
                          card_id=card["card_id"], created_ms=card["created_ms"], roots=roots, **base)
         brief = interventions.reply_brief(card.get("status"), card["card_id"], card["title"], card.get("block"),
                                           card.get("message"), item["context"], roots)
-        out.append({**item, "sentence": interventions.sentence(brief), "intervention": brief})
+        acts = [actions.recheck_blocker_action(item_id=item["id"])] if interventions.recheckable(brief) else []
+        out.append({**item, "sentence": interventions.sentence(brief), "intervention": brief, "actions": acts})
     return out
 
 
 def workstream_items(view: WorkstreamView, roots: Sequence[str] = ()) -> list[Item]:
-    """Every inbox item of one workstream: replies to needs-input cards (``actions: []``, the block reason as
-    context), designs awaiting approval (with their approve / revision actions) and the unit items; all of them
+    """Every inbox item of one workstream: replies to needs-input cards (the block reason as context), designs
+    awaiting approval (with their approve / revision actions) and the unit items; all of them
     ``maintenance`` once the workstream is closed."""
     detail, facts = view
     name = detail["workstream"]

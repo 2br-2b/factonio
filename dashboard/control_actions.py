@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib
+import os
+import sqlite3
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
 from fastapi import HTTPException
 
@@ -165,3 +168,92 @@ def evaluate_arena(payload: Any) -> Any:
     if not res.get("ok"):
         raise HTTPException(status_code=404, detail=str(res.get("error") or "No arena found."))
     return validation.scrub_public({"ok": True, **res["arena"]})
+
+
+# --- `POST /v2/inbox/{item_id}/recheck`: a read-only re-check of a guard-reported blocker ---------------------------
+
+_git_cli = importlib.import_module(f"{bootstrap.PKG_NAME}.foundation.git_cli")
+_git_storage = importlib.import_module(f"{bootstrap.PKG_NAME}.foundation.git_storage")
+_interventions = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.interventions")
+_intervention_reads = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.intervention_reads")
+_trail = importlib.import_module(f"{bootstrap.PKG_NAME}.trail")
+_watermark = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.watermark")
+_epoch_ms = importlib.import_module(f"{bootstrap.PKG_NAME}.projections.workstream_units").epoch_ms
+_RECHECK_GIT_TIMEOUT_S = 10
+
+
+class RecheckRefused(Exception):
+    """A re-check that must not run: ``status`` (403 / 409) and a path-free ``message``."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def _modified_now(path: str, slug: str, registry: dict[str, Any]) -> Optional[tuple[bytes, ...]]:
+    """The modified tracked files (raw names) of one reported checkout now, or ``None`` (unavailable): the path must literally be
+    the registered ``slug``'s root or one of its listed worktrees (`intervention_reads.checkout_root`) and its git
+    storage proven self-contained (`git_storage.prove_storage`) before any git process starts; git then runs inert
+    and pinned to exactly that storage (`git_cli.inert_status_paths`)."""
+    root = _intervention_reads.checkout_root(path, slug, registry)
+    storage = _git_storage.prove_storage(os.path.normpath(path), root) if root is not None else None
+    if storage is None:
+        return None
+    try:
+        return _git_cli.inert_status_paths(*storage, timeout=_RECHECK_GIT_TIMEOUT_S)
+    except (RuntimeError, OSError):
+        return None
+
+
+def _latest_in_trail(card_id: str, request_id: str) -> Callable[[sqlite3.Connection], Optional[str]]:
+    """`trail.log_decision_once` ``existing``: inside the append's ``BEGIN IMMEDIATE``, the id of a re-check of
+    ``request_id`` recorded less than the throttle window ago (a concurrent caller won), else ``None``."""
+    def existing(conn: sqlite3.Connection) -> Optional[str]:
+        latest = _interventions.latest_recheck(_intervention_reads.card_trail_rows(conn, card_id), request_id)
+        throttled = _interventions.recheck_throttled(latest, int(time.time() * 1000))
+        return str(latest["id"]) if throttled and latest is not None else None
+    return existing
+
+
+def recheck_blocker(item_id: str, payload: Any, load_item: Callable[[str], Optional[dict[str, Any]]],
+                    registry: dict[str, Any]) -> dict[str, Any]:
+    """Re-check the condition a guard reported on the served inbox item ``item_id`` (``load_item``): read
+    ``git status`` of every reported checkout (each resolved to the one registered Repository the item names;
+    nothing outside it is ever read) and append one ``blocker_recheck`` Trail row; nothing else is written or run.
+    Concurrent calls: the throttle check and the append share one ``BEGIN IMMEDIATE`` transaction, so within the
+    throttle window exactly one row is written and every other caller returns that row with ``throttled: true``.
+    Checked in order: `RecheckRefused` 403 (worker context), ``HTTPException`` 422 for a body with any key but
+    ``confirmed`` (``true``), then `RecheckRefused` 404 (no such open item) and 409 (not re-checkable);
+    `watermark.StoreUnavailableError` when a store is unreadable."""
+    if _config.in_worker_context():
+        raise RecheckRefused(403, "forbidden", "A blocker re-check is owner-only: it cannot run from a worker.")
+    body = validation.require_json_object(payload, optional=True)
+    validation.reject_unknown_keys(body, _projection_actions.RECHECK_BLOCKER_BODY)
+    validation.optional_confirmed(body)
+    item = load_item(item_id)
+    if item is None:
+        raise RecheckRefused(404, "not_found", "No open inbox item has that id.")
+    card_id, brief = item.get("card_id"), item.get("intervention") or {}
+    if not isinstance(card_id, str) or not _interventions.recheckable(brief):
+        raise RecheckRefused(409, "not_recheckable", "This item has no condition that can be checked again.")
+    facts = _intervention_reads.load_recheck(card_id)
+    target = _interventions.recheck_target(facts["event"], facts["rows"])
+    if target is None:
+        raise RecheckRefused(409, "not_recheckable", "This item has no condition that can be checked again.")
+    request_id, paths = target
+    latest = _interventions.latest_recheck(facts["rows"], request_id)
+    if _interventions.recheck_throttled(latest, int(time.time() * 1000)) and latest is not None:
+        return _interventions.recheck_result(latest, throttled=True)
+    slug = brief["condition"]["repo"]
+    check, files = _interventions.recheck_verdict([_modified_now(p, slug, registry) for p in paths])
+    try:
+        row, status = _trail.log_decision_once(
+            _interventions.RECHECK_DECISION, existing=_latest_in_trail(card_id, request_id), actor="human",
+            card_id=card_id, workstream=item.get("workstream"), result="recorded",
+            why=f"Blocker re-checked: {check}.", evidence=_interventions.recheck_evidence(request_id, check, files))
+    except (sqlite3.Error, OSError) as exc:
+        raise _watermark.StoreUnavailableError("trail.db is unavailable: the re-check was not recorded.") from exc
+    stored = _interventions.latest_recheck([{**row, "ts_ms": _epoch_ms(row.get("ts"))}], request_id)
+    if stored is None:
+        raise _watermark.StoreUnavailableError("trail.db is unavailable: the re-check cannot be read back.")
+    return _interventions.recheck_result(stored, throttled=status != "written")

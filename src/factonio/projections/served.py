@@ -1,9 +1,11 @@
 """Served free text of the `/v2` read models (pure, zero I/O): one clipped, host-path / barrier-checked line
-(`served_text`) or a multi-line text withheld line by line (`served_lines`, shared with the report viewer)."""
+(`served_text`), a multi-line text withheld line by line (`served_lines`, shared with the report viewer) or one file
+name served whole and losslessly (`serve_path`: never through a prose helper)."""
 
 from __future__ import annotations
 
 import codecs
+import re
 from typing import Any, Iterable, NamedTuple, Optional, Sequence
 
 from ..foundation.vocabulary import HOLDOUT_REDACTED, contains_holdout_reference, is_host_path_value
@@ -12,6 +14,9 @@ from ..metrics.workstream_summary.core import clip_line
 TITLE_MAX_CHARS = 200
 TEXT_MAX_CHARS = 200
 RUNS_MARKER = "plugin-data/factonio/runs"
+PATH_MAX_CHARS = 4096  # a served file name longer than this is withheld whole, never cut
+_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f]")  # every Unicode ``Cc`` character
+_PATH_ESCAPE_RE = re.compile(r"(\\\\|\\x[0-9a-f]{2})")
 
 
 def served_text(value: Any, limit: int = TEXT_MAX_CHARS, roots: Sequence[str] = ()) -> Optional[str]:
@@ -84,3 +89,48 @@ def served_lines(value: str | bytes, markers: Sequence[str], *, max_bytes: int, 
 def safe_lines(served: ServedLines) -> str:
     """The lines of ``served`` that no policy withheld (placeholders dropped), for one-line previews."""
     return "\n".join(line for line in served.text.split("\n") if line != HOLDOUT_REDACTED)
+
+
+def encode_path(raw: bytes) -> str:
+    """The lossless, injective display form of a raw file name: ``\\`` doubled, every control character (tab,
+    newline and CR included) and every byte that is not UTF-8 as ``\\xNN`` per byte, every other character (each
+    space too) unchanged. `path_bytes` inverts it."""
+    out = []
+    for ch in raw.decode("utf-8", "surrogateescape"):
+        if ch == "\\":
+            out.append("\\\\")
+        elif _CONTROL_RE.match(ch) or "\udc80" <= ch <= "\udcff":
+            out.append("".join(f"\\x{b:02x}" for b in ch.encode("utf-8", "surrogateescape")))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def path_bytes(served: Any) -> Optional[bytes]:
+    """The raw file name whose `encode_path` form is exactly ``served``, else ``None`` (not a string, or not that
+    canonical form: a stray backslash, a raw control character, an escape of a printable character)."""
+    if not isinstance(served, str):
+        return None
+    try:
+        raw = b"".join((b"\\" if p == "\\\\" else bytes.fromhex(p[2:])) if n % 2 else p.encode("utf-8")
+                       for n, p in enumerate(_PATH_ESCAPE_RE.split(served)))
+    except UnicodeEncodeError:
+        return None
+    return raw if encode_path(raw) == served else None
+
+
+def serve_path(raw: Any, roots: Sequence[str] = ()) -> Optional[str]:
+    """The one served form of a file name (`encode_path`), or ``None`` when it is withheld: not non-empty bytes, its
+    raw name withheld by the information barrier or a host path (`withholds_line` with the host ``roots``, judged on
+    every control-separated segment and on the name with controls removed), or served longer than `PATH_MAX_CHARS`.
+    Never clipped, folded or stripped: distinct raw names stay distinct."""
+    if not isinstance(raw, bytes) or not raw:
+        return None
+    text = raw.decode("utf-8", "surrogateescape")
+    markers = path_markers([*roots, RUNS_MARKER])
+    if HOLDOUT_REDACTED in text or contains_holdout_reference(text) or any(
+            withholds_line(part, markers, host_paths=True) for part in (_CONTROL_RE.sub("", text),
+                                                                         *_CONTROL_RE.split(text))):
+        return None
+    served = encode_path(raw)
+    return served if len(served) <= PATH_MAX_CHARS else None

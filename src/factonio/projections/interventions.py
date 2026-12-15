@@ -22,7 +22,7 @@ from typing import Any, Optional, TypeGuard
 
 from ..foundation.vocabulary import contains_holdout_reference
 from . import taxonomy
-from .served import RUNS_MARKER, ServedLines, path_markers, served_lines, served_text
+from .served import RUNS_MARKER, ServedLines, path_bytes, path_markers, serve_path, served_lines, served_text
 
 TYPES: tuple[str, ...] = tuple(code for code, _ in taxonomy.INTERVENTION_TYPES)
 
@@ -48,12 +48,19 @@ GATE_WHO: dict[str, str] = {
 ROLE_DRIFT_TEXT: dict[bool, tuple[str, str]] = {  # copies reported -> (headline, why), both about the past report
     False: ("A guard stopped this card after it reported modified tracked files in its checkout",
             "A Define card may not edit the Repository. When the guard ran, it reported modified tracked files and "
-            "refused the card's tool calls. That report has not been re-checked: the checkout may have changed since."),
+            "refused the card's tool calls."),
     True: ("A guard stopped this card after it reported a copy of a registered Repository without .git",
            "A Define card may not edit the Repository, and git status cannot see edits in a copy. When the guard ran, "
-           "it reported the copy and refused the card's tool calls. That report has not been re-checked: the copy "
-           "may have changed since."),
+           "it reported the copy and refused the card's tool calls."),
 }
+ROLE_DRIFT_CHECK_WHY: dict[str, str] = {  # condition.check -> how the why ends
+    "not_checked": " That report has not been re-checked: the checkout may have changed since.",
+    "present": " A re-check found modified tracked files in the checkout now.",
+    "cleared": " A re-check found no modified tracked files: this report is out of date.",
+    "unavailable": " A re-check could not read the checkout, so the report is not confirmed.",
+}
+RESUME_DRAFT = "The reported condition was checked again and is cleared. Please resume this card."
+COPY_UNCHECKED_WHY = " That report has not been re-checked: the copy may have changed since."
 ROLE_DRIFT_WHO = ("The Repository owner, or whoever changed files in that checkout. Factonio changes nothing "
                   "there.")
 OPTION_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -305,6 +312,14 @@ def message_responses(card_id: Optional[str], title: Optional[str]) -> list[dict
              "draft": f"{_draft_head(card_id, title)}\n\nMy reply: "}]
 
 
+def resume_responses(card_id: Optional[str], title: Optional[str]) -> list[dict[str, str]]:
+    """The one draft of a ``blocker`` whose re-check reads ``cleared``: a resume request naming the card."""
+    if card_id is None:
+        return []
+    return [{"id": "resume", "label": "Draft resume request", "effect": EFFECT,
+             "draft": f"{_draft_head(card_id, title)}\n{RESUME_DRAFT}"}]
+
+
 def decision_responses(card_id: Optional[str], title: Optional[str], options: Sequence[Mapping[str, Any]]
                        ) -> list[dict[str, str]]:
     """One draft per option of a ``decision``, each naming the card and the chosen option's label."""
@@ -342,19 +357,62 @@ def _structured(request: Request, roots: Sequence[str], card_id: Optional[str], 
                  responses=decision_responses(card_id, title, shown))
 
 
-def _condition(row: Mapping[str, Any], roots: Sequence[str]) -> dict[str, Any]:
+def _served_paths(raws: Sequence[Optional[bytes]], roots: Sequence[str]) -> tuple[list[str], int]:
+    """``(served names, withheld count)`` of raw file names (``None``: unreadable), in order, each through
+    `serve_path` alone: whole and lossless, or withheld and counted."""
+    served = [s for s in (serve_path(r, roots) for r in raws) if s is not None]
+    return served, len(raws) - len(served)
+
+
+def _reported_bytes(name: str) -> Optional[bytes]:
+    """The raw name of a guard-reported file (stored as git status decoded it), else ``None``."""
+    try:
+        return name.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return None
+
+
+def _unstored(total: Any, stored: int) -> int:
+    return total - stored if _int(total) and total > stored else 0
+
+
+def _reported(checkout: Mapping[str, Any]) -> tuple[list[str], int]:
+    """``(stored names, names not stored)`` of one reported checkout: ``count`` (uncapped) less the string names the
+    row stores. A missing or malformed ``files`` / ``count`` (not an int at least the stored list) fails closed: at
+    least one name counts as not stored (a valid ``count`` still bounds it from below), so the list never reads as
+    complete."""
+    files, count = checkout.get("files"), checkout.get("count")
+    stored = files if isinstance(files, list) else []
+    names = [f for f in stored if isinstance(f, str)]
+    if isinstance(files, list) and _int(count) and count >= len(stored):
+        return names, count - len(names)
+    return names, max(len(stored) - len(names) + 1, count - len(names) if _int(count) else 0)
+
+
+def _condition(row: Mapping[str, Any], roots: Sequence[str], rows: Sequence[Mapping[str, Any]] = ()
+               ) -> dict[str, Any]:
     """The ``role_drift`` condition: reported time, the registered slug every reported checkout resolves to (the
     loader replaces each checkout ``path`` by its registered ``repo`` or ``None``; never a host path) and the
-    reported file names: every name stored on the row, in order and whole (a host path or barrier-tainted name is
-    dropped, never clipped)."""
+    reported file names (`_served_paths`); ``facts_withheld`` counts the names not served (withheld, or beyond what the row
+    stores: `_reported`). The newest re-check of the row (`latest_recheck` over ``rows``) sets ``check`` and ``checked_ms``:
+    ``present`` serves the files modified at that check, ``cleared`` none, ``unavailable`` keeps the reported
+    names."""
     evidence = row["evidence"]
     checkouts = [c for c in evidence.get("checkouts") or () if isinstance(c, Mapping)]
     slugs = {c.get("repo") for c in checkouts}
     repo = slugs.pop() if len(slugs) == 1 and not evidence.get("copies") else None
-    files = [f for c in checkouts if isinstance(c.get("files"), list) for f in c["files"] if isinstance(f, str)]
-    facts = [s for s in (served_text(f, max(len(f), 1), roots) for f in files) if s is not None]
-    return {"code": ROLE_DRIFT_DECISION, "reported_ms": row.get("ts_ms"), "check": "not_checked",
-            "checked_ms": None, "repo": served_text(repo, 100, roots), "facts": facts}
+    reported = [_reported(c) for c in checkouts]
+    facts, withheld = _served_paths([_reported_bytes(f) for names, _ in reported for f in names], roots)
+    out = {"code": ROLE_DRIFT_DECISION, "reported_ms": row.get("ts_ms"), "check": "not_checked",
+           "checked_ms": None, "repo": served_text(repo, 100, roots), "facts": facts,
+           "facts_withheld": withheld + sum(missing for _, missing in reported)}
+    latest = None if evidence.get("copies") else latest_recheck(rows, str(row.get("id")))
+    if latest is None:
+        return out
+    if latest["check"] != "unavailable":
+        facts, withheld = _served_paths([path_bytes(f) for f in latest["files"]], roots)
+        out.update(facts=facts, facts_withheld=withheld + _unstored(latest["total"], len(latest["files"])))
+    return {**out, "check": latest["check"], "checked_ms": latest["ts_ms"]}
 
 
 def _parked(status: Any, payload: Mapping[str, Any]) -> Optional[dict[str, Any]]:
@@ -385,9 +443,12 @@ def reply_brief(status: Any, card_id: Optional[str], title: Optional[str], block
     if row is None:
         out = _base("message", "legacy", responses=message_responses(card_id, title))
     elif row["decision"] == ROLE_DRIFT_DECISION:
-        headline, why = ROLE_DRIFT_TEXT[bool(row["evidence"].get("copies"))]
-        out = _base("blocker", "structured", headline=headline, why=why, who_can_act=ROLE_DRIFT_WHO,
-                    condition=_condition(row, roots))
+        copies = bool(row["evidence"].get("copies"))
+        headline, why = ROLE_DRIFT_TEXT[copies]
+        condition = _condition(row, roots, block.get("rows") or ())
+        out = _base("blocker", "structured", headline=headline, who_can_act=ROLE_DRIFT_WHO, condition=condition,
+                    why=why + (COPY_UNCHECKED_WHY if copies else ROLE_DRIFT_CHECK_WHY[condition["check"]]),
+                    responses=resume_responses(card_id, title) if condition["check"] == "cleared" else [])
     else:
         request, errors = validate_request(row["evidence"])
         if request is None:
@@ -702,6 +763,91 @@ def detail(item: Mapping[str, Any], facts: Optional[Mapping[str, Any]], roots: S
                      **{k: item.get(k) for k in ("workstream", "unit_key", "repo")}}}
     digest = hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
     return {**body, "version": f"d{digest}"}
+
+
+# --- re-check (pure): `POST /v2/inbox/{item_id}/recheck` --------------------------------------------------------
+
+CHECK_STATES: tuple[str, ...] = ("present", "cleared", "unavailable")  # what a `blocker_recheck` row records
+RECHECK_SCHEMA = 1
+RECHECK_THROTTLE_MS = 10_000
+RECHECK_MAX_FILES = 50  # file names stored per row; ``total`` counts them all
+LOADED_DECISIONS: tuple[str, ...] = (*BOUND_DECISIONS, RECHECK_DECISION)  # the Trail rows the loaders read
+
+
+def recheckable(brief: Mapping[str, Any]) -> bool:
+    """Whether an item's ``intervention`` serves an enabled ``recheck_blocker`` action: a ``role_drift`` blocker
+    whose every reported checkout resolves to one registered Repository (``condition.repo``; never a copy)."""
+    condition = brief.get("condition")
+    return brief.get("type") == "blocker" and isinstance(condition, Mapping) \
+        and condition.get("code") == ROLE_DRIFT_DECISION and condition.get("repo") is not None
+
+
+def recheck_target(event: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
+                   ) -> Optional[tuple[str, list[str]]]:
+    """``(role_drift row id, reported checkout paths)`` of the row bound to the current block ``event`` (``rows``:
+    raw evidence) when it can be re-checked: no copy and at least one checkout, each with a non-blank string path;
+    else ``None``. The shell still resolves each path against the registered roots before anything is read."""
+    row = bind(event, rows)
+    evidence = row["evidence"] if row is not None and row["decision"] == ROLE_DRIFT_DECISION else None
+    checkouts = evidence.get("checkouts") if isinstance(evidence, Mapping) and not evidence.get("copies") else None
+    if row is None or not isinstance(checkouts, list) or not checkouts:
+        return None
+    paths = [c.get("path") if isinstance(c, Mapping) else None for c in checkouts]
+    clean = [p for p in paths if isinstance(p, str) and p.strip()]
+    return (str(row["id"]), clean) if len(clean) == len(paths) else None
+
+
+def recheck_verdict(results: Sequence[Optional[Sequence[bytes]]]) -> tuple[str, list[bytes]]:
+    """``(check, files)`` of one re-check from each reported checkout's modified tracked files now (raw names;
+    ``None``: it could not be read): ``unavailable`` with no files when there is no result or any is ``None``; else
+    ``present`` with every raw name once, in first-seen order, or ``cleared``."""
+    if not results or any(r is None for r in results):
+        return "unavailable", []
+    files = list(dict.fromkeys(f for r in results if r is not None for f in r))
+    return ("present" if files else "cleared"), files
+
+
+def recheck_evidence(request_id: str, check: str, files: Sequence[bytes]) -> dict[str, Any]:
+    """The ``blocker_recheck`` row evidence, bound to the ``role_drift`` row ``request_id``: at most
+    `RECHECK_MAX_FILES` of the raw ``files`` as `serve_path` stores them (a withheld one is not stored) and the
+    ``total`` of every raw name."""
+    if check not in CHECK_STATES:
+        raise ValueError(f"check must be one of {', '.join(CHECK_STATES)}")
+    return {"schema": RECHECK_SCHEMA, "request_id": request_id, "check": check,
+            "files": _served_paths(files, ())[0][:RECHECK_MAX_FILES], "total": len(files)}
+
+
+def _recheck(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """``{id, check, files, total, ts_ms}`` of a well-formed ``blocker_recheck`` row, else ``None``."""
+    evidence, ts_ms = row.get("evidence"), row.get("ts_ms")
+    if row.get("decision") != RECHECK_DECISION or not isinstance(evidence, Mapping) or not _int(ts_ms) \
+            or evidence.get("schema") != RECHECK_SCHEMA or evidence.get("check") not in CHECK_STATES:
+        return None
+    files, total = evidence.get("files"), evidence.get("total")
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        return None
+    return {"id": row.get("id"), "check": evidence["check"], "files": files, "ts_ms": ts_ms,
+            "total": total if _int(total) and total >= len(files) else len(files)}
+
+
+def latest_recheck(rows: Sequence[Mapping[str, Any]], request_id: str) -> Optional[dict[str, Any]]:
+    """The newest (by ``ts_ms``, then row order) well-formed, unsuperseded ``blocker_recheck`` of the ``role_drift``
+    row ``request_id`` in ``rows`` (oldest first), as `_recheck` reads it; ``None`` when there is none."""
+    found = [(r["ts_ms"], n, r) for n, row in enumerate(rows) if row.get("superseded") is not True
+             and isinstance(row.get("evidence"), Mapping) and row["evidence"].get("request_id") == request_id
+             and (r := _recheck(row)) is not None]
+    return max(found, key=lambda t: (t[0], t[1]))[2] if found else None
+
+
+def recheck_throttled(latest: Optional[Mapping[str, Any]], now_ms: int) -> bool:
+    """Whether a re-check at ``now_ms`` returns the stored ``latest`` instead: it is less than
+    `RECHECK_THROTTLE_MS` old (or stamped in the future)."""
+    return latest is not None and now_ms - latest["ts_ms"] < RECHECK_THROTTLE_MS
+
+
+def recheck_result(latest: Mapping[str, Any], throttled: bool) -> dict[str, Any]:
+    """The `POST /v2/inbox/{item_id}/recheck` body of a stored re-check."""
+    return {"ok": True, "check": latest["check"], "checked_ms": latest["ts_ms"], "throttled": throttled}
 
 
 def gate_brief(kind: str, title: str, repo: Optional[str]) -> dict[str, Any]:

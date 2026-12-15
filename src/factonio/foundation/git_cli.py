@@ -300,6 +300,101 @@ def is_git_repo(path: PathLike, *, runner: Optional[Runner] = None) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
+# Settings that would make a status read run checkout-configured code, take a lock or read a file outside its storage.
+INERT_GIT_CONFIG: tuple[tuple[str, str], ...] = (
+    ("core.fsmonitor", "false"), ("core.untrackedCache", "false"), ("core.hooksPath", os.devnull),
+    ("core.attributesFile", os.devnull), ("core.excludesFile", os.devnull))
+_FILTER_KEYS_RE = r"^filter\..+\.(clean|smudge|process|required)$"
+
+
+def _config_env(env: Mapping[str, str], pairs: list[tuple[str, str]]) -> dict[str, str]:
+    """``env`` plus ``pairs`` as ``GIT_CONFIG_COUNT`` / ``GIT_CONFIG_KEY_n`` / ``GIT_CONFIG_VALUE_n`` (a key may hold
+    ``=``, which ``-c key=value`` would split on)."""
+    out = {k: v for k, v in env.items() if k != "GIT_CONFIG_PARAMETERS" and not k.startswith(
+        ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    for n, (key, value) in enumerate(pairs):
+        out[f"GIT_CONFIG_KEY_{n}"], out[f"GIT_CONFIG_VALUE_{n}"] = key, value
+    return {**out, "GIT_CONFIG_COUNT": str(len(pairs)), "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def hidden_index_entries(ls_files_z: bytes) -> list[str]:
+    """Pure: the paths in ``git ls-files -z -s -v`` output whose edits ``git status`` would not show: gitlinks (mode
+    ``160000``: a submodule or embedded repository, with or without ``.gitmodules``) and entries marked
+    assume-unchanged (a lowercase tag) or skip-worktree (``S``). Unparseable records count as hidden."""
+    out = []
+    for record in os.fsdecode(ls_files_z).split("\0"):
+        if not record:
+            continue
+        meta, tab, path = record.partition("\t")
+        fields = meta.split(" ")
+        if not tab or len(fields) != 4 or fields[1] == "160000" or fields[0] == "S" or fields[0].islower():
+            out.append(path or record)
+    return out
+
+
+def head_gitlinks(ls_tree_z: bytes) -> list[str]:
+    """Pure: the paths in ``git ls-tree -r -z HEAD`` output that are not a plain blob (file, executable or symlink):
+    gitlinks, whose staged deletion ``git status --ignore-submodules=all`` would not show. Unparseable records count."""
+    return [rec.partition("\t")[2] or rec for rec in os.fsdecode(ls_tree_z).split("\0")
+            if rec and not rec.startswith(("100644 blob ", "100755 blob ", "120000 blob "))]
+
+
+def pinned_git_env(work_tree: str, git_dir: str, common_dir: str,
+                   base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """A scrubbed environment (`minimal_subprocess_env`, every inherited ``GIT_*`` dropped) that pins git to one
+    proven storage: explicit work tree, git dir, common dir, index and object directory, no alternates, no system or
+    global config, and discovery stopped above the work tree."""
+    env = {k: v for k, v in minimal_subprocess_env(base=base).items() if not k.startswith("GIT_")}
+    return {**env, "GIT_DIR": git_dir, "GIT_WORK_TREE": work_tree, "GIT_COMMON_DIR": common_dir,
+            "GIT_INDEX_FILE": os.path.join(git_dir, "index"), "GIT_OBJECT_DIRECTORY": os.path.join(common_dir, "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": "", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_ATTR_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1",
+            "GIT_CEILING_DIRECTORIES": os.path.dirname(work_tree.rstrip(os.sep)) or os.sep}
+
+
+def inert_status_paths(work_tree: str, git_dir: str, common_dir: str, *, timeout: float = 10,
+                       runner: Optional[Runner] = None) -> tuple[bytes, ...]:
+    """The modified or staged tracked files of ``work_tree`` (raw path bytes, each once, sorted), read by git pinned to the already-proven storage
+    (`pinned_git_env`) without running anything the checkout configures and without taking locks: `INERT_GIT_CONFIG`
+    and every configured ``filter.<driver>`` neutralized (listed by a ``git config`` read first), no rename detection
+    (it would read, or lazily fetch, blob contents). ``RuntimeError`` when git cannot run, times out or fails (an
+    unborn ``HEAD`` too), and when the index or ``HEAD`` holds an entry whose edits status would not show
+    (`hidden_index_entries`, `head_gitlinks`: nested repositories are never entered, so "nothing modified" cannot
+    be confirmed).
+
+    shortcut: with filters off, a stat-dirty file whose clean filter (e.g. Git LFS) normalizes it reads as modified
+    (errs toward ``present``, never ``cleared``); upgrade to per-filter inert reads if that misleads owners."""
+    if not all(os.path.isabs(p) for p in (work_tree, git_dir, common_dir)):
+        raise RuntimeError("git storage paths are not absolute")
+    env, pairs = pinned_git_env(work_tree, git_dir, common_dir), list(INERT_GIT_CONFIG)
+    listed = run_git_ro(["config", "--null", "--name-only", "--get-regexp", _FILTER_KEYS_RE], cwd=work_tree,
+                        env=_config_env(env, pairs), text=False, timeout=timeout, runner=runner, capture_errors=True)
+    if listed.returncode not in (0, 1):  # 1: no filter configured
+        raise RuntimeError(f"git config exited {listed.returncode}")
+    drivers = sorted({key.rpartition(".")[0] for key in os.fsdecode(listed.stdout).split("\0") if key})
+    pairs += [(f"{d}.{k}", v) for d in drivers for k, v in (("clean", ""), ("smudge", ""), ("process", ""),
+                                                             ("required", "false"))]
+    index = run_git_ro(["ls-files", "-z", "-s", "-v"], cwd=work_tree, env=_config_env(env, pairs), text=False,
+                       timeout=timeout, runner=runner, capture_errors=True)
+    if index.returncode != 0:
+        raise RuntimeError(f"git ls-files exited {index.returncode}")
+    if hidden_index_entries(index.stdout):
+        raise RuntimeError("the index holds entries whose edits git status does not show")
+    tree = run_git_ro(["ls-tree", "-r", "-z", "--full-tree", "HEAD"], cwd=work_tree, env=_config_env(env, pairs),
+                      text=False, timeout=timeout, runner=runner, capture_errors=True)
+    if tree.returncode != 0:
+        raise RuntimeError(f"git ls-tree exited {tree.returncode}")
+    if head_gitlinks(tree.stdout):
+        raise RuntimeError("HEAD holds entries whose staged edits git status does not show")
+    proc = run_git_ro(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all",
+                       "--no-renames"], cwd=work_tree, env=_config_env(env, pairs), text=False, timeout=timeout,
+                      runner=runner, capture_errors=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"git status exited {proc.returncode}")
+    status = parse_status_z(proc.stdout.decode("utf-8", "surrogateescape"))
+    return tuple(sorted({path.encode("utf-8", "surrogateescape") for _, path in status}))
+
+
 def git_err(proc: subprocess.CompletedProcess, what: str) -> str:
     detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
     return f"git {what} failed: {detail}"

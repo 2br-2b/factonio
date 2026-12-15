@@ -13,7 +13,7 @@ from typing import Any, Optional
 CONFIRMATIONS: tuple[str, ...] = ("none", "hold_or_sha", "confirm")
 ACTION_KINDS: tuple[str, ...] = (
     "land_change", "publish_change", "countersign", "revoke_countersign", "approve_design", "request_design_revision",
-    "approve_harness", "revoke_harness", "add_evidence", "refresh_gate", "recheck_panel",
+    "approve_harness", "revoke_harness", "add_evidence", "refresh_gate", "recheck_panel", "recheck_blocker",
 )
 WHY_MAX_LENGTH = 4000
 OVERRIDE_TARGET_REASON = "An override cannot be corrected; record a new override instead."
@@ -22,6 +22,8 @@ RESERVED_TARGET_REASON = "A reserved system decision cannot be corrected; record
 IDEMPOTENT_ENDPOINTS: frozenset[str] = frozenset({"/trail/decisions", "/countersign", "/v2/trail/decisions"})
 _PATH_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 PANEL_ID_RE = re.compile(r"\Avp_[0-9a-f]{6,32}\Z")  # what `POST /panels/evaluate` accepts as ``panel_id``
+ITEM_ID_RE = re.compile(r"\A[a-z_]+-[0-9a-f]{16}\Z")  # an inbox item id (`inbox.item_id`)
+RECHECK_BLOCKER_BODY: tuple[str, ...] = ("confirmed",)  # what `POST /v2/inbox/{item_id}/recheck` accepts
 
 Pin = Any  # str | int | bool | list[str]; None-valued pins are dropped
 
@@ -193,4 +195,15 @@ def add_evidence_action(*, supersedes_id: str, phase: str, workstream: Optional[
         pins={"kind": "correction", "phase": phase, "supersedes_id": supersedes_id, "workstream": workstream,
               "repo": repo, "card_id": card_id},
         inputs=[_why()], disabled_reason=disabled_reason,
+    )
+
+
+def recheck_blocker_action(*, item_id: str) -> dict[str, Any]:
+    """A read-only re-check of the condition a guard reported on inbox item ``item_id`` (records one Trail row and
+    changes nothing else); ``ValueError`` unless ``item_id`` has the inbox item id shape."""
+    if not isinstance(item_id, str) or not ITEM_ID_RE.fullmatch(item_id):
+        raise ValueError("item_id must be an inbox item id")
+    return action(
+        "recheck_blocker", "Check again", "Reads git status in the reported checkout. Changes nothing.",
+        f"/v2/inbox/{item_id}/recheck", pins={}, confirmation="none",
     )

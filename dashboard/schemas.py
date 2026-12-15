@@ -179,7 +179,7 @@ class ActionV2(_Wire):
 
 
 class V2ErrorDetail(_Wire):
-    code: Literal["invalid_request", "not_found", "conflict", "forbidden", "store_unavailable", "busy"]; message: str
+    code: Literal["invalid_request", "not_found", "conflict", "forbidden", "store_unavailable", "busy", "not_recheckable"]; message: str
 
 
 class V2Error(_Wire):
@@ -887,7 +887,7 @@ class WorkstreamDetailResponse(_WorkstreamFieldsV2):
 # `InboxItemV2.intervention` (text served whole; open enums: an unknown ``type`` renders as a ``message``).
 class InterventionOptionV2(_Wire): id: str; label: str; consequence: str; recommended: bool
 class InterventionRecommendationV2(_Wire): option_id: Optional[str]; why: str
-class InterventionConditionV2(_Wire): code: str; reported_ms: Optional[int]; check: str; checked_ms: Optional[int]; repo: Optional[str]; facts: list[str]
+class InterventionConditionV2(_Wire): code: str; reported_ms: Optional[int]; check: str; checked_ms: Optional[int]; repo: Optional[str]; facts: list[str]; facts_withheld: int = Field(default=0, ge=0)
 class InterventionParkedV2(_Wire): code: str; recurrences: int = Field(ge=0); limit: Optional[int] = Field(ge=0)
 class InterventionResponseV2(_Wire): id: str; label: str; effect: str; draft: str = Field(min_length=1)  # never sent
 

@@ -205,6 +205,13 @@ contract: every label, state, eligibility and change notification a `/v2` client
   and Trail rows with a fixed number of card-id-indexed queries, inside one snapshot per store. The read is redone
   unless the watermark is unchanged since the inbox item was read. `interventions.detail` serves the whole worker
   message through `served.served_lines`, the line policy the investigation report viewer also uses.
+  Only `POST /v2/inbox/{item_id}/recheck` re-checks a guard-reported blocker (`dashboard/control_actions.py`). Each
+  reported checkout must literally be the registered root the item names or a worktree its git lists, with no
+  symlink in any component (`intervention_reads.repo_of`). Before any git process starts,
+  `git_storage.prove_storage` proves the root's `.git` self-contained by allowlist: every entry a real directory or
+  regular file, no outward pointer, within an entry budget. `git_cli.inert_status_paths` then reads it pinned to that
+  storage with checkout-configured code, locks and lazy fetches off. A gitlink in the index or `HEAD` makes it `unavailable`. One `blocker_recheck` Trail row records the verdict (`interventions.recheck_verdict`), and the throttle
+  check shares its write transaction. The list brief projects the newest row into `condition.check`.
 - `/v2` routes in `dashboard/plugin_api.py` parse the raw query (errors are `{"detail": {"code", "message"}}`, never
   FastAPI's list-shaped 422), validate through `dashboard/schemas.py` (the source of `api.generated.ts`) and scrub.
 - `repos.py` serves `GET /v2/repos*` and `GET /v2/policy`. It computes pure Repository > global > default inheritance

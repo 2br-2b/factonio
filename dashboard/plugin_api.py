@@ -121,6 +121,7 @@ _CAPABILITY_ROUTES: dict[str, tuple[str, str]] = {
     "v2_inbox": ("GET", "/v2/inbox"),
     "v2_insights": ("GET", "/v2/insights"),
     "v2_interventions": ("GET", "/v2/inbox/{item_id}"),
+    "v2_recheck_blocker": ("POST", "/v2/inbox/{item_id}/recheck"),
     "v2_meta_taxonomy": ("GET", "/v2/meta/taxonomy"),
     "v2_policy": ("GET", "/v2/policy"),
     "v2_refresh": ("POST", "/v2/refresh"),
@@ -856,6 +857,30 @@ def v2_inbox_item(item_id: str, request: Request):
     if body is None:
         raise _v2_error(404, "not_found", "No open inbox item has that id.")
     return _v2_public(_schemas.InterventionDetailResponse, body)
+
+
+@router.post("/v2/inbox/{item_id}/recheck")
+def v2_inbox_recheck(item_id: str, request: Request, payload: Any = Depends(_v2_json_body)):
+    """Re-check the condition a guard reported on one ``blocker`` item: a read-only ``git status`` of each reported
+    checkout of its registered Repository, then one ``blocker_recheck`` Trail row; nothing else changes (no unblock,
+    resume, edit or clean). Within 10 s of the last re-check of the same report it returns that one with
+    ``throttled: true`` and writes nothing; concurrent calls write at most one row. ``{ok, check, checked_ms,
+    throttled}``; ``403`` worker context, ``404`` unknown or closed item, ``409 not_recheckable``, ``422`` malformed
+    id or any body key but ``confirmed``, ``503`` unreadable store."""
+    _v2_query(request, ())
+    if not _projection_inbox.is_item_id(item_id):
+        raise _v2_error(422, "invalid_request", "item_id must be an inbox item id returned by GET /v2/inbox.")
+    registry = _v2_store(_projection_repos.read_registry)
+
+    def load_item(wanted: str) -> Optional[dict[str, Any]]:
+        return next((i for i in _load_inbox(None)["items"] if i.get("id") == wanted), None)
+
+    try:
+        with _as_v2_error():
+            body = _v2_store(lambda: _control_actions.recheck_blocker(item_id, payload, load_item, registry))
+    except _control_actions.RecheckRefused as exc:
+        raise _v2_error(exc.status, exc.code, exc.message) from None
+    return _v2_public(_schemas.InterventionRecheckResponse, body)
 
 
 @router.get("/v2/workstreams/{workstream}")

@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
+from ..foundation.git_storage import symlink_free
 from ..foundation.store_kanban import chunked_in_query, read_snapshot, table_columns
 from ..trail.store import read_trail_snapshot
-from .interventions import BOUND_DECISIONS, COMMENT_MAX_BYTES, DETAIL_EVENT_KINDS, detail
+from .interventions import BOUND_DECISIONS, COMMENT_MAX_BYTES, DETAIL_EVENT_KINDS, LOADED_DECISIONS, detail
 from .watermark import (
     STORE_UNAVAILABLE,
     StoreChangedError,
@@ -66,32 +68,64 @@ def _replies_since(conn: sqlite3.Connection, ids: list[str]) -> dict[str, int]:
     return {str(task_id): int(count) for task_id, count in rows}
 
 
-def _repo_of(path: Any, registry: Mapping[str, Any]) -> Optional[str]:
-    """The registered slug whose checkout ``path`` is (or contains, e.g. a ``.worktrees/`` checkout), else ``None``.
-    The deepest matching root wins whatever the slug order (a checkout nested in another registered one is its own);
-    two slugs tied at that root are ambiguous and fail closed to ``None``."""
-    if not isinstance(path, str) or not os.path.isabs(path):
+_MAX_LISTED_WORKTREES = 512  # git's worktree list entries read per registered checkout; more are not recognized
+
+
+def _root(entry: Any) -> Optional[str]:
+    """A registered checkout's root, lexically normalized (``~`` expanded; symlinks are never resolved)."""
+    root = entry.get("path") if isinstance(entry, Mapping) else None
+    if not isinstance(root, str) or not root.strip() or "\0" in root:
         return None
-    target = os.path.normpath(path)
-    depth: dict[str, int] = {}
-    for slug, entry in registry.items():
-        root = entry.get("path") if isinstance(entry, Mapping) else None
-        if not isinstance(root, str) or not root.strip():
+    path = os.path.normpath(os.path.expanduser(root.strip()))
+    return path if os.path.isabs(path) else None
+
+
+def listed_worktrees(root: str) -> set[str]:
+    """The linked worktrees git itself lists for the checkout at ``root``, read as files (nothing runs): each
+    ``<root>/.git/worktrees/<id>/gitdir`` names ``<worktree>/.git`` (absolute, or relative to that entry), served
+    lexically normalized. An unreadable or malformed entry is skipped (that worktree is not recognized)."""
+    base = os.path.join(root, ".git", "worktrees")
+    try:
+        names = sorted(os.listdir(base))[:_MAX_LISTED_WORKTREES] if not os.path.islink(base) else []
+    except OSError:
+        return set()
+    out: set[str] = set()
+    for name in names:
+        try:  # never follow a symlink nor wait on a FIFO; only a regular file is read
+            fd = os.open(os.path.join(base, name, "gitdir"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, encoding="utf-8", errors="strict") as fh:
+                text = fh.read(4096).strip() if stat.S_ISREG(os.fstat(fh.fileno()).st_mode) else ""
+        except (OSError, UnicodeDecodeError):
             continue
-        for base in {os.path.normpath(os.path.expanduser(root.strip())), os.path.realpath(os.path.expanduser(root))}:
-            if target == base or target.startswith(base.rstrip(os.sep) + os.sep):
-                depth[str(slug)] = max(depth.get(str(slug), -1), len(base.rstrip(os.sep)))
-    deepest = max(depth.values(), default=-1)
-    best = [slug for slug, n in depth.items() if n == deepest]
-    return best[0] if len(best) == 1 else None
+        if text and "\0" not in text and "\n" not in text and os.path.basename(text) == ".git":
+            out.add(os.path.dirname(os.path.normpath(os.path.join(base, name, text))))  # relative: to its entry
+    return out
+
+
+def repo_of(path: Any, registry: Mapping[str, Any]) -> Optional[str]:
+    """The registered slug whose checkout ``path`` is, else ``None``: an absolute path without a ``..`` component and
+    without a symlink in any component (`git_storage.symlink_free`) that, lexically normalized, is exactly that
+    Repository's registered root or one of its worktrees git lists (`listed_worktrees`). A subdirectory, a traversal,
+    a symlink alias (even one resolving exactly to the root) or a path two slugs claim fails closed to ``None``."""
+    if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path or ".." in path.split(os.sep):
+        return None
+    written = os.path.normpath(path)
+    found = [str(slug) for slug, entry in registry.items()
+             if (root := _root(entry)) is not None and (written == root or written in listed_worktrees(root))]
+    return found[0] if len(found) == 1 and symlink_free(written) else None
+
+
+def checkout_root(path: Any, slug: str, registry: Mapping[str, Any]) -> Optional[str]:
+    """The registered root of ``slug`` when ``path`` is that Repository's checkout (`repo_of`), else ``None``."""
+    return _root(registry.get(slug)) if repo_of(path, registry) == slug else None
 
 
 def _evidence(decision: str, evidence: Any, registry: Mapping[str, Any]) -> Any:
-    """Row evidence with every ``role_drift`` checkout ``path`` replaced by its registered ``repo`` (or ``None``) and
-    copy paths dropped: no host path reaches the pure core."""
+    """Row evidence with every ``role_drift`` checkout ``path`` replaced by its registered ``repo`` (or ``None``), its
+    ``files`` and uncapped ``count`` kept as stored, and copy paths dropped: no host path reaches the pure core."""
     if decision != "role_drift" or not isinstance(evidence, dict):
         return evidence
-    checkouts = [{"repo": _repo_of(c.get("path"), registry), "files": c.get("files")}
+    checkouts = [{"repo": repo_of(c.get("path"), registry), "files": c.get("files"), "count": c.get("count")}
                  for c in evidence.get("checkouts") or () if isinstance(c, Mapping)]
     return {"run_id": evidence.get("run_id"), "checkouts": checkouts, "copies": bool(evidence.get("copies"))}
 
@@ -100,7 +134,7 @@ def _trail_rows(conn: Optional[sqlite3.Connection], ids: list[str], registry: Ma
                 ) -> dict[str, list[dict[str, Any]]]:
     if conn is None or not has_table(conn, "decisions"):
         return {}
-    names = ", ".join(f"'{name}'" for name in BOUND_DECISIONS)
+    names = ", ".join(f"'{name}'" for name in LOADED_DECISIONS)
     rows = chunked_in_query(
         conn, "SELECT d.card_id, d.id, d.ts, d.decision, d.evidence_json, EXISTS (SELECT 1 FROM decisions s WHERE "
         f"s.supersedes_id = d.id) FROM decisions d WHERE d.decision IN ({names}) AND d.card_id IN ({{placeholders}}) "
@@ -116,7 +150,7 @@ def _trail_rows(conn: Optional[sqlite3.Connection], ids: list[str], registry: Ma
 def load_blocks(kconn: sqlite3.Connection, tconn: Optional[sqlite3.Connection], cards: Sequence[Mapping[str, Any]],
                 registry: Mapping[str, Any]) -> BlockFacts:
     """``{card id: {reason, event, rows, replies_since}}`` of every ``blocked`` / ``triage`` card in ``cards``:
-    its newest block event (``reason`` is that event's), the comments since it and its `BOUND_DECISIONS` Trail rows
+    its newest block event (``reason`` is that event's), the comments since it and its `LOADED_DECISIONS` Trail rows
     (oldest first, host paths replaced by registered slugs). ``sqlite3.Error`` propagates (callers fail closed)."""
     ids = sorted({str(c.get("id")) for c in cards if c.get("status") in ("blocked", "triage")})
     if not ids or not has_table(kconn, "task_events"):
@@ -129,6 +163,33 @@ def load_blocks(kconn: sqlite3.Connection, tconn: Optional[sqlite3.Connection], 
         if card_id in out:
             out[card_id]["rows"] = rows
     return out
+
+
+def card_trail_rows(tconn: Optional[sqlite3.Connection], card_id: str) -> list[dict[str, Any]]:
+    """The card's `LOADED_DECISIONS` Trail rows on ``tconn``, oldest first, with their evidence as stored (raw
+    checkout paths: resolve each through `repo_of` before reading anything). One card-id-indexed query."""
+    if tconn is None or not has_table(tconn, "decisions"):
+        return []
+    names = ", ".join(f"'{name}'" for name in LOADED_DECISIONS)
+    rows = tconn.execute("SELECT d.id, d.ts, d.decision, d.evidence_json, EXISTS (SELECT 1 FROM decisions s WHERE "
+                         f"s.supersedes_id = d.id) FROM decisions d WHERE d.card_id = ? AND d.decision IN ({names}) "
+                         "ORDER BY d.rowid", (card_id,)).fetchall()
+    return [{"id": i, "ts_ms": epoch_ms(ts), "decision": d, "evidence": _json(raw), "superseded": bool(s)}
+            for i, ts, d, raw, s in rows]
+
+
+def load_recheck(card_id: str) -> dict[str, Any]:
+    """``{event, rows}`` of one card for `POST /v2/inbox/{item_id}/recheck`: its newest block event and its
+    `card_trail_rows`, each store read in one snapshot. Never called by a read route. `StoreUnavailableError` when a
+    store cannot be read."""
+    try:
+        with open_kanban() as kconn, open_trail() as tconn, read_snapshot(kconn), read_trail_snapshot(tconn):
+            found = _events(kconn, [card_id]).get(card_id) if kconn is not None and has_table(
+                kconn, "task_events") else None
+            rows = card_trail_rows(tconn, card_id)
+    except (sqlite3.Error, OSError) as exc:
+        raise StoreUnavailableError(STORE_UNAVAILABLE) from exc
+    return {"event": (found or {}).get("event"), "rows": rows}
 
 
 # --- `GET /v2/inbox/{item_id}`: one card's detail facts from one read snapshot per store ---------------------------

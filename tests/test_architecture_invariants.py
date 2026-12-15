@@ -1780,5 +1780,74 @@ class TestTestRuntimeAndDogfoodBoundaries(unittest.TestCase):
         self.assertEqual(_scan_real_home_calls('s = "Path.home() ~/.hermes"\n'), [])
 
 
+# --- file names are served through `served.serve_path` alone, never a prose helper --------------------------------
+
+FILE_NAME_MODULES = ("src/factonio/projections/interventions.py", "src/factonio/projections/intervention_reads.py",
+                     "src/factonio/foundation/git_cli.py", "dashboard/control_actions.py")
+PROSE_HELPERS = frozenset({"served_text", "clip_line", "served_lines", "trim_utf8", "safe_lines", "message_lines",
+                           "_served_all", "_line"})
+FILE_NAME_WORDS = frozenset({"files", "names", "paths"})
+
+
+def _flows(func: ast.AST) -> list[tuple[ast.AST, ast.AST]]:
+    """``(target, value)`` of every binding in ``func``: assignments, loops, comprehensions and walrus."""
+    out: list[tuple[ast.AST, ast.AST]] = []
+    for n in ast.walk(func):
+        if isinstance(n, ast.Assign):
+            out += [(t, n.value) for t in n.targets]
+        elif isinstance(n, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
+            out.append((n.target, n.value))
+        elif isinstance(n, (ast.For, ast.comprehension)):
+            out.append((n.target, n.iter))
+    return out
+
+
+def _scan_prose_file_names(source: str) -> list[str]:
+    """Each prose-helper call fed (through any chain of local bindings) by a file-name list or key (`FILE_NAME_WORDS`
+    as an identifier or string constant), and each ``facts`` / ``files`` field whose value calls a prose helper."""
+    found = []
+    for func in (n for n in ast.walk(ast.parse(source)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        tainted = set(FILE_NAME_WORDS)
+
+        def fed(node: ast.AST, tainted: set[str] = tainted) -> bool:
+            return any(isinstance(n, ast.Name) and n.id in tainted or isinstance(n, ast.Constant)
+                       and n.value in FILE_NAME_WORDS for n in ast.walk(node))
+
+        changed = True
+        while changed:
+            new = {n.id for target, value in _flows(func) if fed(value) for n in ast.walk(target)
+                   if isinstance(n, ast.Name)} - tainted
+            tainted |= new
+            changed = bool(new)
+        for call in (n for n in ast.walk(func) if isinstance(n, ast.Call)):
+            name = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", "")
+            if name in PROSE_HELPERS and any(fed(a) for a in (*call.args, *(k.value for k in call.keywords))):
+                found.append(f"line {call.lineno}: {func.name} serves a file name through {name}")
+        fields = [(k.value, v) for d in ast.walk(func) if isinstance(d, ast.Dict) for k, v in zip(d.keys, d.values, strict=True)
+                  if isinstance(k, ast.Constant)]
+        fields += [(k.arg, k.value) for c in ast.walk(func) if isinstance(c, ast.Call) for k in c.keywords]
+        found += [f"line {v.lineno}: {func.name} builds {key} from a prose helper" for key, v in fields
+                  if key in ("facts", "files") and any(isinstance(c, ast.Call) and getattr(
+                      c.func, "id", getattr(c.func, "attr", "")) in PROSE_HELPERS for c in ast.walk(v))]
+    return found
+
+
+class TestFileNamesNeverProse(unittest.TestCase):
+    def test_no_file_name_field_is_built_from_a_prose_helper(self):
+        for rel in FILE_NAME_MODULES:
+            with self.subTest(module=rel):
+                self.assertEqual(_scan_prose_file_names((ROOT / rel).read_text(encoding="utf-8")), [])
+
+    def test_the_scanner_catches_direct_chained_and_field_routes(self):
+        bad = ("def a(names, roots):\n    return [served_text(n, 9, roots) for n in names]\n"
+               "def b(row):\n    got = row['files']\n    first = got[0]\n    return clip_line(first, 5)\n"
+               "def c(x):\n    return {'facts': [served_text(x)], 'repo': served_text(x)}\n"
+               "def d(x):\n    out.update(files=sv.served_lines(x))\n")
+        self.assertEqual(_scan_prose_file_names(bad), [
+            "line 2: a serves a file name through served_text", "line 6: b serves a file name through clip_line",
+            "line 8: c builds facts from a prose helper", "line 10: d builds files from a prose helper"])
+        self.assertEqual(_scan_prose_file_names("def e(repo, roots):\n    return served_text(repo, 9, roots)\n"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

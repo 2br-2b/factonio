@@ -12,6 +12,9 @@ import contextlib
 import copy
 import importlib.util
 import json
+import os
+import shlex
+import shutil
 import sqlite3
 import sys
 import unittest
@@ -26,6 +29,7 @@ if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
 
 from factonio.projections import inbox, interventions as iv, taxonomy  # noqa: E402
+from factonio.projections.served import path_bytes, serve_path  # noqa: E402
 from factonio.projections import workstreams as ws  # noqa: E402
 
 given, settings, st = fx.given, fx.settings, fx.st
@@ -252,7 +256,8 @@ class TestBindAndBrief(unittest.TestCase):
         self.assertEqual((complete["type"], complete["provenance"]), ("decision", "structured"))
 
     def test_role_drift_is_a_blocker_without_reply_wording_or_host_paths(self):
-        drift = {"run_id": 3, "copies": False, "checkouts": [{"repo": "acme-api", "files": ["AGENTS.md", "README.md"]}]}
+        drift = {"run_id": 3, "copies": False, "checkouts": [{"repo": "acme-api", "files": ["AGENTS.md", "README.md"],
+                                                              "count": 2}]}
         brief = _brief(_block(3, [_row("intervention_request", _request(3)), _row("role_drift", drift, ts_ms=9_000)],
                               kind="block_loop_detected", recurrences=2, limit=2), status="triage")
         _validate(brief)
@@ -260,7 +265,7 @@ class TestBindAndBrief(unittest.TestCase):
                          ("blocker", "structured", [], []))
         self.assertEqual(brief["condition"], {"code": "role_drift", "reported_ms": 9_000, "check": "not_checked",
                                               "checked_ms": None, "repo": "acme-api",
-                                              "facts": ["AGENTS.md", "README.md"]})
+                                              "facts": ["AGENTS.md", "README.md"], "facts_withheld": 0})
         self.assertEqual(brief["parked"], {"code": "block_loop", "recurrences": 2, "limit": 2})
         self.assertEqual(iv.sentence(brief), "A guard stopped this card. No one is waiting for an answer.")
         for copies in (False, True):
@@ -290,21 +295,34 @@ class TestBindAndBrief(unittest.TestCase):
                 {"repo": "acme-api", "files": names[:size]}]})]))
             self.assertEqual(boundary["condition"]["facts"], names[:size])
 
-    def test_nested_checkouts_attribute_to_the_deepest_registered_root_whatever_the_slug_order(self):
-        from factonio.projections.intervention_reads import _repo_of
-        for outer, inner in (("a-outer", "z-inner"), ("z-outer", "a-inner")):
-            registry = {outer: {"path": "/repos/project"}, inner: {"path": "/repos/project/vendor/inner/"}}
-            for reg in (registry, dict(reversed(list(registry.items())))):
-                self.assertEqual(_repo_of("/repos/project/vendor/inner", reg), inner)
-                self.assertEqual(_repo_of("/repos/project/vendor/inner/.worktrees/t_1", reg), inner)
-                self.assertEqual(_repo_of("/repos/project/.worktrees/t_1", reg), outer)
-                self.assertEqual(_repo_of("/repos/project/vendor/innerx", reg), outer)
-                self.assertIsNone(_repo_of("/repos/other", reg))
-        tied = {"a": {"path": "/repos/project"}, "b": {"path": "/repos/project/"}, "c": {"path": "/repos"}}
-        self.assertIsNone(_repo_of("/repos/project/.worktrees/t_1", tied))
-        self.assertEqual(_repo_of("/repos/x", tied), "c")
-        for bad in (None, "", "repos/project", 3):
-            self.assertIsNone(_repo_of(bad, tied))
+    def test_repo_of_names_only_a_registered_root_or_a_worktree_git_lists(self):
+        import tempfile
+
+        from factonio.projections.intervention_reads import listed_worktrees, repo_of
+        with tempfile.TemporaryDirectory() as tmp:
+            outer, inner = os.path.join(tmp, "project"), os.path.join(tmp, "project", "vendor", "inner")
+            for root in (outer, inner):
+                os.makedirs(os.path.join(root, ".git"))
+            _list_worktree(outer, os.path.join(outer, ".worktrees", "t_1"))
+            _list_worktree(inner, os.path.join(inner, ".worktrees", "t_1"), relative=True)
+            for a, b in (("a-outer", "z-inner"), ("z-outer", "a-inner")):
+                registry = {a: {"path": outer}, b: {"path": inner + "/"}}
+                for reg in (registry, dict(reversed(list(registry.items())))):
+                    self.assertEqual(repo_of(inner, reg), b)
+                    self.assertEqual(repo_of(f"{inner}/.worktrees/t_1", reg), b)
+                    self.assertEqual(repo_of(f"{outer}/.worktrees/t_1", reg), a)
+                    self.assertEqual(repo_of(outer, reg), a)
+                    for other in (f"{outer}/vendor", f"{inner}x", f"{outer}/.worktrees/t_2", f"{inner}/.worktrees",
+                                  f"{inner}/..", f"{outer}/vendor/../vendor/inner", tmp, "/repos/other"):
+                        self.assertIsNone(repo_of(other, reg), other)
+            fifo = os.path.join(outer, ".git", "worktrees", "t_1", "gitdir")
+            os.unlink(fifo)
+            os.mkfifo(fifo)  # no writer: a blocking open would never return
+            self.assertEqual(listed_worktrees(outer), set())
+            tied = {"a": {"path": outer}, "b": {"path": outer + "/"}}
+            self.assertIsNone(repo_of(outer, tied))
+            for bad in (None, "", "repos/project", 3, outer + "\0"):
+                self.assertIsNone(repo_of(bad, {"a": {"path": outer}}))
 
     def test_parked_whatever_the_type_and_replies_since(self):
         for block in (None, _block(1, [_row("intervention_request", _request(1))], replies=2)):
@@ -351,6 +369,19 @@ class TestInterventionProperties(unittest.TestCase):
                 self.assertEqual((brief["type"], brief["provenance"]), ("message", "legacy"))
             if _HAS_API:  # the property-tests hook runs without fastapi / pydantic; the Hermes venv round-trips
                 self.assertEqual(ti._schemas().InterventionV2.model_validate(brief).model_dump(mode="json"), brief)
+
+        _PIECES = (b" ", b"  ", b"\\", b"\\x", b"ff", b"\t", b"\n", b"\r", b"\x00", b"\x7f", b"\xff", b"\xc2\x85", b"\xe2\x80", b"a")
+
+        @settings(max_examples=400, deadline=None, derandomize=True, database=None)
+        @given(st.lists(st.binary(max_size=10) | st.lists(st.sampled_from(_PIECES), max_size=8).map(b"".join),
+                        max_size=12, unique=True))
+        def test_serve_path_is_injective_and_serves_no_raw_control(self, raws):
+            served = {raw: out for raw in raws if (out := serve_path(raw)) is not None}
+            self.assertEqual(len(set(served.values())), len(served))  # distinct raw names, distinct facts
+            for raw, out in served.items():
+                self.assertEqual(path_bytes(out), raw)
+                out.encode("utf-8")  # no lone surrogate
+                self.assertFalse(any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in out), out)
 
 
 # --- read shell over real stores -----------------------------------------------------------------------------------
@@ -419,8 +450,8 @@ class TestInterventionRoutes(unittest.TestCase):
                               brief["condition"]["facts"]), ("role_drift", "not_checked", "acme-sample",
                                                              ["AGENTS.md", "README.md"]))
             self.assertEqual(brief["parked"], {"code": "block_loop", "recurrences": 2, "limit": 2})
-            self.assertEqual((item["sentence"], item["needs_you"], item["actions"]),
-                             (iv.SENTENCES["blocker"], True, []))
+            self.assertEqual((item["sentence"], item["needs_you"], [a["kind"] for a in item["actions"]]),
+                             (iv.SENTENCES["blocker"], True, ["recheck_blocker"]))
             self.assertFalse((home / "dev" / "sample" / "AGENTS.md").exists())  # the checkout is clean now
             for text in (item["sentence"], brief["headline"], brief["why"]):
                 self.assertNotIn("reply", text.lower())
@@ -439,6 +470,8 @@ class TestInterventionRoutes(unittest.TestCase):
             ti._register(home)
             local = home / "dev" / "sample"
             paths = [local, local / ".worktrees" / "t_a", local / ".worktrees" / "t_b"]
+            for tree in paths[1:]:
+                _list_worktree(local, tree)
             expected = {}
             for cid, size in (("t_d20", 20), ("t_d21", 21)):
                 run = _seed(home, conn, cid, offset=size)
@@ -1336,6 +1369,591 @@ class TestDetailBoundaries(unittest.TestCase):
             prior = body["prior"][0]
             self.assertEqual(([r["text"] for r in prior["replies"]], prior["replies_total"]),
                              ([f"reply {n}" for n in range(50)], 55))
+
+
+# --- re-check: `POST /v2/inbox/{item_id}/recheck` ------------------------------------------------------------------
+
+
+def _drift_row(run_id: int = 3, **evidence: Any) -> dict[str, Any]:
+    body = {"run_id": run_id, "checkouts": [{"repo": "acme-api", "files": ["AGENTS.md", "README.md"], "count": 2}],
+            **evidence}
+    return {**_row("role_drift", body, ts_ms=9_000), "id": "d_drift"}
+
+
+def _recheck_row(state: str, names: list[str], ts_ms: int, request_id: str = "d_drift", **kw: Any) -> dict[str, Any]:
+    evidence = {**iv.recheck_evidence(request_id, state, [os.fsencode(f) for f in names]), **kw}
+    return {**_row("blocker_recheck", evidence, ts_ms=ts_ms), "id": f"d_rc{ts_ms}"}
+
+
+class TestRecheckCore(unittest.TestCase):
+    def test_verdict_states(self):
+        self.assertEqual(iv.recheck_verdict([]), ("unavailable", []))
+        self.assertEqual(iv.recheck_verdict([(b"a.md",), None]), ("unavailable", []))
+        self.assertEqual(iv.recheck_verdict([(), ()]), ("cleared", []))
+        self.assertEqual(iv.recheck_verdict([(b"b.md", b"a.md"), (b"a.md", b"c.md")]),
+                         ("present", [b"b.md", b"a.md", b"c.md"]))
+        evidence = iv.recheck_evidence("d_1", "present", [f"f{n}".encode() for n in range(60)])
+        self.assertEqual((len(evidence["files"]), evidence["total"], evidence["schema"]), (50, 60, 1))
+        stored = iv.recheck_evidence("d_1", "present", [b"holdout/x", b"/home/u/.hermes/x", b"x" * 5000, b" a\t"])
+        self.assertEqual((stored["files"], stored["total"]), ([" a\\x09"], 4))  # withheld whole, never cut
+        with self.assertRaises(ValueError):
+            iv.recheck_evidence("d_1", "not_checked", [])
+
+    def test_each_check_state_shapes_the_brief_and_only_cleared_offers_the_resume_draft(self):
+        cases = {"present": (["AGENTS.md"], "found modified tracked files"), "cleared": ([], "out of date"),
+                 "unavailable": (["AGENTS.md", "README.md"], "could not read the checkout")}
+        for check, (facts, words) in cases.items():
+            with self.subTest(check=check):
+                rows = [_drift_row(), _recheck_row("present", ["X.md"], 9_500),
+                        _recheck_row(check, ["AGENTS.md"] if check == "present" else [], 12_000)]
+                brief = _brief(_block(3, rows, kind="block_loop_detected", recurrences=2, limit=2), status="triage")
+                _validate(brief)
+                cond = brief["condition"]
+                self.assertEqual((cond["check"], cond["checked_ms"], cond["facts"], cond["repo"]),
+                                 (check, 12_000, facts, "acme-api"))
+                self.assertIn(words, brief["why"])
+                self.assertEqual(brief["parked"]["code"], "block_loop")
+                self.assertEqual(iv.sentence(brief), iv.SENTENCES["blocker"])
+                drafts = brief["responses"]
+                self.assertEqual([r["id"] for r in drafts], ["resume"] if check == "cleared" else [])
+                for r in drafts:
+                    self.assertIn("t_d1", r["draft"])
+                    self.assertEqual((r["label"], r["effect"]), ("Draft resume request", iv.EFFECT))
+                text = json.dumps({**brief, "sentence": iv.sentence(brief)}).lower()
+                for word in ("reply", "discard", "revert", "delete", "clean up", "unblock"):
+                    self.assertNotIn(word, text)
+
+    def test_only_a_well_formed_unsuperseded_recheck_of_this_report_counts(self):
+        drift = _drift_row()
+        ignored = [_recheck_row("cleared", [], 20_000, request_id="d_other"),
+                   {**_recheck_row("cleared", [], 21_000), "superseded": True},
+                   _recheck_row("cleared", [], 22_000, schema=2), _recheck_row("cleared", [], 23_000, check="gone"),
+                   _recheck_row("cleared", [], 24_000, total=0) | {"evidence": {**iv.recheck_evidence("d_drift", "cleared", []),
+                                                                         "files": [1]}},
+                   {**_recheck_row("cleared", [], 1), "ts_ms": None}]
+        brief = _brief(_block(3, [drift, *ignored]))
+        self.assertEqual((brief["condition"]["check"], brief["responses"]), ("not_checked", []))
+        copies = _brief(_block(3, [_drift_row(copies=[{"repositories": ["x"]}]), _recheck_row("cleared", [], 30_000)]))
+        self.assertEqual((copies["condition"]["check"], copies["condition"]["repo"]), ("not_checked", None))
+        self.assertFalse(iv.recheckable(copies))
+        self.assertTrue(iv.recheckable(_brief(_block(3, [drift]))))
+        self.assertFalse(iv.recheckable(_brief(_block(3, [_row("intervention_request", _request(3))]))))
+
+    def test_present_file_names_follow_the_served_lines_policy_and_count_what_is_withheld(self):
+        names = ["ok.md", "/srv/r/leak.md", "holdout/s.md", "/home/u/.hermes/x.md", "fine.py"]
+        rows = [_drift_row(), _recheck_row("present", [], 15_000, check="present", total=60,
+                                           files=names + [f"n{n}" for n in range(45)] + ["bad\\", "c\nd"])]
+        cond = _brief(_block(3, rows), roots=("/srv/r",))["condition"]
+        self.assertEqual(cond["facts"][:2], ["ok.md", "fine.py"])
+        self.assertEqual((len(cond["facts"]), cond["facts_withheld"]), (47, 3 + 2 + 8))  # not canonical: withheld
+        reported = _brief(_block(3, [_drift_row(checkouts=[{"repo": "acme-api", "files": names, "count": 12}])]),
+                          roots=("/srv/r",))["condition"]
+        self.assertEqual((reported["facts"], reported["facts_withheld"]), (["ok.md", "fine.py"], 3 + 7))
+        for text in ("/srv/r", "holdout", ".hermes"):
+            self.assertNotIn(text, json.dumps(cond))
+
+    def test_a_missing_or_malformed_count_never_reads_as_complete(self):
+        names = ["a.md", "b.md"]
+        for count, files, want in ((2, names, 0), (5, names, 3), (None, names, 1), ("5", names, 1), (True, names, 1),
+                                   (1, names, 1), (2.0, names, 1), (3, ["a.md", 7], 2), (0, None, 1),
+                                   (30, None, 30)):
+            with self.subTest(count=count, files=files):
+                checkout = {"repo": "acme-api", "files": files, **({} if count is None else {"count": count})}
+                cond = _brief(_block(3, [_drift_row(checkouts=[checkout])]))["condition"]
+                self.assertEqual((cond["facts"], cond["facts_withheld"]),
+                                 ([f for f in files or () if isinstance(f, str)], want))
+
+    def test_throttle_and_target(self):
+        latest = iv.latest_recheck([_recheck_row("present", ["a"], 5_000), _recheck_row("cleared", [], 7_000)], "d_drift")
+        self.assertEqual((latest["check"], latest["ts_ms"]), ("cleared", 7_000))
+        self.assertTrue(iv.recheck_throttled(latest, 16_999))
+        self.assertFalse(iv.recheck_throttled(latest, 17_000))
+        self.assertTrue(iv.recheck_throttled(latest, 1_000))  # stamped in the future
+        self.assertFalse(iv.recheck_throttled(None, 0))
+        self.assertEqual(iv.recheck_result(latest, True), {"ok": True, "check": "cleared", "checked_ms": 7_000,
+                                                            "throttled": True})
+        event = _block(3, [])["event"]
+        raw = {**_drift_row(), "evidence": {"run_id": 3, "checkouts": [{"path": "/r/a"}, {"path": "/r/a/.wt/b"}]}}
+        self.assertEqual(iv.recheck_target(event, [raw]), ("d_drift", ["/r/a", "/r/a/.wt/b"]))
+        for bad in ([{"path": " "}], [{"path": 3}], [], [{"files": []}], "x"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(iv.recheck_target(event, [{**raw, "evidence": {"run_id": 3, "checkouts": bad}}]))
+        self.assertIsNone(iv.recheck_target(event, [{**raw, "evidence": {**raw["evidence"], "copies": [{}]}}]))
+        self.assertIsNone(iv.recheck_target({**event, "run_id": 4}, [raw]))  # an earlier run's report
+
+
+def _list_worktree(root: Any, tree: Any, relative: bool = False) -> None:
+    """Record ``tree`` in ``root``'s own worktree list (``.git/worktrees/<id>/gitdir``), as `git worktree add` does."""
+    entry = os.path.join(root, ".git", "worktrees", os.path.basename(tree))
+    os.makedirs(entry, exist_ok=True)
+    target = os.path.join(tree, ".git")
+    with open(os.path.join(entry, "gitdir"), "w", encoding="utf-8") as fh:
+        fh.write((os.path.relpath(target, entry) if relative else target) + "\n")
+
+
+def _git_checkout(path: Any) -> Any:
+    from tests._harness_fixtures import _commit_all, _git
+
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-q")
+    for name in ("AGENTS.md", "README.md"):
+        (path / name).write_text(f"# {name}\n")
+    _commit_all(path, "init")
+    return path
+
+
+def _drift(home: Any, conn: Any, cid: str, checkouts: list[Any], offset: int = 0) -> None:
+    from factonio import trail
+    from hermes_cli import kanban_db
+
+    run = _seed(home, conn, cid, offset=offset)
+    trail.log_decision("role_drift", card_id=cid, workstream="ws-iv", actor="worker", phase="define", result="blocked",
+                       why="drift", evidence={"run_id": run, "total": 1, "checkouts": [
+                           {"path": str(p), "files": ["AGENTS.md"], "count": 1} for p in checkouts]})
+    assert kanban_db.block_task(conn, cid, reason="role_drift", kind="needs_input")
+
+
+def _recheck(item_id: str, body: Any = None, **kw: Any) -> tuple[int, dict[str, Any]]:
+    res = fx._client()[1].post(f"{fx.API}/v2/inbox/{item_id}/recheck", **({"json": body} if body is not None else kw))
+    return res.status_code, res.json()
+
+
+def _rows(cid: str) -> list[dict[str, Any]]:
+    from factonio import trail
+
+    return [r for r in trail.query_decisions(card_id=cid) if r["decision"] == "blocker_recheck"]
+
+
+@contextlib.contextmanager
+def _clock(offset_s: float) -> Iterator[None]:
+    import time as real
+
+    now = real.time() + offset_s
+    with mock.patch("time.time", return_value=now):
+        yield
+
+
+class TestRecheckRoute(unittest.TestCase):
+    def test_present_then_cleared_after_the_throttle_and_nothing_else_changes(self):
+        from hermes_cli import kanban_db
+
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"
+            shutil.rmtree(local)
+            _git_checkout(local)
+            _drift(home, conn, "t_rc", [local])
+            (local / "AGENTS.md").write_text("edited\n")
+            item = _items()["t_rc"]
+            [act] = item["actions"]
+            self.assertEqual((act["kind"], act["enabled"], act["confirmation"], act["endpoint"], act["method"]),
+                             ("recheck_blocker", True, "none", f"/v2/inbox/{item['id']}/recheck", "POST"))
+            self.assertEqual(item["intervention"]["condition"]["check"], "not_checked")
+            self.assertEqual(_rows("t_rc"), [])  # a read never re-checks
+            before = (conn.execute("SELECT status, current_run_id FROM tasks WHERE id='t_rc'").fetchone(),
+                      conn.execute("SELECT COUNT(*) FROM task_events").fetchone(), _git_state(local))
+            status, body = _recheck(item["id"], {"confirmed": True})
+            self.assertEqual((status, body["check"], body["throttled"], body["ok"]), (200, "present", False, True))
+            present = _items()["t_rc"]
+            cond = present["intervention"]["condition"]
+            self.assertEqual((cond["check"], cond["checked_ms"], cond["facts"]), ("present", body["checked_ms"],
+                                                                                 ["AGENTS.md"]))
+            self.assertEqual((present["id"], present["lane"], present["intervention"]["responses"]),
+                             (item["id"], "needs_you", []))
+            (local / "AGENTS.md").write_text("# AGENTS.md\n")
+            status, again = _recheck(item["id"])  # within 10 s: the stored result, no row
+            self.assertEqual((status, again), (200, {**body, "throttled": True}))
+            self.assertEqual(len(_rows("t_rc")), 1)
+            with _clock(11):
+                status, cleared = _recheck(item["id"], {})
+            self.assertEqual((status, cleared["check"], cleared["throttled"]), (200, "cleared", False))
+            done = _items()["t_rc"]
+            self.assertEqual((done["lane"], done["needs_you"], done["intervention"]["condition"]["check"],
+                              [r["id"] for r in done["intervention"]["responses"]]),
+                             ("needs_you", True, "cleared", ["resume"]))
+            self.assertIn("out of date", done["intervention"]["why"])
+            rows = _rows("t_rc")
+            self.assertEqual([(r["actor"], r["result"], r["evidence"]["check"]) for r in rows],
+                             [("human", "recorded", "cleared"), ("human", "recorded", "present")])
+            self.assertNotIn(str(home), json.dumps(rows))
+            after = (conn.execute("SELECT status, current_run_id FROM tasks WHERE id='t_rc'").fetchone(),
+                     conn.execute("SELECT COUNT(*) FROM task_events").fetchone(), _git_state(local))
+            self.assertEqual(before[:2], after[:2])  # no unblock, resume or event
+            self.assertEqual(before[2][0], after[2][0])  # the index file is untouched
+            self.assertEqual(kanban_db.get_task(conn, "t_rc").status, "blocked")
+
+    def test_contract_errors(self):
+        from factonio import trail
+
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"
+            shutil.rmtree(local)
+            _git_checkout(local)
+            _drift(home, conn, "t_rc", [local])
+            run = _seed(home, conn, "t_dec", offset=1)
+            trail.log_decision("intervention_request", card_id="t_dec", workstream="ws-iv", actor="worker",
+                               why="ask", result="recorded", evidence=_request(run))
+            from hermes_cli import kanban_db
+            self.assertTrue(kanban_db.block_task(conn, "t_dec", reason="Which?", kind="needs_input"))
+            items = _items()
+            rc, dec = items["t_rc"]["id"], items["t_dec"]["id"]
+            self.assertEqual(items["t_dec"]["actions"], [])
+            cases = [(rc, {"why": "x"}, 422, "invalid_request"), (rc, {"confirmed": False}, 422, "invalid_request"),
+                     (rc, [1], 422, "invalid_request"), ("REPLY-x", {}, 422, "invalid_request"),
+                     ("reply_blocked-0000000000000000", {}, 404, "not_found"), (dec, {}, 409, "not_recheckable")]
+            for item_id, body, code, name in cases:
+                with self.subTest(item_id=item_id, body=body):
+                    status, res = _recheck(item_id, body)
+                    self.assertEqual((status, res["detail"]["code"]), (code, name))
+            status, res = _recheck(rc, content=b"{bad", headers={"content-type": "application/json"})
+            self.assertEqual((status, res["detail"]["code"]), (422, "invalid_request"))
+            with mock.patch("factonio.config.config.in_worker_context", return_value=True):
+                status, res = _recheck(rc, {"confirmed": True})
+            self.assertEqual((status, res["detail"]["code"]), (403, "forbidden"))
+            self.assertEqual(_rows("t_rc"), [])
+            status = fx._client()[1].get(f"{fx.API}/status").json()
+            self.assertIn("v2_recheck_blocker", status["capabilities"])
+            path = trail.trail_db_path()
+            saved = path.read_bytes()
+            path.write_bytes(b"\x00garbage" * 512)
+            status, res = _recheck(rc, {})
+            self.assertEqual((status, res["detail"]["code"]), (503, "store_unavailable"))
+            self.assertNotIn(str(home), json.dumps(res))
+            path.write_bytes(saved)
+
+    def test_only_registered_checkouts_are_ever_read(self):
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"
+            shutil.rmtree(local)
+            _git_checkout(local)
+            outside = _git_checkout(home / "outside")
+            (outside / "AGENTS.md").write_text("edited\n")
+            (local / "inner").mkdir()
+            (local / "inner" / "link").symlink_to(outside, target_is_directory=True)
+            (home / "alias").symlink_to(local, target_is_directory=True)
+            gitfile = local / ".worktrees" / "t_gf"
+            gitfile.mkdir(parents=True)
+            (gitfile / "AGENTS.md").write_text("edited\n")
+            (gitfile / ".git").write_text(f"gitdir: {outside / '.git'}\n")
+            _list_worktree(local, gitfile)
+            _list_worktree(local, home / "alias" / "t_lw")  # listed literally, but through a symlinked component
+            cases = {"t_out": [outside], "t_sym": [local / "inner" / "link"], "t_mix": [local, outside],
+                     "t_rel": ["dev/sample"], "t_sub": [local / "inner"], "t_dot": [f"{local}/inner/.."],
+                     "t_alias": [home / "alias"], "t_unl": [local / ".worktrees" / "t_unlisted"],
+                     "t_lw": [home / "alias" / "t_lw"]}
+            for n, (cid, paths) in enumerate(cases.items()):
+                _drift(home, conn, cid, paths, offset=n)
+            _drift(home, conn, "t_gf", [gitfile], offset=20)
+            items = _items()
+            with mock.patch("factonio.foundation.git_cli.run_git_ro", side_effect=AssertionError("git ran")):
+                for cid in cases:
+                    with self.subTest(cid=cid):
+                        item = items[cid]
+                        self.assertIsNone(item["intervention"]["condition"]["repo"])
+                        self.assertEqual(item["actions"], [])
+                        status, res = _recheck(item["id"], {})
+                        self.assertEqual((status, res["detail"]["code"]), (409, "not_recheckable"))
+                        detail = fx._client()[1].get(f"{fx.API}/v2/inbox/{item['id']}").json()["item"]
+                        self.assertEqual((detail["intervention"]["condition"]["repo"], detail["actions"]), (None, []))
+                # a worktree git lists whose gitfile points outside: served, but never read
+                self.assertEqual(items["t_gf"]["intervention"]["condition"]["repo"], "acme-sample")
+                status, res = _recheck(items["t_gf"]["id"], {})
+            self.assertEqual((status, res["check"]), (200, "unavailable"))
+            self.assertEqual([r["card_id"] for r in _rows("t_gf")], ["t_gf"])
+            for cid in cases:
+                self.assertEqual(_rows(cid), [])
+
+    def test_git_storage_not_proven_self_contained_is_unavailable_and_git_never_runs(self):
+        from tests._harness_fixtures import _commit_all, _git
+
+        def move_out(rel: str) -> Any:
+            def redirect(local: Any, ext: Any) -> None:
+                inside = local / ".git" / rel
+                shutil.move(str(inside), str(ext / rel.replace("/", "_")))
+                inside.symlink_to(ext / rel.replace("/", "_"))
+            return redirect
+
+        def fanout(local: Any, ext: Any) -> None:
+            move_out("objects/" + next(d for d in os.listdir(local / ".git" / "objects") if len(d) == 2))(local, ext)
+
+        def pointer(rel: str, text: str) -> Any:
+            return lambda local, ext: (local / ".git" / rel).write_text(text.format(ext=ext))
+
+        def symlinked_git(local: Any, ext: Any) -> None:
+            shutil.move(str(local / ".git"), str(ext / "git"))
+            (local / ".git").symlink_to(ext / "git", target_is_directory=True)
+
+        def gitfile(local: Any, ext: Any) -> None:
+            shutil.move(str(local / ".git"), str(ext / "git"))
+            (local / ".git").write_text(f"gitdir: {ext / 'git'}\n")
+
+        redirects = {
+            "objects": move_out("objects"), "objects/pack": move_out("objects/pack"), "fan-out": fanout,
+            "refs": move_out("refs/heads"), "index": move_out("index"), ".git itself": symlinked_git,
+            "gitfile": gitfile, "commondir": pointer("commondir", "{ext}\n"),
+            "relative commondir": pointer("commondir", "../../ext/.git\n"),
+            "alternates": pointer("objects/info/alternates", "{ext}\n"), "grafts": pointer("info/grafts", "x\n"),
+            "config include": pointer("config", "[include]\n\tpath = {ext}/cfg\n"),
+            "fifo": lambda local, ext: os.mkfifo(local / ".git" / "info" / "attributes"),
+            "budget": lambda local, ext: None,
+        }
+        with _store() as (home, conn):
+            ti._register(home)
+            local, ext = home / "dev" / "sample", home / "ext"
+            for n, (name, redirect) in enumerate(redirects.items()):
+                with self.subTest(redirect=name):
+                    shutil.rmtree(local, ignore_errors=True)
+                    shutil.rmtree(ext, ignore_errors=True)
+                    ext.mkdir()
+                    _git_checkout(local)
+                    _git(local, "gc", "-q")  # a pack beside a loose object
+                    (local / "README.md").write_text("again\n")
+                    _commit_all(local, "loose")
+                    redirect(local, ext)
+                    _drift(home, conn, f"t_sx{n}", [local], offset=n)
+                    item = _items()[f"t_sx{n}"]
+                    self.assertEqual(item["intervention"]["condition"]["repo"], "acme-sample")
+                    budget = 1 if name == "budget" else 100_000
+                    with mock.patch("subprocess.run", side_effect=AssertionError("git ran")) as run, \
+                            mock.patch("subprocess.Popen", side_effect=AssertionError("git ran")) as popen, \
+                            mock.patch("factonio.foundation.git_storage.MAX_STORAGE_ENTRIES", budget):
+                        status, res = _recheck(item["id"], {})
+                    self.assertEqual((status, res["check"], run.called, popen.called), (200, "unavailable", False, False))
+            shutil.rmtree(local)
+            _git_checkout(local)  # controls: a clean root, then a dirty root, then a dirty listed worktree
+            linked = local / ".worktrees" / "t_ok"
+            _git(local, "worktree", "add", "-q", str(linked))
+            (linked / "README.md").write_text("edited\n")
+            for n, (paths, want) in enumerate((([local], "cleared"), ([local], "present"), ([linked], "present"))):
+                if n == 1:
+                    (local / "AGENTS.md").write_text("edited\n")
+                _drift(home, conn, f"t_ok{n}", paths, offset=40 + n)
+                self.assertEqual(_recheck(_items()[f"t_ok{n}"]["id"], {}), (200, mock.ANY))
+                self.assertEqual(_rows(f"t_ok{n}")[0]["evidence"]["check"], want)
+
+    def test_an_embedded_repository_without_gitmodules_is_unavailable_never_cleared(self):
+        from tests._harness_fixtures import _commit_all, _git
+
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"
+            shutil.rmtree(local)
+            _git_checkout(local)
+            nested = _git_checkout(local / "nested")
+            _commit_all(local, "embed")  # a mode-160000 gitlink, no .gitmodules
+            self.assertIn("160000", _git(local, "ls-files", "-s", "nested"))
+            self.assertFalse((local / ".gitmodules").exists())
+            (nested / "AGENTS.md").write_text("edited inside\n")
+            _drift(home, conn, "t_emb", [local])
+            item_id = _items()["t_emb"]["id"]
+            status, res = _recheck(item_id, {})
+            self.assertEqual((status, res["check"]), (200, "unavailable"))
+            brief = _items()["t_emb"]["intervention"]
+            self.assertEqual((brief["condition"]["check"], brief["responses"]), ("unavailable", []))
+
+    def test_a_linked_worktree_of_the_registered_checkout_is_read(self):
+        from tests._harness_fixtures import _git
+
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"
+            shutil.rmtree(local)
+            _git_checkout(local)
+            linked = local / ".worktrees" / "t_wt"
+            _git(local, "worktree", "add", "-q", str(linked))
+            (linked / "README.md").write_text("edited\n")
+            _drift(home, conn, "t_wt", [linked])
+            status, res = _recheck(_items()["t_wt"]["id"], {})
+            self.assertEqual((status, res["check"]), (200, "present"))
+            self.assertEqual(_rows("t_wt")[0]["evidence"]["files"], ["README.md"])
+
+    def test_nested_registered_checkout_is_read_and_the_outer_one_is_not(self):
+        from factonio.repos import add_repo
+
+        with _store() as (home, conn):
+            ti._register(home)
+            outer = home / "dev" / "sample"
+            shutil.rmtree(outer)
+            _git_checkout(outer)
+            inner = _git_checkout(outer / "vendor" / "inner")
+            add_repo("acme/inner", local_path=str(inner), clone=False, inspect_remote=False)
+            (outer / "README.md").write_text("outer edit\n")
+            _drift(home, conn, "t_in", [inner])
+            item = _items()["t_in"]
+            self.assertEqual(item["intervention"]["condition"]["repo"], "acme-inner")
+            status, res = _recheck(item["id"], {})
+            self.assertEqual((status, res["check"]), (200, "cleared"))
+
+    def test_checkout_config_never_runs_hooks_filters_or_fsmonitor(self):
+        from tests._harness_fixtures import _commit_all, _git
+
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"
+            shutil.rmtree(local)
+            _git_checkout(local)
+            marks, hooks = home / "probe-marks", home / "probe-hooks"
+            marks.mkdir()
+            hooks.mkdir()
+            hook = home / "probe-hook.sh"
+            hook.write_text(f'#!/bin/sh\ntouch {shlex.quote(str(marks))}/"$(basename "$0")-$$"\ncat\n')
+            hook.chmod(0o755)
+            for name in ("post-index-change", "reference-transaction", "pre-commit"):
+                (hooks / name).symlink_to(hook)
+            (local / ".gitattributes").write_text("*.md filter=evil\n")
+            _commit_all(local, "attrs")
+            for key, value in (("core.fsmonitor", str(hook)), ("core.hooksPath", str(hooks)),
+                               ("filter.evil.clean", str(hook)), ("filter.evil.process", str(hook)),
+                               ("filter.evil.required", "true"), ("core.untrackedCache", "true")):
+                _git(local, "config", key, value)
+            os.utime(local / "README.md", (1, 1))  # stat-dirty: git would ask the clean filter
+            (local / "AGENTS.md").write_text("edited\n")
+            _drift(home, conn, "t_cfg", [local])
+            index = (local / ".git" / "index").stat()
+            status, res = _recheck(_items()["t_cfg"]["id"], {})
+            self.assertEqual(status, 200, res)
+            self.assertEqual(sorted(os.listdir(marks)), [])
+            self.assertEqual(res["check"], "present")
+            self.assertEqual(_rows("t_cfg")[0]["evidence"]["files"], ["AGENTS.md"])  # README.md: same bytes
+            self.assertFalse((local / ".git" / "index.lock").exists())
+            self.assertEqual(((local / ".git" / "index").stat().st_mtime_ns, (local / ".git" / "index").stat().st_size),
+                             (index.st_mtime_ns, index.st_size))
+            from factonio.foundation.git_cli import clean_git_env, run_git
+
+            run_git(["status", "--porcelain"], cwd=local, env=clean_git_env())  # negative control: plain git runs it
+            self.assertTrue(os.listdir(marks))
+
+    def test_concurrent_calls_write_exactly_one_row(self):
+        import threading
+
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"
+            shutil.rmtree(local)
+            _git_checkout(local)
+            _drift(home, conn, "t_cc", [local])
+            item_id = _items()["t_cc"]["id"]
+            barrier, out = threading.Barrier(6), []
+
+            def call() -> None:
+                barrier.wait()
+                out.append(_recheck(item_id, {}))
+
+            threads = [threading.Thread(target=call) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+            self.assertEqual(len(out), 6)
+            self.assertEqual({(s, b["check"], b["checked_ms"]) for s, b in out}, {(200, "cleared", out[0][1]["checked_ms"])})
+            self.assertEqual(sorted(b["throttled"] for _, b in out), [False] + [True] * 5)
+            self.assertEqual(len(_rows("t_cc")), 1)
+
+    def test_a_capped_guard_report_counts_every_name_not_served_on_list_detail_and_unavailable(self):
+        from factonio.entrypoints import agent_tools
+        from factonio.orchestrator import define_guardrails as dg
+        from hermes_cli import kanban_db
+
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"  # a stub `.git` directory: a re-check cannot read it
+            leaks = [f"{local}/leak{n}.md" for n in range(3)]  # host paths: never served
+            reports = {"t_cap": ([f"f{n:02}.md" for n in range(30)], 20, 10),
+                       "t_mix": (leaks + [f"f{n:02}.md" for n in range(27)], 20 + 3, 7)}
+            for n, (cid, (files, _, _)) in enumerate(reports.items()):
+                card = mock.Mock(card_id=cid, workstream="ws-iv")
+                drift = dg.RoleDrift(modified=((local, tuple(files)),))
+                run = _seed(home, conn, cid, offset=n)
+                with mock.patch.object(agent_tools, "_ROLE_DRIFT_LOGGED", set()), \
+                        mock.patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(run)}):
+                    agent_tools._log_role_drift_once(card, drift)
+                self.assertTrue(kanban_db.block_task(conn, cid, reason="role_drift", kind="needs_input"))
+            items = _items()
+            for cid, (files, withheld, served) in reports.items():
+                with self.subTest(cid=cid):
+                    item = items[cid]
+                    detail = fx._client()[1].get(f"{fx.API}/v2/inbox/{item['id']}").json()["item"]
+                    for cond in (item["intervention"]["condition"], detail["intervention"]["condition"]):
+                        self.assertEqual((cond["repo"], len(cond["facts"]), cond["facts_withheld"]),
+                                         ("acme-sample", served, withheld))
+                        self.assertEqual(len(cond["facts"]) + cond["facts_withheld"], len(files))
+                    self.assertEqual(_recheck(item["id"], {}), (200, mock.ANY))
+                    cond = _items()[cid]["intervention"]["condition"]
+                    self.assertEqual((cond["check"], len(cond["facts"]), cond["facts_withheld"]),
+                                     ("unavailable", served, withheld))
+                    self.assertNotIn(str(home), json.dumps(cond))
+
+    def test_unreadable_checkouts_are_unavailable(self):
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"  # a stub `.git` directory: git cannot read it
+            _list_worktree(local, local / ".worktrees" / "missing")  # listed by git, gone from disk
+            _drift(home, conn, "t_un", [local, local / ".worktrees" / "missing"])
+            status, res = _recheck(_items()["t_un"]["id"], {})
+            self.assertEqual((status, res["check"]), (200, "unavailable"))
+            cond = _items()["t_un"]["intervention"]["condition"]
+            self.assertEqual((cond["check"], cond["facts"]), ("unavailable", ["AGENTS.md", "AGENTS.md"]))
+
+    def test_whitespace_byte_and_backslash_names_stay_six_distinct_facts_on_list_detail_and_recheck(self):
+        from tests._harness_fixtures import _commit_all
+
+        with _store() as (home, conn):
+            ti._register(home)
+            local = home / "dev" / "sample"
+            shutil.rmtree(local)
+            _git_checkout(local)
+            raws = [b" a b.md", b"a  b.md", b"a b.md", b"a b.md ", b"byte\\xff.md", b"byte\xff.md"]  # sorted bytes
+            for raw in raws:
+                (local / os.fsdecode(raw)).write_text("x\n")
+            _commit_all(local, "names")
+            for raw in raws:
+                (local / os.fsdecode(raw)).write_text("y\n")
+            _drift(home, conn, "t_nm", [local])
+            item = _items()["t_nm"]
+            self.assertEqual(_recheck(item["id"], {})[1]["check"], "present")
+            served = [" a b.md", "a  b.md", "a b.md", "a b.md ", "byte\\\\xff.md", "byte\\xff.md"]
+            [row] = _rows("t_nm")
+            self.assertEqual((row["evidence"]["files"], row["evidence"]["total"]), (served, 6))
+            detail = fx._client()[1].get(f"{fx.API}/v2/inbox/{item['id']}").json()["item"]
+            for cond in (_items()["t_nm"]["intervention"]["condition"], detail["intervention"]["condition"]):
+                self.assertEqual((cond["facts"], len(set(cond["facts"])), cond["facts_withheld"]), (served, 6, 0))
+            self.assertEqual([path_bytes(f) for f in served], raws)
+
+    def test_list_reads_keep_a_constant_query_count_with_recheck_rows(self):
+        from factonio import trail
+
+        counts = []
+        for size in (5, 50):
+            with _store() as (home, conn):
+                for n in range(size):
+                    _drift(home, conn, f"t_q{n}", [home / "dev" / "sample"], offset=n)
+                    rid = next(r["id"] for r in trail.query_decisions(card_id=f"t_q{n}") if r["decision"] == "role_drift")
+                    trail.log_decision("blocker_recheck", card_id=f"t_q{n}", actor="human", result="recorded", why="x",
+                                       evidence=iv.recheck_evidence(rid, "present", [b"AGENTS.md"]))
+                statements: list[str] = []
+                with mock.patch.object(sqlite3, "connect", _traced(statements)):
+                    items = _items()
+                self.assertEqual({i["intervention"]["condition"]["check"] for i in items.values()}, {"present"})
+                counts.append(len([s for s in statements if "blocker_recheck" in s]))
+        self.assertEqual(counts[0], counts[1])
+        self.assertGreater(counts[0], 0)
+
+
+def _traced(statements: list[str]) -> Any:
+    real = sqlite3.connect
+
+    def connect(*args: Any, **kw: Any) -> sqlite3.Connection:
+        db = real(*args, **kw)
+        db.set_trace_callback(statements.append)
+        return db
+    return connect
+
+
+def _git_state(repo: Any) -> tuple[Any, ...]:
+    index = repo / ".git" / "index"
+    return ((index.stat().st_mtime_ns, index.read_bytes()), sorted(os.listdir(repo / ".git")))
 
 
 class TestInboxUnchangedBesidesTheBrief(unittest.TestCase):
