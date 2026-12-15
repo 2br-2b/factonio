@@ -52,7 +52,10 @@ query($owner: String!, $name: String!, $number: Int!, $threadsCursor: String, $c
                 pageInfo { hasNextPage endCursor }
                 nodes {
                   __typename
-                  ... on CheckRun { name status conclusion startedAt completedAt detailsUrl }
+                  ... on CheckRun {
+                    name status conclusion startedAt completedAt detailsUrl databaseId
+                    checkSuite { app { databaseId } workflowRun { workflow { databaseId } } }
+                  }
                   ... on StatusContext { context state targetUrl }
                 }
               }

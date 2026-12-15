@@ -44,7 +44,8 @@ from .gate_query import (
 from .gate_rules import (
     BLOCKER_CATEGORIES, FORGE_MERGEABLE as _FORGE_MERGEABLE, FORGE_REVIEW as _FORGE_REVIEW,
     MERGEABLE_RETRY_DELAY_S as _MERGEABLE_RETRY_DELAY_S, ROLLUP_FAIL as _ROLLUP_FAIL,
-    classify_contexts as _classify_contexts, comment_id as comment_id, evaluate_overlap_rebase_drift,
+    classify_contexts as _classify_contexts, comment_id as comment_id, effective_rollup_state,
+    evaluate_overlap_rebase_drift, latest_check_attempts,
     forge_check_detail as _forge_check_detail, forge_gate_categories, forge_thread as _forge_thread,
     gate_ci as _gate_ci, gate_conflicts as _gate_conflicts, gate_human_approval as _gate_human_approval,
     gate_result as _gate_result, had_previous_passing_ci as _had_previous_passing_ci,
@@ -580,13 +581,18 @@ def _inspect_pr_gate(
     if isinstance(queried, str):
         return {"ok": False, "repo": full_repo, "pr_number": int(pr_number), "error": queried}
     data, threads, threads_truncated, rollup, contexts, contexts_truncated = queried
+    contexts, superseded_checks = latest_check_attempts(contexts)
 
     unresolved_threads = [
         _normalize_thread(n) for n in threads if isinstance(n, dict) and not n.get("isResolved")
     ]
     check_details: list[dict[str, Any]] = []
     passed, failed, pending, approval_gates, pending_automations = _classify_contexts(contexts, check_details)
-    head_rollup_state = str((rollup or {}).get("state") or "").upper() or None
+    head_rollup_state_raw = str((rollup or {}).get("state") or "").upper() or None
+    head_rollup_state = effective_rollup_state(
+        head_rollup_state_raw, failed=failed, pending=pending, approval_gates=approval_gates,
+        truncated=contexts_truncated, superseded=superseded_checks,
+    )
 
     state = data.get("state")
     state_u = str(state or "").upper()
@@ -680,6 +686,8 @@ def _inspect_pr_gate(
         "threads_truncated": threads_truncated,
         "blocker_category": blocker_category,
         "head_rollup_state": head_rollup_state,
+        "head_rollup_state_raw": head_rollup_state_raw,
+        "superseded_checks": superseded_checks,
         "default_branch": default_branch,
         "is_stacked": bool(base_branch and base_branch != default_branch),
         "approval_gates": approval_gates,

@@ -1649,7 +1649,8 @@ class TestGateCheckDetailsAndSnapshots(unittest.TestCase):
                                           "pending": ["e2e", "deploy", "stale (stale)", "coverage", "expected"]})
         self.assertEqual(gate["approval_gates"], ["owner", "Code Review Gate", "manual approval"])
         self.assertIs(gate["threads_truncated"], False)
-        self.assertIn("... on CheckRun { name status conclusion startedAt completedAt detailsUrl }", _PR_GATE_QUERY())
+        self.assertIn("... on CheckRun { name status conclusion startedAt completedAt detailsUrl databaseId ",
+                      " ".join(_PR_GATE_QUERY().split()))
         self.assertIn("... on StatusContext { context state targetUrl }", _PR_GATE_QUERY())
 
     def test_every_remote_gate_persists_a_snapshot_with_its_source(self):

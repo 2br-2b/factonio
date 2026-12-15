@@ -240,6 +240,65 @@ def classify_contexts(
     return passed, failed, pending, approval_gates, automations
 
 
+def _positive_id(value: Any) -> Optional[int]:
+    return value if type(value) is int and value > 0 else None
+
+
+def _attempt_key(item: Any) -> Optional[tuple[str, int, Optional[int]]]:
+    """``(name, app id, workflow id)`` of a check run that carries a full attempt identity, else ``None``.
+
+    A null ``workflowRun`` is its own workflow value (``None``); a missing creation id, app id or name, a missing
+    ``workflowRun`` key, or a workflow run without a workflow id means no identity (never replaces, never replaced).
+    """
+    if not isinstance(item, dict) or _is_status_context(item) or _positive_id(item.get("databaseId")) is None:
+        return None
+    name, suite = item.get("name"), as_dict(item.get("checkSuite"))
+    app = _positive_id(as_dict(suite.get("app")).get("databaseId"))
+    if not isinstance(name, str) or not name.strip() or app is None or "workflowRun" not in suite:
+        return None
+    run = suite["workflowRun"]
+    if run is None:
+        return name, app, None
+    workflow = _positive_id(as_dict(as_dict(run).get("workflow")).get("databaseId"))
+    return None if workflow is None else (name, app, workflow)
+
+
+def latest_check_attempts(contexts: list[Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+    """``(kept, superseded)``: only the highest-``databaseId`` attempt of each ``(name, app, workflow)`` check run counts.
+
+    ``kept`` preserves input order (status contexts and identity-less check runs always stay); ``superseded`` holds
+    one ``{name, conclusion, id}`` per dropped lower-id attempt, sorted by ``id``. Never mutates ``contexts``.
+    """
+    latest: dict[tuple[str, int, Optional[int]], int] = {}
+    for item in contexts:
+        key = _attempt_key(item)
+        if key is not None:
+            latest[key] = max(latest.get(key, 0), item["databaseId"])
+    kept: list[Any] = []
+    superseded: list[dict[str, Any]] = []
+    for item in contexts:
+        key = _attempt_key(item)
+        if key is not None and item["databaseId"] < latest[key]:
+            superseded.append({"name": key[0], "conclusion": item.get("conclusion"), "id": item["databaseId"]})
+        else:
+            kept.append(item)
+    return kept, sorted(superseded, key=lambda s: s["id"])
+
+
+def effective_rollup_state(
+    raw: Optional[str], *, failed: list[str], pending: list[str], approval_gates: list[str], truncated: bool,
+    superseded: list[dict[str, Any]],
+) -> Optional[str]:
+    """``SUCCESS`` when a failing raw rollup is explained only by superseded failing attempts, else ``raw``.
+
+    Requires a ``FAILURE`` / ``ERROR`` raw state, at least one superseded attempt with a failing conclusion, and no
+    failed or pending counted check, no truncated contexts and no approval gate.
+    """
+    explained = any(str(s.get("conclusion") or "").upper() in _CHECK_FAIL for s in superseded)
+    clean = not failed and not pending and not truncated and not approval_gates
+    return "SUCCESS" if raw in ROLLUP_FAIL and explained and clean else raw
+
+
 def gate_result(gate: dict[str, Any]) -> str:
     if not gate.get("ok"):
         return "error"
