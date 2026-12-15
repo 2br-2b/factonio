@@ -12,30 +12,18 @@ import { KeyValue } from '../../components/KeyValue'
 import { marked } from '../../components/Marked'
 import { PAUSED_NOTE } from '../../components/ScreenState'
 import type { InboxItemV2, InterventionCommentV2, InterventionDetailResponse, InterventionMessageV2, InterventionPriorV2 } from '../../types/api.generated'
+import { cardMemory, detailKey, keyOf, recall, remember } from './snapshot'
+import type { CardMemory, Cursor, DetailState, Good } from './snapshot'
 import { Tone, createdAgo } from './text'
 
-/** Which page of earlier blocks (`prior_before`) and of one block's decisions (`decisions_before`) is shown. */
-interface Cursor { readonly prior: string | null; readonly decisions: string | null }
 const FIRST: Cursor = { prior: null, decisions: null }
-
-/** A failed refresh, shown in place (`retry`: read again). */
-export interface DetailError { readonly message: string; readonly retry: () => void }
-
-/** `unkeyed`: a detail was read but cannot be matched to the listed request (`reconcile`), so none is shown. */
-export type DetailState =
-  | { readonly state: 'off' | 'loading' | 'closed' | 'unkeyed' }
-  | { readonly state: 'error' } & DetailError
-  /** `at`: when `data` was read; `error`: its last refresh failed (`data` is the last good read); `stale`: paused feed. */
-  | { readonly state: 'ready'; readonly data: InterventionDetailResponse; readonly at: number; readonly error: DetailError | null; readonly stale: boolean; readonly cursor: Cursor; readonly page: (c: Cursor) => void }
-
-interface Good { readonly key: string; readonly data: InterventionDetailResponse; readonly at: number }
 
 /**
  * The detail of `item`, read only when the backend advertises `v2_interventions` and serves `intervention` (an older
  * backend: `off`, never a request). A `404` means the item closed since the list was read (a `405`: no detail route,
  * `off`); a `422` on a later page means the history moved, so the reader restarts from the first page. The last good
- * read of the shown page stays readable while a refresh loads or fails, even when the host dropped its cached data.
- * `busy`: a read is in flight.
+ * read of the listed request and shown page stays readable while a refresh loads or fails, even when the host dropped
+ * its cached data or the card remounted (`cardMemory`). `busy`: a read is in flight.
  */
 export function useInterventionDetail(ctx: PluginContext, item: InboxItemV2): { detail: DetailState; busy: boolean } {
   const { status } = useStatusQuery(ctx)
@@ -47,23 +35,24 @@ export function useInterventionDetail(ctx: PluginContext, item: InboxItemV2): { 
     queryFn: () => getInboxItem(ctx, item.id, { prior_before: cursor.prior, decisions_before: cursor.decisions }),
     enabled,
   })
-  const kept = useLastGood(JSON.stringify(queryKey), query)
   const failed = enabled && query.isError ? parseV2Error(query.error) : null
+  const kept = useLastGood(cardMemory(ctx, item.id), keyOf(item), cursor, query, failed)
   const restart = failed?.status === 422 && cursor !== FIRST
   useEffect(() => { if (restart) setCursor(FIRST) }, [restart])
   if (!enabled) return { detail: { state: 'off' }, busy: false }
   return { detail: detailState(query, failed, { kept, cursor, page: setCursor, paused }), busy: query.isFetching === true || query.isLoading === true }
 }
 
-/** The query's data with when it was read, else the last good read under the same `key` (a host that drops cached
- * data on invalidation still shows it while the refresh loads or fails). */
-function useLastGood(key: string, query: UseQueryResult<InterventionDetailResponse>): Good | null {
-  const [last, setLast] = useState<Good | null>(null)
+/** The query's data with when it was read, else the item's last good read of the listed request (`listed`) on the page:
+ * a host that drops cached data on invalidation, or a remounted card, still shows it while the refresh loads or fails. */
+function useLastGood(memory: CardMemory, listed: string | null, cursor: Cursor, query: UseQueryResult<InterventionDetailResponse>, failed: V2ClientError | null): Good | null {
+  const page = JSON.stringify([cursor.prior, cursor.decisions])
+  const gone = failed?.status === 404
   const data = query.data
   const at = typeof query.dataUpdatedAt === 'number' ? query.dataUpdatedAt : 0
-  useEffect(() => { if (data !== undefined) setLast({ key, data, at }) }, [key, data, at])
-  if (data !== undefined) return { key, data, at }
-  return last?.key === key ? last : null
+  const fresh = data === undefined ? null : { key: detailKey(data), page, data, at }
+  useEffect(() => { remember(memory, listed, fresh, gone) })
+  return fresh ?? recall(memory, listed, page)
 }
 
 interface At { kept: Good | null; cursor: Cursor; page: (c: Cursor) => void; paused: boolean }

@@ -27,11 +27,13 @@ function groupsOf(items: readonly InboxItemV2[], grouped: boolean): Group[] {
 /** True when the server marked chat membership on this list (global scope with a focused chat). */
 export const isMarked = (rows: readonly { in_session: boolean | null }[]): boolean => rows.some(r => typeof r.in_session === 'boolean')
 
-/** Open item ids (any number at once). */
-function useOpenIds() {
-  const [ids, setIds] = useState<readonly string[]>([])
-  return { has: (id: string) => ids.includes(id), toggle: (id: string) => setIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])) }
-}
+/** The open item ids (any number at once), one set for every lane and kept by the rail's owner (`ctx.storage`), so an
+ * opened card stays open across a list refresh, a remount and a move between lanes. */
+export interface OpenItems { has: (id: string) => boolean; toggle: (id: string) => void; add: (id: string) => void }
+
+/** A reveal opens a blocked card's intervention card (its response is in there); a gate's actions stay on its row,
+ * any open form and typed text kept. */
+const opensOnReveal = (item: InboxItemV2) => item.kind === 'reply_blocked'
 
 interface ItemsProps {
   ctx: PluginContext
@@ -42,11 +44,12 @@ interface ItemsProps {
   revealRefs: RevealRefs
   /** `Show unit`: opens the item's unit in place. */
   onShowUnit: ShowUnit
+  open: OpenItems
 }
 
 interface RevealRefs { readonly row: RefObject<HTMLLIElement | null>; readonly head: RefObject<HTMLButtonElement | null> }
 
-function GroupRows({ ctx, taxonomy, reveal, revealRefs, onShowUnit, group, open }: ItemsProps & { group: Group; open: ReturnType<typeof useOpenIds> }) {
+function GroupRows({ ctx, taxonomy, reveal, revealRefs, onShowUnit, group, open }: ItemsProps & { group: Group }) {
   const [unfolded, setUnfolded] = useState(false)
   const all = group.items
   const revealAt = reveal === null ? -1 : all.findIndex(i => i.id === reveal.itemId)
@@ -56,7 +59,7 @@ function GroupRows({ ctx, taxonomy, reveal, revealRefs, onShowUnit, group, open 
   const shown = showAll ? all : all.slice(0, NEEDS_FOLD)
   return <>
     {group.label === null ? null : <li key="h" className="fc2-rail-group" role="presentation">{group.label}</li>}
-    {shown.map(i => <InboxItem key={i.id} ctx={ctx} item={i} variant="rail" open={open.has(i.id)} onToggle={() => open.toggle(i.id)} taxonomy={taxonomy ?? undefined} onShowUnit={onShowUnit}
+    {shown.map(i => <InboxItem key={i.id} ctx={ctx} item={i} variant="rail" open={open.has(i.id) || (i.id === reveal?.itemId && opensOnReveal(i))} onToggle={() => open.toggle(i.id)} taxonomy={taxonomy ?? undefined} onShowUnit={onShowUnit}
       {...(i.id === reveal?.itemId ? { focus: reveal.at, rowRef: revealRefs.row, headRef: revealRefs.head } : {})} />)}
     {all.length > NEEDS_FOLD ? <li key="fold" className="fc2-needs-fold">
         <button type="button" className="fc2-link" data-action="fold-needs" aria-expanded={showAll ? 'true' : 'false'} onClick={() => setUnfolded(!showAll)}>
@@ -116,13 +119,23 @@ function useConsumeReveal(reveal: RailFocus | null, items: readonly InboxItemV2[
   return { row, head }
 }
 
+/** A revealed blocked card renders open at once (`GroupRows`) and joins the open items, so it stays open after the
+ * reveal is consumed. */
+function useRevealOpens(reveal: RailFocus | null, items: readonly InboxItemV2[], open: OpenItems) {
+  const addRef = useRef(open.add)
+  useEffect(() => { addRef.current = open.add })
+  const id = reveal !== null && items.some(i => i.id === reveal.itemId && opensOnReveal(i)) ? reveal.itemId : null
+  const at = reveal?.at ?? null
+  useEffect(() => { if (id !== null) addRef.current(id) }, [id, at])
+}
+
 /**
  * The pinned `Needs you` stack (first block of the sidebar at every width). Empty, it renders nothing, except in
  * `This chat` when other chats serve needs-you items: one quiet `N need you in other chats` scope switch.
  */
 export function NeedsStack({ items, scope, outside, onOtherChats, absent, onRevealed, ...rest }: StackProps) {
-  const open = useOpenIds()
   const revealRefs = useConsumeReveal(rest.reveal, items, absent, onRevealed)
+  useRevealOpens(rest.reveal, items, rest.open)
   const others = scope === 'session' && outside !== null && outside > 0 ? outside : 0
   if (items.length === 0) {
     return others === 0 ? null : <p className="fc2-rail-calm" data-note="needs"><OtherChats text={`${others} need you in other chats`} onOtherChats={onOtherChats} /></p>
@@ -130,13 +143,21 @@ export function NeedsStack({ items, scope, outside, onOtherChats, absent, onReve
   return <section className="fc2-needs" aria-labelledby="fc2-needs-h" data-note="needs">
     <h3 key="h" id="fc2-needs-h" className="fc2-needs-h">{'Needs you'}</h3>
     <ul key="l" className="fc2-items">
-      {groupsOf(items, scope === 'global' && isMarked(items)).map(g => <GroupRows key={g.key} {...rest} revealRefs={revealRefs} group={g} open={open} />)}
+      {groupsOf(items, scope === 'global' && isMarked(items)).map(g => <GroupRows key={g.key} {...rest} revealRefs={revealRefs} group={g} />)}
     </ul>
     {others === 0 ? null : <div key="o" className="fc2-needs-fold"><OtherChats text={`${others} more in other chats`} onOtherChats={onOtherChats} /></div>}
   </section>
 }
 
-interface QuietProps { ctx: PluginContext; items: readonly InboxItemV2[]; taxonomy: TaxonomyResponse | null; onShowUnit: ShowUnit }
+interface QuietProps {
+  ctx: PluginContext
+  items: readonly InboxItemV2[]
+  taxonomy: TaxonomyResponse | null
+  onShowUnit: ShowUnit
+  open: OpenItems
+  /** The open lane disclosures (kept by the rail's owner, like `open`). */
+  lanes: OpenItems
+}
 
 /** `Being handled · N`: closed by default; each row its served sentence and no action (`Show unit` opens its unit). */
 export function BeingHandled(p: QuietProps) {
@@ -152,11 +173,10 @@ export function Maintenance(p: QuietProps) {
 const QUIET_ID = { handled: 'fc2-handled-list', maintenance: 'fc2-maintenance-list' } as const
 
 /** One closed lane disclosure; absent when its served lane is empty. */
-function QuietLane({ ctx, items, taxonomy, onShowUnit, lane, label }: QuietProps & { lane: keyof typeof QUIET_ID; label: string }) {
-  const open = useOpenIds()
+function QuietLane({ ctx, items, taxonomy, onShowUnit, open, lanes, lane, label }: QuietProps & { lane: keyof typeof QUIET_ID; label: string }) {
   if (items.length === 0) return null
   return <div className="fc2-handled" data-note={lane} data-lane={lane === 'maintenance' ? lane : undefined}>
-    <Disclosure id={QUIET_ID[lane]} summary={`${label} · ${items.length}`}>
+    <Disclosure id={QUIET_ID[lane]} summary={`${label} · ${items.length}`} open={lanes.has(lane)} onToggle={() => lanes.toggle(lane)}>
       <ul className="fc2-items fc2-handled-list">
         {items.map(i => <InboxItem key={i.id} ctx={ctx} item={i} variant="rail" open={open.has(i.id)} onToggle={() => open.toggle(i.id)} taxonomy={taxonomy ?? undefined} onShowUnit={onShowUnit} />)}
       </ul>

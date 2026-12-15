@@ -7,10 +7,12 @@ import { gateHref, inspectorHref, itemHref, pageHref } from '../../api/routes'
 import { getInbox, getWorkstreams, v2Key } from '../../api/v2'
 import { CapabilityGate } from '../../components/Capability'
 import { Glyph } from '../../components/Glyph'
+import { marked } from '../../components/Marked'
 import { ScreenState } from '../../components/ScreenState'
 import { Spine } from '../../components/Spine'
 import { plural } from '../../pure/formatters'
 import type { InboxItemV2, InboxResponse, TaxonomyResponse, WorkstreamListResponse } from '../../types/api.generated'
+import { typeLabel } from '../inbox/InterventionCard'
 import { NavLink } from '../rail/NavLink'
 import { kindLabel, stageLabels, useTaxonomy } from '../rail/railData'
 
@@ -23,8 +25,8 @@ const needPhrase = (n: number) => (n > 0 ? `${n} ${n === 1 ? 'needs' : 'need'} y
 /** The title (up to two lines) over its second line (`sub`, else the served context). */
 function RowText({ item, sub = item.context }: { item: InboxItemV2; sub?: string | null }) {
   return <span className="fc2-pop-text">
-    <span key="t" className="fc2-nav-title">{item.title}</span>
-    {sub ? <span key="c" className="fc2-pop-sub">{sub}</span> : null}
+    <span key="t" className="fc2-nav-title">{marked(item.title)}</span>
+    {sub ? <span key="c" className="fc2-pop-sub">{marked(sub)}</span> : null}
   </span>
 }
 
@@ -38,6 +40,11 @@ function ItemRow({ item, onNavigate }: { item: InboxItemV2; onNavigate: () => vo
   </li>
 }
 
+/** A needs-you row's second line: a blocked card's type (its card says the rest), else the kind and served context. */
+const needSub = (item: InboxItemV2, taxonomy: TaxonomyResponse | null) => (item.kind === 'reply_blocked'
+  ? typeLabel(item, taxonomy ?? undefined)
+  : [kindLabel(taxonomy, item.kind), item.context].filter(Boolean).join(' · '))
+
 /** A needs-you row: closes the popover and reveals the item in the sidebar (`This chat` when served in the focused
  *  chat, else `All chats`); the canvas never changes. */
 function NeedRow({ ctx, item, taxonomy, onReveal }: { ctx: PluginContext; item: InboxItemV2; taxonomy: TaxonomyResponse | null; onReveal: () => void }) {
@@ -48,7 +55,7 @@ function NeedRow({ ctx, item, taxonomy, onReveal }: { ctx: PluginContext; item: 
   return <li>
     <button type="button" className="fc2-nav-row fc2-pop-row" data-action="reveal-item" data-id={item.id} onClick={reveal}>
       <span key="g" className="fc2-tone" data-tone="warn"><Glyph kind="dia" label="Needs you" /></span>
-      <RowText key="t" item={item} sub={[kindLabel(taxonomy, item.kind), item.context].filter(Boolean).join(' · ')} />
+      <RowText key="t" item={item} sub={needSub(item, taxonomy)} />
     </button>
   </li>
 }

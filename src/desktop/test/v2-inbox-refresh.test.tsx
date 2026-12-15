@@ -1,11 +1,14 @@
 // The opened intervention card's refresh machine under a stateful host query cache (the capture host's, whose
 // invalidation drops the cached data, and a TanStack-like one, which keeps it while refetching) and fake timers, with a counter of every
 // request: a re-check settles in a bounded number of reads and stays idle, a failed list refresh keeps the list and the
-// card, a detail of another request key stops at the back-off cap, and a double press posts once.
+// card, a failed detail refresh keeps the last good detail (Work tab and sidebar), a detail of another request key stops
+// at the back-off cap, and a double press posts once.
 import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
 import type { PluginRestOptions, UseQueryOptions } from '@hermes/plugin-sdk'
 import type { HostNode, Mounted, QueryResult } from './harness'
-import { byAttr, env, find, findAll, fire, get, hasCls, mountArea, normText, setLocation } from './harness'
+import { byAttr, env, find, findAll, fire, get, hasCls, makeStorage, mountArea, normText, setLocation } from './harness'
+
+const { MEMORY_MAX, cardMemory, recall, remember } = await import('../views/inbox/snapshot')
 
 type Rec = Record<string, unknown>
 const NOW = Date.now()
@@ -36,7 +39,7 @@ const detailOf = (it: Rec, version: string) => ({
 })
 const inboxOf = (items: unknown[]) => ({ scope: 'global', version: 'l', summary: { need_you_count: items.length, running_count: 0, preview: [] }, items })
 
-const HOST_KEYS = new Set(['status', 'taxonomy', 'inbox'])
+const HOST_KEYS = new Set(['status', 'taxonomy', 'inbox', 'workstreams'])
 interface Entry { readonly data: unknown; readonly isError: boolean; readonly error: unknown; readonly updated: number; readonly fetching: boolean; readonly stale?: boolean }
 
 /** A host query cache: an invalidation drops the entry and its data (`keep`: marks it stale, its data kept); a read of a
@@ -65,23 +68,33 @@ function hostCache(m: Mounted, keep: boolean): void {
   } })
 }
 
-interface Served { list: () => unknown; detail: () => unknown; post?: () => Promise<unknown> }
+interface Served { list: () => unknown; detail: (path: string) => unknown; post?: () => Promise<unknown> }
 interface Counts { list: number; detail: number; post: number }
 
-/** Mount the Work tab on `B_ID` against `served` (`keep`: the host keeps cached data while refetching), counting each
- * list, detail and POST request. */
-function mount(served: Served, keep = false): { m: Mounted; counts: Counts } {
+const WORKSTREAMS = { scope: 'session', next_cursor: null, has_more: false, total_count: 0, counts: {}, workstreams: [] }
+const S = 'sess_refresh'
+
+/** Mount the Work tab on `B_ID` (`rail`: the sidebar pane at that width, focused on chat `S`) against `served`
+ * (`keep`: the host keeps cached data while refetching), counting each list, detail and POST request. */
+function mount(served: Served, keep = false, rail: number | null = null): { m: Mounted; counts: Counts } {
   const counts: Counts = { list: 0, detail: 0, post: 0 }
-  const m = mountArea('page', { rest: (path: string, o?: PluginRestOptions) => {
+  if (rail !== null) {
+    ;(globalThis as Rec)['ResizeObserver'] = class {
+      constructor(private readonly cb: (e: unknown[]) => void) {}
+      observe() { this.cb([{ contentRect: { width: rail } }]) }
+      disconnect() { /* nothing to release */ }
+    }
+  }
+  const m = mountArea(rail === null ? 'page' : 'pane', { focused: rail === null ? null : S, storage: makeStorage(), rest: (path: string, o?: PluginRestOptions) => {
     if (path === '/status') return STATUS
     if (path.startsWith('/v2/meta/taxonomy')) return TAXONOMY
     if (o?.method === 'POST') { counts.post++; return served.post?.() ?? Promise.resolve({ ok: true }) }
-    if (path.startsWith('/v2/inbox/')) { counts.detail++; return served.detail() }
+    if (path.startsWith('/v2/inbox/')) { counts.detail++; return served.detail(path) }
     if (path.startsWith('/v2/inbox')) { counts.list++; return served.list() }
-    return {}
+    return path.startsWith('/v2/workstreams') ? WORKSTREAMS : {}
   } })
   hostCache(m, keep)
-  setLocation(`#/factonio?tab=work&item=${B_ID}`)
+  setLocation(rail === null ? `#/factonio?tab=work&item=${B_ID}` : '')
   return { m, counts }
 }
 
@@ -120,7 +133,7 @@ const drafts = (c: HostNode) => findAll(c, byAttr('data-action', 'draft-response
 const failure = (code: string, message: string) => ({ status: 500, body: { detail: { code, message } } })
 
 beforeEach(() => { jest.useFakeTimers() })
-afterEach(() => { jest.useRealTimers(); env.queryData = {} })
+afterEach(() => { jest.useRealTimers(); env.queryData = {}; Reflect.deleteProperty(globalThis, 'ResizeObserver') })
 
 describe('the opened card reads a bounded number of times', () => {
   // A `not_checked` blocker whose one delayed re-check returns `cleared`; list and detail then serve the cleared item.
@@ -228,4 +241,108 @@ describe('a failed refresh keeps the card', () => {
         .toEqual([[B_ID], 'Could not refresh the list: kanban.db is unreadable.', 'true', 1, false])
     }
   })
+})
+
+describe('a failed detail refresh keeps the last good detail', () => {
+  const D_ID = 'reply_blocked-00000000000000d1'
+  const dec = (): Rec => ({ ...decision(), id: D_ID, card_id: 't_d', title: 'Define: cases' })
+  /** A decision (its detail read once, then failing) and a re-checkable blocker; the blocker's re-check succeeds. */
+  const served = () => {
+    const state = { check: 'not_checked', decisionFails: false }
+    return { state, served: {
+      list: () => inboxOf([dec(), blocker(state.check, null)]),
+      detail: (path: string) => (path.includes(D_ID)
+        ? (state.decisionFails ? Promise.reject(failure('store_unavailable', 'trail.db is unreadable.')) : detailOf(dec(), 'ri-d'))
+        : detailOf(blocker(state.check, null), `ri-${state.check}`)),
+      post: () => { state.check = 'present'; return Promise.resolve({ ok: true, check: 'present', checked_ms: Date.now(), throttled: false }) },
+    } }
+  }
+  const disc = (c: HostNode, name: string) => find(c, byAttr('data-disc', name))?.node ?? null
+  /** The decision card's kept message (its disclosure's open state and text) and its in-place error. */
+  const kept = (c: HostNode) => {
+    const d = disc(c, 'Worker message')
+    return [c.props['data-read'], d?.props['data-open'] ?? null, d === null ? null : normText(d), normText(find(c, byAttr('data-state', 'error'))?.node ?? null)]
+  }
+  const SHOWN = expect.stringMatching(/^Worker message The worker message\. w · /)
+  const KEPT = ['error', 'true', SHOWN, 'Could not refresh the rest: trail.db is unreadable. Try again']
+
+  for (const width of [560, 320, 260]) {
+    for (const { keep, name } of CACHES) {
+      test(`sidebar at ${width} px (${name}): another blocker\u2019s re-check refreshes the list; the open decision keeps its message, open, with the error in place`, async () => {
+        const { state, served: s } = served()
+        const { m, counts } = mount(s, keep, width)
+        const row = (tree: unknown, id: string) => get(tree, n => n.type === 'li' && n.props['data-id'] === id, `row ${id}`)
+        const card = (tree: unknown, id: string) => get(row(tree, id), hasCls('fc2-iv'), `card ${id}`)
+        let tree = await settle(m)
+        fire(find(row(tree, D_ID), byAttr('data-action', 'toggle-item')))
+        tree = await settle(m)
+        fire(find(card(tree, D_ID), n => hasCls('fc2-disc-btn')(n) && normText(n) === 'Worker message'))
+        tree = await settle(m)
+        const before = kept(card(tree, D_ID))
+        fire(find(row(tree, B_ID), byAttr('data-action', 'toggle-item')))
+        tree = await settle(m)
+        state.decisionFails = true
+        const listed = JSON.stringify(dec())
+        fire(find(card(tree, B_ID), byAttr('data-action', 'run')))
+        tree = await idle(m, 10_000)
+        expect([width, keep, before, JSON.stringify(dec()) === listed, counts.post, row(tree, D_ID).props['data-open'], kept(card(tree, D_ID)), checkOf(card(tree, B_ID))])
+          .toEqual([width, keep, ['settled', 'true', SHOWN, ''], true, 1, 'true', KEPT, 'present'])
+        // Try again reads once more and, still failing, keeps it all.
+        const reads = counts.detail
+        fire(find(card(tree, D_ID), byAttr('data-action', 'retry-detail')))
+        tree = await idle(m, 2000)
+        expect([width, keep, counts.detail > reads, kept(card(tree, D_ID))]).toEqual([width, keep, true, KEPT])
+        m.unmount()
+      })
+    }
+  }
+
+  for (const { keep, name } of CACHES) {
+    test(`Work tab (${name}): the decision, reselected after another blocker\u2019s re-check, keeps its message, open, with the error in place; another request drops it`, async () => {
+      const { state, served: s } = served()
+      const { m } = mount(s, keep)
+      setLocation(`#/factonio?tab=work&item=${D_ID}`)
+      let tree = await settle(m)
+      fire(find(cardOf(tree), n => hasCls('fc2-disc-btn')(n) && normText(n) === 'Worker message'))
+      tree = await settle(m)
+      setLocation(`#/factonio?tab=work&item=${B_ID}`)
+      tree = await settle(m)
+      state.decisionFails = true
+      fire(find(cardOf(tree), byAttr('data-action', 'run')))
+      tree = await idle(m, 10_000)
+      const blockerCheck = checkOf(cardOf(tree))
+      setLocation(`#/factonio?tab=work&item=${D_ID}`)
+      tree = await idle(m, 2000)
+      expect([keep, blockerCheck, kept(cardOf(tree))]).toEqual([keep, 'present', KEPT])
+      // The list now serves another request for the decision: its kept detail is never shown again.
+      const next = { ...dec(), intervention: { ...(dec()['intervention'] as Rec), request_key: 'k-decision-2' } }
+      s.list = () => inboxOf([next, blocker(state.check, null)])
+      await m.client.invalidateQueries({ queryKey: ['factonio', 'v2'] })
+      tree = await idle(m, 10_000)
+      expect([keep, disc(cardOf(tree), 'Worker message'), normText(find(cardOf(tree), byAttr('data-state', 'error'))?.node ?? null)])
+        .toEqual([keep, null, 'The rest could not be loaded: trail.db is unreadable. Try again'])
+      m.unmount()
+    })
+  }
+})
+
+test('card memory: one per plugin context and item (the most recent kept); only another listed request or a 404 forgets the read', () => {
+  const ctx = {}
+  const good = (key: string | null, page = '[null,null]') => ({ key, page, data: {} as never, at: 1 })
+  const a = cardMemory(ctx, 'a')
+  remember(a, 'k1', good('k1'), false)
+  // A refresh that loads or fails (no data) keeps it, for the same listed request and page only.
+  remember(a, 'k1', null, false)
+  expect([cardMemory(ctx, 'a') === a, cardMemory({}, 'a') === a, cardMemory(undefined, 'a') === cardMemory(undefined, 'a'), recall(a, 'k1', '[null,null]'), recall(a, 'k1', '["p",null]')])
+    .toEqual([true, false, false, good('k1'), null])
+  // A read of another request is kept (reconcile withholds it), so a refresh that drops it never reads as agreement.
+  remember(a, 'k1', good('k9'), false)
+  expect(recall(a, 'k1', '[null,null]')).toEqual(good('k9'))
+  remember(a, 'k2', null, false)
+  expect([a.good, recall(a, 'k2', '[null,null]')]).toEqual([null, null])
+  remember(a, 'k2', good('k2'), false)
+  remember(a, 'k2', null, true)
+  expect(a.good).toBeNull()
+  for (let i = 0; i < MEMORY_MAX; i++) cardMemory(ctx, `x${i}`)
+  expect(cardMemory(ctx, 'a') === a).toBe(false)
 })

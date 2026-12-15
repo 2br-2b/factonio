@@ -580,13 +580,22 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-item[data-variant="rail"] :is(.fc2-item-title, .fc2-item-sub, .fc2-item-context, .fc2-help, .fc2-err) { overflow-wrap: anywhere; }
 .fc2-item[data-variant="rail"] .fc2-item-sub { font-size: var(--fc2-t12); line-height: 16px; color: var(--fc2-fg-2); }
 .fc2-item[data-variant="rail"] .fc2-item-act { flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 6px 8px; min-width: 0; max-width: none; padding: 2px 8px 6px 27px; }
-.fc2-item[data-variant="rail"] .fc2-item-act > :is(.fc2-confirm, [data-confirmation="hold_or_sha"], [data-state="disabled"], .fc2-reply) { flex: 1 1 100%; }
-.fc2-item[data-variant="rail"] .fc2-item-body { gap: 6px; margin: 0; padding: 0 8px 6px 27px; border-top: 0; font-size: var(--fc2-t12); line-height: 16px; }
+.fc2-item[data-variant="rail"] .fc2-item-act > :is(.fc2-confirm, [data-confirmation="hold_or_sha"], [data-state="disabled"]) { flex: 1 1 100%; }
+.fc2-item[data-variant="rail"] .fc2-item-body { gap: 10px; margin: 0; padding: 0 8px 6px 27px; border-top: 0; font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-item[data-variant="rail"] .fc2-item-context { margin: 0; }
 .fc2-item[data-variant="rail"] .fc2-item-meta { padding: 0; }
-.fc2-item[data-variant="rail"] .fc2-reply { flex-direction: column; align-items: flex-start; gap: 4px; }
-.fc2-item[data-variant="rail"] .fc2-reply > p:empty { display: none; }
 .fc2-item[data-variant="rail"] .fc2-confirm { padding: 2px 0 4px; border: 0; background: none; }
+/* An opened rail item: its intervention card (the row's head carries the headline in full), one step tighter. */
+.fc2-item[data-variant="rail"] .fc2-iv { gap: 14px; font-size: var(--fc2-t12); line-height: 16px; }
+.fc2-item[data-variant="rail"] .fc2-iv-opts { gap: 8px; }
+.fc2-item[data-variant="rail"] .fc2-iv-resp { gap: 6px; }
+/* An opened rail item's actions sit in its card, after the brief, aligned with it. */
+.fc2-item[data-variant="rail"] .fc2-iv .fc2-item-act { padding: 0; }
+/* An open item reads as one block, as an open unit does: the same tint, nothing else. */
+.fc2-item[data-variant="rail"][data-open="true"] { margin: 2px 0 6px; background: color-mix(in srgb, var(--fc2-bg-2) 62%, transparent); }
+.fc2-item[data-variant="rail"] .fc2-iv-more .fc2-disc-body:not([hidden]) { padding: 2px 0 8px; }
+.fc2-item[data-variant="rail"] .fc2-report--prose { padding: 8px 10px; font-size: var(--fc2-t12); line-height: 16px; }
+.fc2-item[data-variant="rail"] .fc2-iv-state > .fc2-tone { height: 16px; }
 .fc2-act[data-density="compact"] { gap: 4px; align-items: stretch; }
 .fc2-act[data-density="compact"] > .fc2-btn { align-self: flex-start; }
 .fc2-act[data-density="compact"] > .fc2-act-row { align-items: center; gap: 4px 12px; }

@@ -268,18 +268,22 @@ function readIds(storage: PluginContext['storage'] | undefined, key: string, cap
   } catch { return [] }
 }
 
-/** A set of ids persisted through the same ctx.storage door (the `cap` most recently opened kept), read at mount. */
+/** A set of ids persisted through the same ctx.storage door (the `cap` most recently opened kept), read at mount.
+ * Each change applies to the latest set, so two changes before the next render both land. */
 export function usePersistedSet(ctx: PluginContext, key: string, cap: number) {
   const storage = ctx?.storage
   const [ids, setIds] = useState<readonly string[]>(() => readIds(storage, key, cap))
+  const latestRef = useRef(ids)
   const toggle = (id: string) => {
-    const next = ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id].slice(-cap)
+    const cur = latestRef.current
+    const next = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id].slice(-cap)
+    latestRef.current = next
     setIds(next)
     try {
       if (typeof storage?.set === 'function') storage.set(key, next)
     } catch { /* storage is best-effort */ }
   }
-  const add = (id: string) => { if (!ids.includes(id)) toggle(id) }
+  const add = (id: string) => { if (!latestRef.current.includes(id)) toggle(id) }
   return { has: (id: string) => ids.includes(id), toggle, add }
 }
 

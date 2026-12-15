@@ -58,6 +58,72 @@ const ATT = (need: number) => ({ need_you_count: need, running_count: 1, preview
 
 interface Answers { [key: string]: unknown }
 
+describe('ambient rows reveal a blocked card\'s intervention row', () => {
+  const IV_TAXONOMY = { ...TAXONOMY, intervention_types: [{ code: 'decision', label: 'Decision' }, { code: 'blocker', label: 'Blocker' }, { code: 'message', label: 'Message' }] }
+  const intervention = { type: 'decision', provenance: 'structured', unavailable_reason: null, headline: 'Which store holds the signing keys for every staging and production deploy?', why: 'w',
+    who_can_act: 'The Repository owner.', options: [{ id: 'vault', label: 'Vault', consequence: 'c', recommended: true }], recommendation: { option_id: 'vault', why: 'r' }, condition: null, parked: null,
+    replies_since: 0, message_clipped: false, request_key: 'rk', responses: [{ id: 'vault', label: 'Draft answer: Vault', effect: 'e', draft: 'd' }] }
+  const dec = item('dec:7', 'reply_blocked', true, { title: 'Pick a key \u202estore', card_id: 't_7', context: 'A clipped worker message', in_session: true, intervention })
+  const items = [dec, ...COCKPIT_INBOX.items.slice(0, 2)]
+  const answers = () => cockpit({ status: status(ATT(3), [...CAPS, 'v2_interventions']), 'meta/taxonomy': IV_TAXONOMY, [`inbox/session/${S}`]: { ...COCKPIT_INBOX, items },
+    'inbox/global': { ...GLOBAL_INBOX, items }, 'workstreams/global/in_progress': RUNNING })
+  const reads = () => [...new Set(env.queries.filter(q => q.key[3] === 'item' && q.enabled).map(q => String(q.key[4])))]
+
+  test('Beacon and ::your-turn rows show served text through the marker renderer; a blocked card\'s popover line is its type, never its clipped message', () => {
+    const pop = get(openBeacon(answers()).tree, byAttr('role', 'dialog'))
+    const row = revealRow(pop, 'dec:7').node
+    expect([normText(row), find(row, byAttr('data-mark', 'U+202E')) !== null]).toEqual(['Pick a key U+202E store Decision', true])
+    const yt = revealRow(renderYourTurn({ attrs: { do: 'x' }, sessionId: S }, {}, { focused: S })(), 'dec:7').node
+    expect([normText(yt), find(yt, byAttr('data-mark', 'U+202E')) !== null]).toEqual(['Pick a key U+202E store', true])
+  })
+
+  // F2: a decision and a draft-less blocker past the three-row fold; each reveal opens its card.
+  const RECHECK = { ...LAND, kind: 'recheck_blocker', label: 'Check again', consequence_label: 'Reads git status. Changes nothing.', endpoint: '/v2/inbox/blk:8/recheck', pins: {}, confirmation: 'none', accepts_idempotency_key: false }
+  const blk = item('blk:8', 'reply_blocked', true, { title: 'Role drift', card_id: 't_8', in_session: true, actions: [RECHECK], intervention: { ...intervention, type: 'blocker', headline: 'Role drift stopped this card',
+    options: [], recommendation: null, responses: [], request_key: 'rk8', condition: { code: 'role_drift', reported_ms: Date.now(), check: 'not_checked', checked_ms: null, repo: 'acme', facts: ['AGENTS.md'], facts_withheld: 0 } } })
+  const folded = [...COCKPIT_INBOX.items.slice(0, 3), dec, blk]
+  const foldedAnswers = (o: Answers = {}) => cockpit({ status: status(ATT(5), [...CAPS, 'v2_interventions']), 'meta/taxonomy': IV_TAXONOMY, [`inbox/session/${S}`]: { ...COCKPIT_INBOX, items: folded.map(i => ({ ...i })) },
+    'inbox/global': { ...GLOBAL_INBOX, items: folded }, 'workstreams/global/in_progress': RUNNING, ...o })
+  const detail = (it: Rec) => ({ item: it, message: null, attempts: [], evidence: [], runs: [], meta: {}, version: 'v', comments: [], comments_total: 0, prior: [], prior_total: 0, prior_next: null,
+    request_key: (it['intervention'] as Rec)['request_key'] })
+  const settled = { 'inbox/item/dec:7//': detail(dec), 'inbox/item/blk:8//': detail(blk) }
+
+  test('a reveal past the fold opens the card (one detail read) and focuses its first draft, else its action; it stays open through a refresh, a settled read and a remount', async () => {
+    const reveals = [
+      ['beacon', (storage: Storage) => { fire(revealRow(openBeacon(foldedAnswers(), { focused: S, storage }).tree, 'dec:7')) }, 'dec:7', `Draft answer: Vault: ${String(dec['title'])}`],
+      ['your-turn', (storage: Storage) => { fire(revealRow(renderYourTurn({ attrs: { do: 'x' }, sessionId: S }, {}, { focused: S, storage })(), 'dec:7')) }, 'dec:7', `Draft answer: Vault: ${String(dec['title'])}`],
+      ['blocker', (storage: Storage) => { fire(revealRow(openBeacon(foldedAnswers(), { focused: S, storage }).tree, 'blk:8')) }, 'blk:8', 'Check again: Role drift'],
+    ] as const
+    for (const width of [260, 320, 560]) {
+      for (const [name, click, id, target] of reveals) {
+        const storage = makeStorage()
+        const rail = mountRail({ width, storage, answers: foldedAnswers() })
+        rail.render()
+        withReveal(() => { click(storage) })
+        rail.render()
+        rail.render()
+        await settle()
+        const row = () => stackItem(rail.render(), id)
+        const state = () => [row().props['data-open'], get(row(), byAttr('data-action', 'toggle-item')).props['aria-expanded'], find(row(), hasCls('fc2-iv')) !== null]
+        expect([width, name, ...state(), rail.focusLog.at(-1), storage.data['rail.focus'], reads()]).toEqual([width, name, 'true', 'true', true, target, null, [id]])
+        // A list refresh (a new answer), then the detail settles: still open, nothing else read.
+        serve(foldedAnswers())
+        rail.render()
+        serve(foldedAnswers(settled))
+        rail.render()
+        await settle()
+        expect([width, name, ...state(), get(row(), hasCls('fc2-iv')).props['data-read'], reads()]).toEqual([width, name, 'true', 'true', true, 'settled', [id]])
+        // A remount (a host that rebuilds the sidebar, or a list that reloads from empty) keeps it open.
+        rail.unmount()
+        const again = mountRail({ width, storage, answers: foldedAnswers(settled) })
+        fire(find(again.render(), byAttr('data-action', 'fold-needs')))
+        expect([width, name, stackItem(again.render(), id).props['data-open'], reads()]).toEqual([width, name, 'true', [id]])
+        again.unmount()
+      }
+    }
+  })
+})
+
 /** Answer `['factonio','v2',...rest]` queries by `rest.join('/')`; anything unlisted stays loading. */
 function serve(answers: Answers) {
   env.queryData = { v2: (o: Opts) => {

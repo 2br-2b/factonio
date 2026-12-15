@@ -8,6 +8,7 @@ import { Badge } from '../../components/Badge'
 import { CapabilityGate } from '../../components/Capability'
 import { CopyCommand } from '../../components/CopyCommand'
 import { Glyph } from '../../components/Glyph'
+import { marked } from '../../components/Marked'
 import { ScreenState } from '../../components/ScreenState'
 import { useSessionInbox } from '../rail/railData'
 
@@ -41,7 +42,7 @@ function SessionItems({ ctx, session, focused }: { ctx: PluginContext; session: 
       {inLane(data.items, 'needs_you').map(i => <li key={i.id}>
         <button type="button" className="fc2-nav-row" data-action="reveal-item" data-id={i.id} onClick={() => { revealItem(ctx, i.id, focused ? 'session' : 'global') }}>
           <span key="g" className="fc2-tone" data-tone="warn"><Glyph kind="dia" label="Needs you" /></span>
-          <span key="t" className="fc2-nav-title">{i.title}</span>
+          <span key="t" className="fc2-nav-title">{marked(i.title)}</span>
         </button>
       </li>)}
     </ul>}

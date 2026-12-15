@@ -5,7 +5,7 @@
 // Every served prose string renders through `marked`, so an invisible format character shows as a marker.
 import type { PluginContext } from '@hermes/plugin-sdk'
 import type { ReactNode } from 'react'
-import { prefillReply } from '../../api/host'
+import { prefillReply, useFocusWhen } from '../../api/host'
 import type { ReplyPlacement } from '../../api/host'
 import { actionId } from '../../api/actions'
 import { laneOf } from '../../api/lanes'
@@ -17,9 +17,8 @@ import { plural } from '../../pure/formatters'
 import type { ActionV2, InboxItemV2, InterventionConditionV2, InterventionResponseV2, InterventionV2, TaxonomyResponse } from '../../types/api.generated'
 import { useTaxonomy } from '../workstreams/data'
 import { Comments, DetailStatus, Disc, MessageBlock, Prior, Technical, Tried, useInterventionDetail } from './InterventionMore'
-import type { DetailState } from './InterventionMore'
-import { itemSig, useSnapshot } from './snapshot'
-import type { CardSnapshot } from './snapshot'
+import { itemSig, useOpenDiscs, useSnapshot } from './snapshot'
+import type { CardSnapshot, DetailState, Open } from './snapshot'
 import { FileName, Tone, createdAgo } from './text'
 
 // The open enums' values this card knows (spec: an unknown one presents the card as a `message` / `legacy` one).
@@ -111,15 +110,16 @@ function filledBy(item: InboxItemV2, list: readonly InterventionResponseV2[], fi
   return (r: InterventionResponseV2) => fill && r === lone
 }
 
-interface DraftProps { ctx: PluginContext; item: InboxItemV2; fill?: boolean; compact?: boolean }
+interface DraftProps { ctx: PluginContext; item: InboxItemV2; fill?: boolean; compact?: boolean; focus?: unknown }
 
 /**
  * Draft buttons, all from the list's item: each shows its served label, the served effect is visible under the group
  * before any press, and a press puts the served draft in the chat composer (else the clipboard); nothing is sent.
  * `fill`: one draft (`filledBy`) is the card's one filled button. `compact`: the sidebar's small buttons.
  */
-function DraftResponses({ ctx, item, fill = false, compact = false }: DraftProps) {
+function DraftResponses({ ctx, item, fill = false, compact = false, focus }: DraftProps) {
   const [placed, setPlaced] = useState<ReplyPlacement | null>(null)
+  const first = useFocusWhen<HTMLButtonElement>(focus)
   // Each press's number: only the latest press's placement is shown (an earlier one can settle after it).
   const pressesRef = useRef(0)
   const press = (draft: string) => {
@@ -131,7 +131,7 @@ function DraftResponses({ ctx, item, fill = false, compact = false }: DraftProps
   const filled = filledBy(item, list, fill)
   return <div className="fc2-iv-act" data-part="responses">
     <div key="r" className="fc2-iv-resp">
-      {list.map(r => <button key={r.id} type="button" className={`fc2-btn${compact ? ' fc2-btn--sm' : ''}${filled(r) ? ' fc2-btn--pri' : ''}`} data-action="draft-response" data-response={r.id}
+      {list.map((r, i) => <button key={r.id} ref={i === 0 ? first : undefined} type="button" className={`fc2-btn${compact ? ' fc2-btn--sm' : ''}${filled(r) ? ' fc2-btn--pri' : ''}`} data-action="draft-response" data-response={r.id}
         aria-label={compact ? `${r.label}: ${item.title}` : undefined} onClick={() => { press(r.draft) }}>{marked(r.label)}</button>)}
     </div>
     {[...new Set(list.map(r => r.effect))].map(e => <p key={e} className="fc2-help" data-part="effect">{marked(e)}</p>)}
@@ -197,13 +197,15 @@ function Decision({ iv }: { iv: InterventionV2 }) {
   </>
 }
 
-interface ActsProps { ctx: PluginContext; actions: readonly ActionV2[]; fill: boolean; onDone: (result: unknown) => void }
+interface ActsProps { ctx: PluginContext; actions: readonly ActionV2[]; fill: boolean; onDone: (result: unknown) => void; compact: boolean; target: string; focus: unknown }
 
-/** The served actions (`Check again`, a gate's action); with `fill` the first is the card's one filled button. */
-function ServedActions({ ctx, actions, fill, onDone }: ActsProps) {
+/** The served actions (`Check again`, a gate's action); with `fill` the first is the card's one filled button;
+ * `compact`: the sidebar's small buttons, each named with what it acts on; `focus` goes to the first. */
+function ServedActions({ ctx, actions, fill, onDone, compact, target, focus }: ActsProps) {
   if (actions.length === 0) return null
   return <div className="fc2-item-act" data-part="actions" data-emphasis={fill ? 'primary' : undefined}>
-    {actions.map(a => <ActionControl key={actionId(a)} ctx={ctx} action={a} onDone={onDone} explain />)}
+    {actions.map((a, i) => <ActionControl key={actionId(a)} ctx={ctx} action={a} onDone={onDone} explain density={compact ? 'compact' : 'regular'}
+      target={compact ? target : undefined} focus={i === 0 ? focus : undefined} />)}
   </div>
 }
 
@@ -236,9 +238,12 @@ interface CardProps {
   variant?: Variant
   /** The actions to offer for the shown item (default: its served `actions[]`). */
   actions?: (item: InboxItemV2) => readonly ActionV2[]
+  /** Truthy (and changed): a sidebar reveal; the first draft button takes focus, else the first action (`revealControl`). */
+  focus?: unknown
 }
 
-/** The header: the headline in full (else the title), type · title · repository · age, then the lead. */
+/** The header: the headline in full (else the title; in the rail the row's head carries it), type · title ·
+ * repository · age, then the lead. */
 function Head({ item, variant, taxonomy, lead }: { item: InboxItemV2; variant: Variant; taxonomy: TaxonomyResponse | undefined; lead: ReactNode }) {
   const iv = ivOf(item)
   const headline = iv?.headline ?? item.title
@@ -246,7 +251,7 @@ function Head({ item, variant, taxonomy, lead }: { item: InboxItemV2; variant: V
   const meta = [typeLabel(item, taxonomy), headline === item.title ? null : item.title, item.repo, createdAgo(item.created_ms)].filter(Boolean).join(' \u00b7 ')
   const H = variant === 'page' ? 'h2' : 'h3'
   return <header className="fc2-iv-head">
-    <H key="h" className="fc2-iv-headline" data-by={by}>{marked(headline)}</H>
+    {variant === 'rail' ? null : <H key="h" className="fc2-iv-headline" data-by={by}>{marked(headline)}</H>}
     <p key="m" className="fc2-iv-meta">{marked(meta)}</p>
     {lead}
   </header>
@@ -284,8 +289,6 @@ function MessageStart({ item, detail }: { item: InboxItemV2; detail: DetailState
     {ivOf(item)?.message_clipped === true ? <p key="c" className="fc2-help">{'This is the start of the message.'}</p> : null}
   </Sec>
 }
-
-type Open = Readonly<Record<string, boolean>>
 
 interface MoreProps { item: InboxItemV2; detail: DetailState; open: Open; toggle: (k: string, dflt: boolean) => void; label: (t: string) => string }
 
@@ -344,20 +347,46 @@ function Says({ item }: { item: InboxItemV2 }) {
   </>
 }
 
-interface BodyProps { ctx: PluginContext; item: InboxItemV2; actions: readonly ActionV2[]; detail: DetailState; compact: boolean; onDone: (r: unknown) => void }
+interface BodyProps { ctx: PluginContext; item: InboxItemV2; actions: readonly ActionV2[]; detail: DetailState; compact: boolean; onDone: (r: unknown) => void; focus: unknown }
+
+/** Whether the card offers draft buttons: never on a handled item; in the sidebar only on a needs-you item (a
+ * maintenance item acts in `Work`). */
+const offersDrafts = (item: InboxItemV2, compact: boolean) => {
+  const lane = laneOf(item)
+  return lane !== 'handled' && (!compact || lane === 'needs_you') && responsesOf(item).length > 0
+}
+
+/** Which control of an opened card a sidebar reveal focuses: its first draft button, else its first action (else
+ * none: the row's head takes it). */
+export function revealControl(item: InboxItemV2, actions: readonly ActionV2[], compact: boolean): 'draft' | 'action' | null {
+  if (offersDrafts(item, compact)) return 'draft'
+  return laneOf(item) !== 'handled' && actions.length > 0 ? 'action' : null
+}
+
+type RespondProps = Omit<BodyProps, 'detail'>
+
+/** The actions and draft buttons, in order (a cleared blocker's resume draft first); the sidebar has no filled button
+ * and a reveal's `focus` goes to `revealControl`'s pick. */
+function Respond({ ctx, item, actions, compact, onDone, focus }: RespondProps) {
+  const fill = emphasis(item, actions)
+  const takes = revealControl(item, actions, compact)
+  const acts = <ServedActions key="acts" ctx={ctx} actions={laneOf(item) === 'handled' ? [] : actions} fill={fill.acts && !compact} onDone={onDone} compact={compact}
+    target={item.title} focus={takes === 'action' ? focus : undefined} />
+  const drafts = offersDrafts(item, compact)
+    ? <DraftResponses key="drafts" ctx={ctx} item={item} fill={fill.drafts && !compact} compact={compact} focus={takes === 'draft' ? focus : undefined} />
+    : null
+  return fill.cleared ? [drafts, acts] : [acts, drafts]
+}
 
 /** The body under the header: what it says, the condition, the decision, the actions and drafts, the message start. */
-function Body({ ctx, item, actions, detail, compact, onDone }: BodyProps) {
+function Body({ detail, ...respond }: BodyProps) {
+  const { item } = respond
   const iv = ivOf(item)
-  const fill = emphasis(item, actions)
-  const handled = laneOf(item) === 'handled'
-  const acts = <ServedActions key="acts" ctx={ctx} actions={handled ? [] : actions} fill={fill.acts} onDone={onDone} />
-  const drafts = handled ? null : <DraftResponses key="drafts" ctx={ctx} item={item} fill={fill.drafts && !compact} compact={compact} />
   return <>
     <Says key="says" item={item} />
     {iv?.condition == null ? null : <Condition key="cond" c={iv.condition} />}
     {iv === null ? null : <Decision key="dec" iv={iv} />}
-    {fill.cleared ? [drafts, acts] : [acts, drafts]}
+    <Respond key="respond" {...respond} />
     <MessageStart key="start" item={item} detail={detail} />
   </>
 }
@@ -375,11 +404,11 @@ const StillUpdating = ({ snap }: { snap: CardSnapshot }) =>
  * part renders from one snapshot (`useSnapshot`): the list's item, with the detail's supporting material only while
  * it is of the same request (`request_key`); a detail of another request is read again a bounded number of times.
  */
-export function InterventionCard({ ctx, item: listed, variant = 'page', actions: actionsOf = servedActions }: CardProps) {
+export function InterventionCard({ ctx, item: listed, variant = 'page', actions: actionsOf = servedActions, focus }: CardProps) {
   const taxonomy = useTaxonomy(ctx)
   const read = useInterventionDetail(ctx, listed)
   const snap = useSnapshot(listed, read.detail, read.busy)
-  const [open, setOpen] = useState<Open>({})
+  const [open, setOpen] = useOpenDiscs(ctx, listed.id)
   const [checked, setChecked] = useState<Checked | null>(null)
   const toggle = (k: string, dflt: boolean) => setOpen(o => ({ ...o, [k]: !(o[k] ?? dflt) }))
   const { detail, settled } = snap
@@ -395,7 +424,7 @@ export function InterventionCard({ ctx, item: listed, variant = 'page', actions:
     <StillUpdating key="upd" snap={snap} />
     {closed
       ? <p key="closed" className="fc2-note" data-state="closed" role="status">{'Closed. This was handled since the list was read.'}</p>
-      : [<Body key="body" ctx={ctx} item={item} actions={actionsOf(snap.item)} detail={detail} compact={variant === 'rail'} onDone={onDone} />,
+      : [<Body key="body" ctx={ctx} item={item} actions={actionsOf(snap.item)} detail={detail} compact={variant === 'rail'} onDone={onDone} focus={focus} />,
         <More key="more" item={item} detail={detail} open={open} toggle={toggle} label={label} />]}
   </div>
 }

@@ -3,11 +3,24 @@
 // describe different requests. The list is authoritative: the card always renders the list's item, and the detail
 // adds supporting material only. Reads are matched by their served `request_key`, never by served wording or by when
 // they were read; a detail of another request is dropped and read again a bounded number of times (`retryDelay`), and
-// a detail is never shown when either read serves no key.
+// a detail is never shown when either read serves no key. Each item's last good detail of its listed request, and its
+// card's open disclosures, outlive the card (`cardMemory`), so a remount or a refresh that drops cached data keeps them.
 import { useEffect, useQueryClient, useState } from '../../api/runtime'
 import { v2Key } from '../../api/v2'
-import type { InboxItemV2 } from '../../types/api.generated'
-import type { DetailState } from './InterventionMore'
+import type { InboxItemV2, InterventionDetailResponse } from '../../types/api.generated'
+
+/** Which page of earlier blocks (`prior_before`) and of one block's decisions (`decisions_before`) is shown. */
+export interface Cursor { readonly prior: string | null; readonly decisions: string | null }
+
+/** A failed refresh, shown in place (`retry`: read again). */
+export interface DetailError { readonly message: string; readonly retry: () => void }
+
+/** `unkeyed`: a detail was read but cannot be matched to the listed request (`reconcile`), so none is shown. */
+export type DetailState =
+  | { readonly state: 'off' | 'loading' | 'closed' | 'unkeyed' }
+  | { readonly state: 'error' } & DetailError
+  /** `at`: when `data` was read; `error`: its last refresh failed (`data` is the last good read); `stale`: paused feed. */
+  | { readonly state: 'ready'; readonly data: InterventionDetailResponse; readonly at: number; readonly error: DetailError | null; readonly stale: boolean; readonly cursor: Cursor; readonly page: (c: Cursor) => void }
 
 /** An item's served content without its placement (the list's scope decides that): what a re-check result is for. */
 export const itemSig = (item: InboxItemV2): string =>
@@ -18,6 +31,72 @@ const key = (value: unknown): string | null => (typeof value === 'string' && val
 
 /** The served `request_key` of an item (null: no stable identity, or an older backend that serves none). */
 export const keyOf = (item: InboxItemV2 | null | undefined): string | null => key(item?.intervention?.request_key)
+
+/** The served `request_key` of a detail: its item's, else the response's. */
+export const detailKey = (d: InterventionDetailResponse): string | null => keyOf(d.item) ?? key(d.request_key)
+
+/** A good detail read of the request `key` (null: none served), of page `page`, read at `at`. */
+export interface Good { readonly key: string | null; readonly page: string; readonly data: InterventionDetailResponse; readonly at: number }
+
+export type Open = Readonly<Record<string, boolean>>
+
+/**
+ * What one item's card keeps across remounts: its latest good detail read (`good`, of any request: `reconcile` shows
+ * it only while its key is the listed one), the listed request it was kept under (`listed`) and its open disclosures.
+ */
+export interface CardMemory { good: Good | null; listed: string | null; open: Open }
+
+/** Items remembered per `register(ctx)`, the most recently used kept. */
+export const MEMORY_MAX = 64
+const memories = new WeakMap<object, Map<string, CardMemory>>()
+const blank = (): CardMemory => ({ good: null, listed: null, open: {} })
+
+/** The memory of item `id` under this plugin context (a fresh, unshared one without a context object). */
+export function cardMemory(ctx: unknown, id: string): CardMemory {
+  if (typeof ctx !== 'object' || ctx === null) return blank()
+  let all = memories.get(ctx)
+  if (all === undefined) {
+    all = new Map()
+    memories.set(ctx, all)
+  }
+  const kept = all.get(id) ?? blank()
+  all.delete(id)
+  all.set(id, kept)
+  for (const old of all.keys()) {
+    if (all.size <= MEMORY_MAX) break
+    all.delete(old)
+  }
+  return kept
+}
+
+/** The remembered read shown while a refresh loads or fails: the latest one of `page`, kept under the listed request
+ * `listed` (`reconcile` then shows it only when it is of that request; another one stays withheld and is read again). */
+export const recall = (memory: CardMemory, listed: string | null, page: string): Good | null => {
+  const good = memory.good
+  return good !== null && memory.listed === listed && good.page === page ? good : null
+}
+
+/**
+ * Remember `fresh` (the query's data, if any) as the latest read; forget the kept read once the list serves another
+ * request (`listed`) or the item closed (`gone`, a 404). Nothing else clears it: a refresh that loads, fails or drops
+ * cached data keeps it.
+ */
+export function remember(memory: CardMemory, listed: string | null, fresh: Good | null, gone: boolean): void {
+  if (gone || memory.listed !== listed) memory.good = null
+  memory.listed = listed
+  if (!gone && fresh !== null) memory.good = fresh
+}
+
+/** A card's open disclosures, kept in its item's memory so they survive a remount. */
+export function useOpenDiscs(ctx: unknown, id: string): readonly [Open, (next: (o: Open) => Open) => void] {
+  const memory = cardMemory(ctx, id)
+  const [open, setOpen] = useState<Open>(memory.open)
+  const update = (next: (o: Open) => Open) => {
+    memory.open = next(memory.open)
+    setOpen(memory.open)
+  }
+  return [open, update]
+}
 
 /**
  * The card's read state: `idle` (no detail is read), `loading`, `settled` (the detail is of the listed request),
@@ -56,7 +135,7 @@ const stateOf = (detail: DetailState): ReadState => {
 export function reconcile(item: InboxItemV2, detail: DetailState): Snapshot {
   if (detail.state !== 'ready') return { item, detail, state: stateOf(detail), settled: true, pair: null }
   const listed = keyOf(item)
-  const served = keyOf(detail.data.item) ?? key(detail.data.request_key)
+  const served = detailKey(detail.data)
   if (listed === null || served === null) return { item, detail: UNKEYED, state: 'unkeyed', settled: true, pair: null }
   if (listed === served) return { item, detail, state: stateOf(detail), settled: true, pair: null }
   const dropped: DetailState = detail.error === null ? LOADING : { state: 'error', ...detail.error }

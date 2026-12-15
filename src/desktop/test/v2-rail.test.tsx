@@ -618,12 +618,14 @@ describe('sidebar cockpit', () => {
     fire(find(tree, byAttr('data-action', 'fold-needs')))
     tree = m.render()
     expect([ids(tree), normText(get(tree, byAttr('data-action', 'fold-needs')))]).toEqual([['land:1', 'design:a', 'reply:1', 'pub:1', 'land:5'], 'Show fewer'])
-    // Expanding an item opens its intervention card in place (an older backend: its notice, sentence, draft and message start), then the one ↗.
+    // Closed, an older backend's blocked card reads its title and served sentence; expanding it opens its intervention
+    // card in place (its notice, sentence, draft and message start; the head keeps the title), then the one ↗.
+    expect(normText(get(stackItem(tree, 'reply:1'), byAttr('data-action', 'toggle-item')))).toBe('Pick a key store s')
     fire(find(stackItem(tree, 'reply:1'), byAttr('data-action', 'toggle-item')))
     tree = m.render()
     const reply = stackItem(tree, 'reply:1')
-    expect(get(reply, byAttr('data-action', 'toggle-item')).props['aria-expanded']).toBe('true')
-    expect(normText(get(reply, hasCls('fc2-item-body')))).toMatch(/^Pick a key store Message · acme · \d+d ago This Factonio backend does not serve decision details\. Update Factonio, then reload Hermes\. Below is what it did serve\. s Draft a reply Puts this draft in the chat composer\. Nothing is sent or changed until you send it\. Worker message Which store holds the keys\? Technical details Show unit Open in Work ↗$/)
+    expect([get(reply, byAttr('data-action', 'toggle-item')).props['aria-expanded'], normText(get(reply, byAttr('data-action', 'toggle-item')))]).toEqual(['true', 'Pick a key store'])
+    expect(normText(get(reply, hasCls('fc2-item-body')))).toMatch(/^Message · acme · \d+d ago This Factonio backend does not serve decision details\. Update Factonio, then reload Hermes\. Below is what it did serve\. s Draft a reply Puts this draft in the chat composer\. Nothing is sent or changed until you send it\. Worker message Which store holds the keys\? Technical details Show unit Open in Work ↗$/)
     expect(get(reply, n => n.type === 'a').props['href']).toBe('/factonio?tab=work&item=reply%3A1')
     expect(env.navigations).toEqual([])
     fire(find(reply, n => n.type === 'a'))
@@ -707,9 +709,13 @@ describe('sidebar cockpit', () => {
       const m = mountRail({ width, answers })
       const closed = find(stackItem(m.render(), 'dec:1'), byAttr('data-action', 'draft-response'))
       expect([reads(), closed]).toEqual([[], null])
+      // Closed, the head is the question in full and what can be read before opening (the recommended option).
+      expect(normText(get(stackItem(m.render(), 'dec:1'), byAttr('data-action', 'toggle-item')))).toBe(`${intervention.headline} decision · Recommended: Restart at 1x and 2x`)
       fire(find(stackItem(m.render(), 'dec:1'), byAttr('data-action', 'toggle-item')))
-      const body = normText(get(stackItem(m.render(), 'dec:1'), hasCls('fc2-item-body')))
-      const at = [intervention.headline, intervention.why, intervention.recommendation.why, ...options.map(o => o.consequence), 'Draft answer:'].map(t => body.indexOf(t))
+      // Opened, the head keeps the question alone (the card never repeats it); the card's meta names the item.
+      expect([normText(get(stackItem(m.render(), 'dec:1'), byAttr('data-action', 'toggle-item'))), find(stackItem(m.render(), 'dec:1'), hasCls('fc2-iv-headline'))]).toEqual([intervention.headline, null])
+      const body = normText(stackItem(m.render(), 'dec:1'))
+      const at = [intervention.headline, 'Define: cold budget', intervention.why, intervention.recommendation.why, ...options.map(o => o.consequence), 'Draft answer:'].map(t => body.indexOf(t))
       expect([at.every(i => i >= 0), at.every((i, k) => k === 0 || i > (at[k - 1] ?? 0))]).toEqual([true, true])
       expect(findAll(stackItem(m.render(), 'dec:1'), byAttr('data-action', 'draft-response')).length).toBe(3)
       expect(reads()).toEqual([JSON.stringify(['factonio', 'v2', 'inbox', 'item', 'dec:1', '', ''])])
@@ -1035,10 +1041,13 @@ describe('sidebar cockpit', () => {
     const row = () => get(quiet(), byAttr('data-id', 'rej:0'))
     expect([row().props['data-lane'], normText(row()), findAll(quiet(), byAttr('data-glyph', 'dash')).length, findAll(quiet(), hasCls('fc2-item-act')), findAll(quiet(), hasCls('fc2-act'))])
       .toEqual(['maintenance', 'Merged 0 Change #300 was merged on the forge without a countersign.', 5, [], []])
-    // Opened: its chips and its gate in Work (where its actions live); never an action control in the sidebar.
+    // Opened: its intervention card (kind · repository · age, its lane reason) and its gate in Work (where its actions
+    // live); never an action control or a draft in the sidebar.
     fire(find(row(), byAttr('data-action', 'toggle-item')))
     tree = m.render()
-    expect([link(row(), 'Open in Work').props['href'], find(row(), byAttr('data-action', 'show-unit')), findAll(row(), hasCls('fc2-chip')).length, findAll(tree, hasCls('fc2-act')), env.navigations]).toEqual(['/factonio?tab=work&item=rej%3A0', null, 2, [], []])
+    expect([link(row(), 'Open in Work').props['href'], find(row(), byAttr('data-action', 'show-unit')), findAll(tree, hasCls('fc2-act')), findAll(tree, byAttr('data-action', 'draft-response')), env.navigations]).toEqual(['/factonio?tab=work&item=rej%3A0', null, [], [], []])
+    expect([normText(get(row(), byAttr('data-action', 'toggle-item'))), normText(get(row(), hasCls('fc2-iv-meta'))), normText(get(row(), hasCls('fc2-lane-reason')))])
+      .toEqual(['Merged 0', expect.stringMatching(/^review_rejection · acme · \d+d ago$/), 'Change #300 was merged on the forge without a countersign.'])
     // An older gateway (no lane): the stack and Being handled only, no Maintenance block.
     expect(find(mountRail({ width: 320, answers: cockpit() }).render(), n => n.props['data-note'] === 'maintenance')).toBeNull()
   })
@@ -1081,5 +1090,139 @@ describe('sidebar cockpit', () => {
     const anchors = findAll(tree, n => n.type === 'a').map(h => normText(h.node))
     expect(anchors.length).toBeGreaterThan(5)
     expect(anchors.filter(t => !t.endsWith('↗'))).toEqual([])
+  })
+})
+
+const IV_TAXONOMY = { ...TAXONOMY, intervention_types: [{ code: 'decision', label: 'Decision' }, { code: 'blocker', label: 'Blocker' }, { code: 'message', label: 'Message' }] }
+const iv = (o: Rec = {}) => ({ type: 'message', provenance: 'legacy', unavailable_reason: null, headline: null, why: null, who_can_act: 'The Repository owner.', options: [],
+  recommendation: null, condition: null, parked: null, replies_since: 0, message_clipped: false, request_key: 'rk', responses: [], ...o })
+const cond = (check: string, o: Rec = {}) => ({ code: 'role_drift', reported_ms: Date.now() - 5 * 60_000, check, checked_ms: check === 'not_checked' ? null : Date.now(), repo: 'acme', facts: ['AGENTS.md'], facts_withheld: 0, ...o })
+const blocker = (o: Rec = {}) => iv({ type: 'blocker', provenance: 'structured', headline: 'Role drift stopped this card', why: 'Files outside the Unit were modified.', ...o })
+const DECISION_IV = iv({ type: 'decision', provenance: 'structured', headline: 'Which cold cases must stay under 2 seconds, at 1x and 2x scale, for every journey the owner named in the contract?',
+  why: 'w', options: [{ id: 'a', label: 'Restart only', consequence: 'c', recommended: true }, { id: 'b', label: 'Rebuild', consequence: 'd', recommended: false }], recommendation: { option_id: 'a', why: 'r' } })
+const ROWS: readonly (readonly [string, Rec, string])[] = [
+  ['dec', DECISION_IV, `${String(DECISION_IV['headline'])} Decision · Recommended: Restart only`],
+  ['rep', blocker({ condition: cond('not_checked') }), 'Role drift stopped this card Blocker · Reported 5m ago, not checked since'],
+  ['pre', blocker({ condition: cond('present'), parked: { code: 'block_loop', recurrences: 3, limit: 3 }, replies_since: 2 }), 'Role drift stopped this card Blocker · Still present · 2 comments since this was raised · Parked after 3 blocks'],
+  ['clr', blocker({ condition: cond('cleared') }), 'Role drift stopped this card Blocker · Cleared, report out of date'],
+  ['una', blocker({ condition: cond('unavailable') }), 'Role drift stopped this card Blocker · The checkout could not be read'],
+  // No registered Repository: nothing was or can be checked, so it reads as reported.
+  ['nor', blocker({ condition: cond('present', { repo: null }) }), 'Role drift stopped this card Blocker · Reported 5m ago, not checked since'],
+  ['msg', iv({ replies_since: 1 }), 'Item msg Message · 1 comment since this was raised'],
+  // An unknown open-enum value presents the card as a message: the title, no recommendation, no parked.
+  ['unk', iv({ type: 'survey', headline: 'Never shown', parked: { code: 'block_loop', recurrences: 2, limit: null } }), 'Item unk Message'],
+  ['bidi', iv({ type: 'decision', provenance: 'structured', headline: 'Ship \u202eit?' }), 'Ship U+202E it? Decision'],
+]
+
+describe('sidebar intervention rows', () => {
+  const reads = () => [...new Set(env.queries.filter(q => q.key[3] === 'item' && q.enabled).map(q => String(q.key[4])))]
+  const head = (tree: unknown, id: string) => normText(get(stackItem(tree, id), byAttr('data-action', 'toggle-item')))
+  const blocked = ROWS.map(([id, intervention]) => item(id, 'reply_blocked', true, { title: `Item ${id}`, card_id: `t_${id}`, intervention }))
+  const quiet = [{ ...item('hdl', 'land_change', false, { intervention: iv({ type: 'gate', provenance: 'projected', headline: 'Land #12 once CI is green' }) }), lane: 'handled', lane_reason: null },
+    { ...item('mnt', 'review_rejection', false, { intervention: iv({ type: 'gate', provenance: 'projected', headline: 'Countersign the merged #9' }) }), lane: 'maintenance', lane_reason: 'Merged without a countersign.' }]
+  const answers = (items: Rec[]) => sessionAnswers({ status: status(ATT(items.length), [...CAPS, 'v2_interventions']), 'meta/taxonomy': IV_TAXONOMY, [`inbox/session/${S}`]: { ...SESSION_INBOX, items } })
+
+  test('closed rows at 560, 320 and 260 px: the headline in full, then what can be read before opening; nothing reads a detail until a row opens', () => {
+    for (const width of [560, 320, 260]) {
+      const m = mountRail({ width, answers: answers([...blocked, ...quiet]) })
+      fire(find(m.render(), byAttr('data-action', 'fold-needs')))
+      for (const disc of findAll(m.render(), n => hasCls('fc2-disc-btn')(n) && n.props['aria-controls'] !== undefined && String(n.props['aria-controls']).endsWith('-list'))) fire(disc)
+      const tree = m.render()
+      expect(ROWS.map(([id]) => [id, head(tree, id)])).toEqual(ROWS.map(([id, , text]) => [id, text]))
+      // The question is never cut: the full served headline, wrapping; a hidden character shows as its marker.
+      expect(find(get(stackItem(tree, 'bidi'), hasCls('fc2-item-title')), byAttr('data-mark', 'U+202E'))).not.toBeNull()
+      // A blocker never reads as a reply; drafts sit only in an opened card; no filled button anywhere in the rail.
+      for (const [id] of ROWS.filter(([, v]) => v['type'] === 'blocker')) expect(head(tree, id)).not.toMatch(/repl/i)
+      expect([findAll(tree, byAttr('data-action', 'draft-response')).length, findAll(tree, hasCls('fc2-btn--pri')).length]).toEqual([0, 0])
+      // Being handled and Maintenance rows: their headline and served lane wording.
+      expect(['hdl', 'mnt'].map(id => normText(get(get(tree, n => n.type === 'li' && n.props['data-id'] === id), byAttr('data-action', 'toggle-item')))))
+        .toEqual(['Land #12 once CI is green s', 'Countersign the merged #9 Merged without a countersign.'])
+      expect(reads()).toEqual([])
+      m.unmount()
+    }
+  })
+
+  test('opening a row reads its detail once; an opened blocker reads its condition, never reply wording; any lane opens the shared card', async () => {
+    const m = mountRail({ width: 320, answers: answers([...blocked.slice(1, 3), ...quiet]) })
+    fire(find(stackItem(m.render(), 'pre'), byAttr('data-action', 'toggle-item')))
+    let row = stackItem(m.render(), 'pre')
+    expect([reads(), head(m.render(), 'pre'), find(row, hasCls('fc2-iv')) !== null]).toEqual([['pre'], 'Role drift stopped this card', true])
+    expect(normText(get(row, hasCls('fc2-iv-lead')))).toBe('2 comments since this was raised Parked after 3 blocks')
+    expect(normText(row)).not.toMatch(/repl/i)
+    m.render()
+    expect(reads()).toEqual(['pre'])
+    for (const disc of findAll(m.render(), n => hasCls('fc2-disc-btn')(n) && String(n.props['aria-controls'] ?? '').endsWith('-list'))) fire(disc)
+    fire(find(get(m.render(), n => n.type === 'li' && n.props['data-id'] === 'mnt'), byAttr('data-action', 'toggle-item')))
+    row = get(m.render(), n => n.type === 'li' && n.props['data-id'] === 'mnt')
+    expect([reads(), find(row, hasCls('fc2-iv')) !== null, findAll(row, byAttr('data-action', 'draft-response')).length]).toEqual([['pre', 'mnt'], true, 0])
+    m.unmount()
+  })
+
+  const RECHECK = { ...LAND, kind: 'recheck_blocker', label: 'Check again', consequence_label: 'Reads git status. Changes nothing.', endpoint: '/v2/inbox/rep/recheck', pins: {}, confirmation: 'none', accepts_idempotency_key: false }
+  const lane = (id: string) => (tree: unknown) => get(tree, n => n.type === 'li' && n.props['data-id'] === id, `item ${id}`)
+  const rowActs = (row: HostNode) => findAll(row, hasCls('fc2-item-main')).flatMap(h => findAll(h.node, hasCls('fc2-item-act')))
+
+  test('an opened blocker\'s served action sits in its card after the brief, before the disclosures; its closed row keeps it; never filled (560, 320, 260 px)', () => {
+    const rep = { ...item('rep', 'reply_blocked', true, { title: 'Item rep', card_id: 't_rep', actions: [RECHECK], intervention: ROWS[1]?.[1] }) }
+    for (const width of [560, 320, 260]) {
+      const m = mountRail({ width, answers: answers([rep]) })
+      const row = () => lane('rep')(m.render())
+      expect([width, rowActs(row()).map(h => normText(h.node)), find(row(), hasCls('fc2-iv'))]).toEqual([width, ['Check again'], null])
+      fire(find(row(), byAttr('data-action', 'toggle-item')))
+      const text = normText(get(row(), hasCls('fc2-iv')))
+      const at = ['Reported', 'Why it matters', 'Who can act', 'Check again', 'Reads git status. Changes nothing.', 'Technical details'].map(t => text.indexOf(t))
+      expect([width, rowActs(row()), at.every((i, k) => i >= 0 && (k === 0 || i > (at[k - 1] ?? 0)))]).toEqual([width, [], true])
+      const acts = get(get(row(), hasCls('fc2-iv')), byAttr('data-part', 'actions'))
+      expect([acts.props['data-emphasis'], findAll(row(), hasCls('fc2-btn--pri')).length, findAll(row(), byAttr('data-action', 'run')).length]).toEqual([undefined, 0, 1])
+      fire(find(row(), byAttr('data-action', 'toggle-item')))
+      expect([width, rowActs(row()).map(h => normText(h.node))]).toEqual([width, ['Check again']])
+      m.unmount()
+    }
+  })
+
+  test('an opened card in any lane stays open through a list refresh, a settled detail, a list reload, a lane move and a remount; Being handled reads who can act, never an action (560, 320, 260 px)', async () => {
+    const hdl = quiet[0] as Rec
+    const items = [blocked[2] as Rec, ...quiet]
+    const detail = (it: Rec) => ({ item: it, message: null, attempts: [], evidence: [], runs: [], meta: {}, version: 'v', comments: [], comments_total: 0, prior: [], prior_total: 0, prior_next: null, request_key: 'rk' })
+    const settled = Object.fromEntries(items.map(it => [`inbox/item/${String(it['id'])}//`, detail(it)]))
+    const open = (m: Mounted) => ['pre', 'hdl', 'mnt'].map(id => lane(id)(m.render()).props['data-open'])
+    for (const width of [560, 320, 260]) {
+      const storage = makeStorage()
+      const m = mountRail({ width, storage, answers: answers(items) })
+      for (const disc of findAll(m.render(), n => hasCls('fc2-disc-btn')(n) && String(n.props['aria-controls'] ?? '').endsWith('-list'))) fire(disc)
+      for (const id of ['pre', 'hdl', 'mnt']) fire(find(lane(id)(m.render()), byAttr('data-action', 'toggle-item')))
+      expect([width, open(m), reads()]).toEqual([width, ['true', 'true', 'true'], ['pre', 'hdl', 'mnt']])
+      serve(answers(items.map(it => ({ ...it }))))
+      m.render()
+      serve({ ...answers(items), ...settled })
+      m.render()
+      await settle()
+      const row = lane('hdl')(m.render())
+      expect([width, open(m), get(row, hasCls('fc2-iv')).props['data-read'], normText(get(row, byAttr('data-sec', 'Who can act'))), findAll(row, hasCls('fc2-act')), findAll(row, byAttr('data-action', 'draft-response'))])
+        .toEqual([width, ['true', 'true', 'true'], 'settled', 'Who can act The Repository owner.', [], []])
+      // The list reloads from empty (a host that drops cached data): the cockpit remounts, the cards stay open.
+      serve({ ...answers(items), [`inbox/session/${S}`]: undefined })
+      m.render()
+      serve({ ...answers(items), ...settled })
+      expect([width, open(m)]).toEqual([width, ['true', 'true', 'true']])
+      // A card that moves lane (Being handled now needs you) stays open.
+      serve({ ...answers([...items, { ...hdl, id: 'mv', lane: 'needs_you', needs_you: true }]), ...settled })
+      fire(find(lane('mv')(m.render()), byAttr('data-action', 'toggle-item')))
+      serve({ ...answers([...items, { ...hdl, id: 'mv', lane: 'handled', needs_you: false }]), ...settled })
+      expect([width, lane('mv')(m.render()).props['data-open']]).toEqual([width, 'true'])
+      m.unmount()
+      const again = mountRail({ width, storage, answers: { ...answers(items), ...settled } })
+      expect([width, open(again)]).toEqual([width, ['true', 'true', 'true']])
+      again.unmount()
+    }
+  })
+
+  test('styles: a rail row\'s headline and summary wrap in full (no clamp, ellipsis or nowrap); an open row is one tinted block', () => {
+    const rules = STYLES.split('\n').filter(l => /\.fc2-item(?:\[[^\]]*\])*[^{]*\.fc2-item-(?:title|sub|text)\b/.test(l) || /^\.fc2-item-(?:title|sub|text)\b/.test(l))
+    expect(rules.length).toBeGreaterThan(0)
+    for (const r of rules) expect([r, /line-clamp|ellipsis|nowrap|overflow: hidden/.test(r)]).toEqual([r, false])
+    expect(STYLES).toContain('.fc2-item[data-variant="rail"] :is(.fc2-item-title, .fc2-item-sub, .fc2-item-context, .fc2-help, .fc2-err) { overflow-wrap: anywhere; }')
+    expect(STYLES).toContain('.fc2-item[data-variant="rail"][data-open="true"] {')
+    expect(STYLES).toContain('.fc2-item[data-variant="rail"] .fc2-iv .fc2-item-act { padding: 0; }')
   })
 })

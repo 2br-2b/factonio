@@ -19,7 +19,8 @@ import { ACTIVE_STATUSES, useRailRead, useSessionInbox, useTaxonomy } from './ra
 
 /** From this pane width an open unit shows two columns (placement only; the open/selected state is the same). */
 export const TWO_COLUMN_MIN_PX = 560
-/** Open units remembered across rail remounts (`ctx.storage` `rail.open`, most recent kept). */
+/** Open units, and open inbox items (`rail.items`), remembered across rail remounts (`ctx.storage` `rail.open`, most
+ * recent kept). */
 const OPEN_MAX = 24
 export const RAIL_REQUIRES = ['v2_workstreams', 'v2_inbox'] as const
 const FILTERS = ['active', 'all'] as const
@@ -156,9 +157,11 @@ function useUnits(ctx: PluginContext) {
  * lane); an empty scope is the idle card. */
 function Cockpit({ box, reveal, absent, onRevealed, onOtherChats, ...list }: CockpitProps) {
   const units = useUnits(list.ctx)
+  const open = usePersistedSet(list.ctx, 'rail.items', OPEN_MAX)
+  const lanes = usePersistedSet(list.ctx, 'rail.lanes', 2)
   const outside = list.scope === 'session' ? box.summary.outside_need_you_count ?? null : null
   const stack = <NeedsStack key="needs" ctx={list.ctx} items={inLane(box.items, 'needs_you')} scope={list.scope} outside={outside} onOtherChats={onOtherChats}
-    taxonomy={list.taxonomy} reveal={reveal} absent={absent} onRevealed={onRevealed} onShowUnit={units.show} />
+    taxonomy={list.taxonomy} reveal={reveal} absent={absent} onRevealed={onRevealed} onShowUnit={units.show} open={open} />
   if (list.data.total_count === 0 && box.items.length === 0) {
     return <div className="fc2-rail-list">
       {stack}
@@ -170,8 +173,8 @@ function Cockpit({ box, reveal, absent, onRevealed, onOtherChats, ...list }: Coc
   }
   return <div className="fc2-rail-list">
     {stack}
-    <BeingHandled key="handled" ctx={list.ctx} items={inLane(box.items, 'handled')} taxonomy={list.taxonomy} onShowUnit={units.show} />
-    <Maintenance key="maintenance" ctx={list.ctx} items={inLane(box.items, 'maintenance')} taxonomy={list.taxonomy} onShowUnit={units.show} />
+    <BeingHandled key="handled" ctx={list.ctx} items={inLane(box.items, 'handled')} taxonomy={list.taxonomy} onShowUnit={units.show} open={open} lanes={lanes} />
+    <Maintenance key="maintenance" ctx={list.ctx} items={inLane(box.items, 'maintenance')} taxonomy={list.taxonomy} onShowUnit={units.show} open={open} lanes={lanes} />
     <Workstreams key="ws" {...list} items={box.items} open={units.open} shown={units.shown} />
   </div>
 }
