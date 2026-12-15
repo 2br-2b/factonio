@@ -267,7 +267,7 @@ def _unit_facts(unit: dict[str, Any]) -> dict[str, Any]:
             "decided_lanes": panel.get("decided_lanes"), "expected_lanes": panel.get("expected_lanes"),
             "lanes": sorted((lane["vendor"], lane["phase"], lane["status"], lane["verdict"]) for lane in panel.get("lanes", [])),
             "merge_gate_state": gate.get("state"), "ready_to_land": gate.get("ready_to_land"),
-            "actions": sorted((a["kind"], a["label"], a["enabled"], a["disabled_reason"]) for a in unit["actions"]),
+            "merge_state": unit.get("merge_state"), "actions": sorted((a["kind"], a["label"], a["enabled"], a["disabled_reason"]) for a in unit["actions"]),
             "ai_verification": stages["ai_verification"]["status"]}
 
 
@@ -293,13 +293,13 @@ def run_probe(home: Path) -> dict[str, Any]:
     pending = _fresh_read(home, ["ws-panel"])
     before = _unit_facts(pending["ws-panel"][0])
     check("pending: repeated fresh reads serve identical units", True, pending["repeat_identical"])
-    check("pending: panel recognized with consensus, lane counts and ready_to_land",
+    check("pending: panel recognized with consensus, lane counts and ready_to_land; a green forge holds",
           {"panel_id": PANEL, "consensus": "pending", "decided_lanes": 2, "expected_lanes": 4,
-           "merge_gate_state": "pass", "ready_to_land": False},
+           "merge_gate_state": "pending", "ready_to_land": False, "merge_state": "held"},
           {k: before[k] for k in ("panel_id", "consensus", "decided_lanes", "expected_lanes", "merge_gate_state",
-                                  "ready_to_land")})
-    check("pending: the before case spine (Mechanical Verification passed, AI Verification pending)",
-          ["pass", "pass", "pending", "pass"], before["spine"])
+                                  "ready_to_land", "merge_state")})
+    check("pending: the before case spine (Mechanical Verification passed, AI Verification pending, not merged)",
+          ["pass", "pass", "pending", "pending"], before["spine"])
     check("pending: Re-evaluate panel served; Land disabled with a reason", "recheck_panel + disabled land_change",
           before["actions"], lambda acts: any(a[:2] == ("recheck_panel", "Re-evaluate panel") for a in acts)
           and all(not a[2] and a[3] for a in acts if a[0] == "land_change"))
@@ -315,15 +315,16 @@ def run_probe(home: Path) -> dict[str, Any]:
     check("pass: repeated fresh reads serve identical units", True, passed["repeat_identical"])
     check("pass: consensus, 4 of 4 decided, verified and ready to land",
           {"consensus": "pass", "decided_lanes": 4, "expected_lanes": 4, "ai_verification": "pass",
-           "state": "done", "merge_gate_state": "pass", "ready_to_land": True},
+           "state": "done", "merge_gate_state": "pending", "ready_to_land": True, "merge_state": "ready"},
           {k: after[k] for k in ("consensus", "decided_lanes", "expected_lanes", "ai_verification", "state",
-                                 "merge_gate_state", "ready_to_land")})
+                                 "merge_gate_state", "ready_to_land", "merge_state")})
     check("pass: Land enabled once ready", True, any(a[0] == "land_change" and a[2] for a in after["actions"]))
-    check("pass: only AI Verification, state, badge, tone and status line move; actions keep their kinds and labels",
-          {k: before[k] for k in ("spine", "featured_stage")} | {"spine": ["pass", "pass", "pass", "pass"]},
+    check("pass: only AI Verification (now the furthest reached stage), state, badge, tone and status line move; "
+          "actions keep their kinds and labels",
+          {"spine": ["pass", "pass", "pass", "pending"], "featured_stage": "ai_verification"},
           {"spine": after["spine"], "featured_stage": after["featured_stage"],
            "action_kinds": [a[:2] for a in after["actions"]] == [a[:2] for a in before["actions"]]},
-          lambda o: o["spine"] == ["pass", "pass", "pass", "pass"] and o["featured_stage"] == before["featured_stage"]
+          lambda o: o["spine"] == ["pass", "pass", "pass", "pending"] and o["featured_stage"] == "ai_verification"
           and o["action_kinds"])
 
     for ws, shift, live in (("ws-restart", 0, False), ("ws-restart-shifted", -50_000, False), ("ws-restart-live", 0, True)):

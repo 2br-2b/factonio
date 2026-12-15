@@ -92,7 +92,7 @@ class TestWorkstreamItems(unittest.TestCase):
                          ("reply_blocked", True, "Which queue should retries use?", [], "t_b1"))
         self.assertEqual((item["unit_key"], item["workstream"], item["repo"], item["deep_link"]),
                          (view[0]["units"][0]["key"], "ws-a", "acme/api", "/v2/workstreams/ws-a"))
-        self.assertEqual((item["title"], item["created_ms"]), ("t_b1", int(T0 * 1000)))
+        self.assertEqual((item["title"], item["created_ms"], item["reason"]), ("t_b1", int(T0 * 1000), "Message · Build"))
         transient = [fx._card("t_b1", "build", "blocked", T0, block_kind="transient", pr=fx._pr())]
         self.assertNotIn("reply_blocked", _kinds(self.assert_parity(_view(transient))))
         landed = [*cards, fx._card("t_b0", "build", "done", T0 - 5, pr=fx._pr())]
@@ -110,7 +110,8 @@ class TestWorkstreamItems(unittest.TestCase):
 
     def test_approve_design_reuses_the_workstream_design_actions(self):
         [item] = self.assert_parity(_view([fx._card("t_ds", "design", "done", T0)]))
-        self.assertEqual((item["kind"], item["needs_you"], item["card_id"]), ("approve_design", True, "t_ds"))
+        self.assertEqual((item["kind"], item["needs_you"], item["card_id"], item["reason"]),
+                         ("approve_design", True, "t_ds", "Design waits for your approval"))
         self.assertEqual([a["kind"] for a in item["actions"]], ["approve_design", "request_design_revision"])
         self.assertEqual({a["pins"]["card_id"] for a in item["actions"]}, {"t_ds"})
         row = {"id": "d_ok", "decision": "approve_design", "card_id": "t_ds", "is_superseded": False}
@@ -124,14 +125,15 @@ class TestWorkstreamItems(unittest.TestCase):
                  fx._card("t_vb", "verify-behavior", "done", T0 + 2, local_target=local, parents=["t_b1"],
                           verdict="pass")]
         [item] = self.assert_parity(_view(cards))
-        self.assertEqual((item["kind"], item["needs_you"], item["unit_key"]), ("publish_change", True, "local:feat-x"))
+        self.assertEqual((item["kind"], item["needs_you"], item["unit_key"], item["reason"]),
+                         ("publish_change", True, "local:feat-x", "Verified branch ready to publish"))
         [publish] = item["actions"]
         self.assertEqual((publish["kind"], publish["pins"]["branch"], publish["pins"]["expected_head_sha"]),
                          ("publish_change", "feat-x", SHA))
 
     def test_land_change_only_when_policy_is_ask_and_the_gate_is_green(self):
         [item] = self.assert_parity(_view(fx._verified_pr_unit(), meta={"change_gates": [fx._gate()]}))
-        self.assertEqual((item["kind"], item["needs_you"]), ("land_change", True))
+        self.assertEqual((item["kind"], item["needs_you"], item["reason"]), ("land_change", True, "Merge Gate ready: land #7"))
         [land] = item["actions"]
         self.assertEqual((land["enabled"], land["pins"]), (True, {"repo": "acme-api", "change_id": 7,
                                                                   "expected_head_sha": SHA, "method": "squash",
@@ -147,14 +149,14 @@ class TestWorkstreamItems(unittest.TestCase):
         [item] = self.assert_parity(_view(_rejected(), meta=fx.OPEN))
         self.assertEqual((item["kind"], item["needs_you"], item["lane"], item["lane_reason"], item["context"]),
                          ("review_rejection", True, "needs_you", None, "Rejected"))
-        self.assertEqual(item["sentence"], inbox.SENTENCES["review_rejection"])
+        self.assertEqual((item["sentence"], item["reason"]), (inbox.SENTENCES["review_rejection"], "AI review rejected"))
         [sign] = item["actions"]
         self.assertEqual((sign["kind"], sign["enabled"]), ("countersign", True))
         retry = [*_rejected(), fx._card("t_b2", "build", "running", T0 + 30, pr=fx._pr(), completed_at=None)]
         [item] = self.assert_parity(_view(retry, meta=fx.OPEN))
         self.assertEqual((item["kind"], item["needs_you"], item["context"], item["sentence"]),
                          ("review_rejection", False, "Retry 2 of 4 is running", "Retry 2 of 4 is running."))
-        self.assertEqual((item["lane"], item["lane_reason"]), ("handled", "Retry 2 of 4 is running."))
+        self.assertEqual((item["lane"], item["lane_reason"], item["reason"]), ("handled", "Retry 2 of 4 is running.", None))
         [sign] = item["actions"]
         self.assertEqual((sign["enabled"], sign["disabled_reason"]), (False, "Retry 2 of 4 is running"))
         [unknown] = inbox.workstream_items(_view(retry, meta={"max_retries": None}))
@@ -168,7 +170,8 @@ class TestWorkstreamItems(unittest.TestCase):
             with self.subTest(name):
                 view = _view(_rejected(), meta={"change_gates": gates})
                 [item] = self.assert_parity(view)
-                self.assertEqual((item["needs_you"], item["lane"], item["lane_reason"]), (False, "maintenance", reason))
+                self.assertEqual((item["needs_you"], item["lane"], item["lane_reason"], item["reason"]),
+                                 (False, "maintenance", reason, None))
                 self.assertEqual([(a["kind"], a["enabled"]) for a in item["actions"]], [("countersign", True)])
                 self.assertEqual((view[0]["status"], view[0]["needs_you_count"]), ("attention", 0))
                 self.assertEqual(ws.with_attention(view[0], inbox.workstream_refs(view)["units"])["units"][0][
@@ -178,8 +181,33 @@ class TestWorkstreamItems(unittest.TestCase):
         self.assertEqual(item["lane"], "needs_you")
         closed = _view(_rejected(), meta={**fx.OPEN, "closed": True})
         [item] = self.assert_parity(closed)
-        self.assertEqual((item["lane"], item["lane_reason"], closed[0]["active"]),
-                         ("maintenance", inbox.CLOSED_REASON, False))
+        self.assertEqual((item["lane"], item["lane_reason"], item["reason"], closed[0]["active"]),
+                         ("maintenance", inbox.CLOSED_REASON, None, False))
+
+    def test_a_review_rejection_reason_names_vendor_verdict_buckets_never_worker_text(self):
+        def unit(consensus: str, *lanes: tuple[Any, str], disagree: bool = True, badge: str = "Rejected") -> Any:
+            return {"badge": badge, "panel": {"consensus": consensus, "has_disagreement": disagree,
+                                              "dissent_lead": "/srv/secret worker text",
+                                              "lanes": [{"vendor": v, "verdict": verdict} for v, verdict in lanes]}}
+
+        split = (("openai", "reject"), ("anthropic", "pass"))
+        reason = inbox.rejection_reason
+        self.assertEqual(reason(unit("reject", *split)), "AI review rejected: openai reject vs anthropic pass")
+        self.assertEqual(reason(unit("inconclusive", ("grok", "inconclusive"), (None, "pass"))),
+                         "AI review inconclusive: grok inconclusive vs unknown pass")
+        self.assertEqual(reason(unit("reject", *split, disagree=False)), "AI review rejected")
+        self.assertEqual(reason(unit("pass", *split)), "AI review rejected")
+        self.assertEqual(reason(unit("reject", *((f"vendor{i}", "reject") for i in range(9)), ("x", "pass"))),
+                         "AI review rejected")  # a lead over 80 characters falls back to the bare word
+        self.assertEqual(reason({"badge": "Inconclusive", "panel": None}), "AI review inconclusive")
+        item = {"id": "land_change-0123456789abcdef", "kind": "land_change", "needs_you": False, "lane": "handled",
+                "title": "T", "sentence": "S", "context": None, "workstream": None, "unit_key": None, "repo": None,
+                "card_id": None, "created_ms": None, "deep_link": "/v2/inbox", "actions": [], "in_session": None}
+        _schemas().InboxItemV2.model_validate({**item, "reason": None})
+        for bad in ({"reason": "Merge Gate ready"}, {"needs_you": True, "lane": "needs_you", "reason": "x" * 81},
+                    {"needs_you": True, "lane": "needs_you", "reason": " "}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                _schemas().InboxItemV2.model_validate({**item, **bad})
 
     def test_an_unregistered_repository_has_no_review_rejection_item(self):
         self.assertEqual(self.assert_parity(_view(_rejected(), registered_repo=None)), [])

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import ANY
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -1046,7 +1047,7 @@ class TestForgeRouting(unittest.TestCase):
             land_change("local-app", "feat/kept", expected_head_sha="b" * 40, workstream="t-pub")  # refused row
             self.assertEqual(merged_prs_from_trail(["t-pub", "other"]), {
                 "t-pub": [{"repo": "local/app", "number": None, "change_id": b, "head_sha": shas[b],
-                           "base_branch": "main"} for b in ("feat/gone", "feat/kept")],
+                           "base_branch": "main", "ts": ANY} for b in ("feat/gone", "feat/kept")],
                 "other": [],
             })
 
@@ -1091,7 +1092,7 @@ class TestLocalLandingWorkstreamAndFastForward(unittest.TestCase):
             self.assertEqual(row["workstream"], "ws-a")
             self.assertEqual(merged_prs_from_trail(["ws-a"])["ws-a"], [
                 {"repo": "local/app", "number": None, "change_id": "feat/x", "head_sha": shas["feat/x"],
-                 "base_branch": "main"}])
+                 "base_branch": "main", "ts": ANY}])
 
     def test_omitted_workstream_refuses_before_git_when_ambiguous_or_split_across_workstreams(self):
         from hermes_cli.kanban_db_connect import connect_closing

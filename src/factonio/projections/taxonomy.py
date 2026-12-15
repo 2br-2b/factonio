@@ -108,8 +108,12 @@ _CARD_PHASE_WORDS = {"define": "Define", "design": "Design", "build": "Build", "
 CARD_PHASES_LABELS: tuple[tuple[str, str], ...] = tuple((code, _CARD_PHASE_WORDS[code]) for code in CARD_PHASES)
 INBOX_KINDS: tuple[tuple[str, str], ...] = (
     ("land_change", "Land change"), ("approve_design", "Approve design"), ("approve_harness", "Approve harness"),
-    ("reply_blocked", "Blocked card"), ("review_rejection", "Review rejection"),
+    ("reply_blocked", "Blocked card"), ("review_rejection", "Rejected"),
     ("publish_change", "Publish change"), ("audit_finding", "Audit finding"),
+)
+MERGE_STATES: tuple[tuple[str, str], ...] = (  # a unit's served ``merge_state`` (`workstream_units.merge_state`)
+    ("not_started", "Not started"), ("checking", "Checking"), ("held", "Held"), ("ready", "Ready to merge"),
+    ("merged", "Merged"),
 )
 INBOX_LANES: tuple[tuple[str, str], ...] = (  # `GET /v2/inbox` item ``lane``, in inbox order
     ("needs_you", "Needs you"), ("handled", "Being handled"), ("maintenance", "Maintenance"),
@@ -210,6 +214,7 @@ def _payload_body() -> dict[str, Any]:
         "workstream_statuses": _labelled(WORKSTREAM_STATUSES),
         "inbox_kinds": _labelled(INBOX_KINDS),
         "inbox_lanes": _labelled(INBOX_LANES),
+        "merge_states": _labelled(MERGE_STATES),
         "intervention_types": _labelled(INTERVENTION_TYPES),
         "phases": _labelled(PHASES),
         "card_phases": _labelled(CARD_PHASES_LABELS),

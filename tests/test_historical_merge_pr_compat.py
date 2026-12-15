@@ -13,7 +13,7 @@ import json
 import sqlite3
 import sys
 import time
-import unittest
+import unittest.mock
 from pathlib import Path
 from typing import Any
 
@@ -187,7 +187,7 @@ class TestHistoricalMergePrReadOnlyCompat(unittest.TestCase):
             cards_resp = client.get(f"/api/plugins/factonio/cards?workstream={self.WS}")
             self.assertEqual(cards_resp.status_code, 200, cards_resp.text)
             ws_meta = cards_resp.json()["workstreams"][self.WS]
-            self.assertEqual(ws_meta["merged_prs"], [{"repo": "omnim-ai/factonio", "number": 203}])
+            self.assertEqual(ws_meta["merged_prs"], [{"repo": "omnim-ai/factonio", "number": 203, "ts": unittest.mock.ANY}])
             gov_merge = [r for r in ws_meta["governing_trail"] if r["decision"] == "merge_pr"]
             self.assertEqual(len(gov_merge), 1, ws_meta["governing_trail"])
             self.assertEqual(

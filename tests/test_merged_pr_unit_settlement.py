@@ -15,6 +15,7 @@ import importlib.util
 import json
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -157,25 +158,22 @@ class TestMergedPrUnitSettlement(unittest.TestCase):
             self.assertEqual(before["counts"]["unresolved_attention"], 1)
 
             # Merged under a dedicated re-verification workstream for the same (repo, pr_number).
-            trail.log_decision(
-                "land_change",
-                workstream="ws-reverify-155",
-                repo_slug="omnim-ai/factonio",
-                evidence={"repo": "omnim-ai/factonio", "change_id": 155},
-                result="merged",
-            )
+            trail.log_decision("land_change", workstream="ws-reverify-155", repo_slug="omnim-ai/factonio",
+                               evidence={"repo": "omnim-ai/factonio", "change_id": 155}, result="merged")
             client = _client(_load_plugin_api("factonio_repro_merged_t2"))
             r_cards = client.get("/api/plugins/factonio/cards?workstream=ws-feat-155")
             self.assertEqual(r_cards.status_code, 200, r_cards.text)
             payload = r_cards.json()
-            self.assertEqual(
-                payload["workstreams"]["ws-feat-155"]["merged_prs"],
-                [{"repo": "omnim-ai/factonio", "number": 155}],
-            )
+            (landed,) = payload["workstreams"]["ws-feat-155"]["merged_prs"]
+            self.assertEqual(landed, {"repo": "omnim-ai/factonio", "number": 155, "ts": landed["ts"]})
             self.assertEqual(payload["counts"]["unresolved_attention"], 0)
             r_status = client.get("/api/plugins/factonio/status")
             self.assertEqual(r_status.status_code, 200, r_status.text)
             self.assertEqual(r_status.json()["counts"]["unresolved_attention"], 0)
+            # That other workstream's landing also dates the unit's merged Change (`GET /v2/workstreams`).
+            units = client.get("/api/plugins/factonio/v2/workstreams/ws-feat-155").json()["units"]
+            landed_ms = int(datetime.fromisoformat(landed["ts"]).timestamp() * 1000)
+            self.assertEqual([(u["merge_state"], u["change"]["merged_ms"]) for u in units], [("merged", landed_ms)])
 
             # Corrupt trail.db fails closed: zero PRs treated as merged.
             corrupt = home / "corrupt-trail.db"

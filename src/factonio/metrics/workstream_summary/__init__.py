@@ -16,6 +16,7 @@ from __future__ import annotations
 from .core import (
     Card as Card,
     EMPTY_COUNTS,
+    LandingIndex as LandingIndex,
     MAX_HEADLINE_CHARS as MAX_HEADLINE_CHARS,
     MAX_NAME_CHARS as MAX_NAME_CHARS,
     PANEL_SEVERITY,
@@ -27,7 +28,9 @@ from .core import (
     chrono_key,
     clip_line,
     compute_panels,
+    dissent_lead as dissent_lead,
     key_is_merged,
+    local_round_current as local_round_current,
     local_target_landed as local_target_landed,
     needs_input as needs_input,
     norm_phase,

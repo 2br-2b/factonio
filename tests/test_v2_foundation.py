@@ -310,10 +310,11 @@ class TestV2Schemas(unittest.TestCase):
 
         s = _schemas()
         unit = {"key": "pr:1", "title": "U", "state": "queued", "spine": ["pending"] * 4, "badge": "Queued", "tone": None,
-                "change": None, "featured_stage": "build", "status_line": "Queued", "active_seconds": 0,
-                "live_anchors_ms": [], "need": {"item_id": "land_change-0", "kind": "land_change"}}
+                "change": None, "featured_stage": "build", "merge_state": "not_started", "activity": "queued",
+                "status_line": "Queued", "active_seconds": 0, "live_anchors_ms": [],
+                "need": {"item_id": "land_change-0", "kind": "land_change"}}
         s.UnitSummaryV2.model_validate(unit)
-        for bad in ({"status_line": ""}, {"status_line": " "}, {"status_line": "x" * 81}, {"status_line": "a\x00b"},
+        for bad in ({"merge_state": "ready_to_land"}, {"activity": "idle"}, {"badge": "Passed"}, {"status_line": ""}, {"status_line": " "}, {"status_line": "x" * 81}, {"status_line": "a\x00b"},
                     {"active_seconds": -1}, {"active_seconds": 1.5}, {"live_anchors_ms": [2, 1]},
                     {"active_seconds": None, "live_anchors_ms": [1]},
                     {"need": {"item_id": " ", "kind": "land_change"}}, {"need": {"item_id": "x", "kind": "nope"}}):

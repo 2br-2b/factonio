@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+from unittest.mock import ANY
 from typing import Any
 
 from tests._env import PLUGIN_ROOT, isolated_hermes_home
@@ -413,7 +414,7 @@ class TestCountersignLandFlow(unittest.TestCase):
         self.assertEqual((again["already_countersigned"], again["reconciled"]["land_change_id"]),
                          (True, landing[0]["id"]))
         self.assertEqual((len(self._rows("land_change")), len(self._rows("countersign_rejection"))), (1, 1))
-        self.assertEqual(trail.merged_prs_from_trail(["t-m"])["t-m"], [{"repo": _PR_REPO, "number": _PR}])
+        self.assertEqual(trail.merged_prs_from_trail(["t-m"])["t-m"], [{"repo": _PR_REPO, "number": _PR, "ts": ANY}])
         self.assertEqual(merged.calls, 2)
 
     def test_idempotency_keys_replay_conflict_or_find_the_existing_countersign(self):

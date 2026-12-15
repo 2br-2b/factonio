@@ -6,23 +6,27 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 from collections.abc import Mapping
 from typing import Any, Optional, Sequence
 
-from ..foundation.vocabulary import duration_or_none
+from ..foundation.validators import FULL_SHA_RE
+from ..foundation.vocabulary import HOLDOUT_REDACTED, duration_or_none
 from ..metrics.workstream_summary import (
     PANEL_SEVERITY,
+    LandingIndex,
     change_lifecycle,
     chrono_key,
     is_superseded_verdict,
+    local_round_current,
     norm_phase,
-    publish_target,
     strip_tags,
     ts_seconds,
     unit_head,
     unit_rounds,
     verdict_tone,
 )
+from ..metrics.workstream_summary.core import low_text
 from . import taxonomy
 from .served import TITLE_MAX_CHARS, served_text
 
@@ -176,6 +180,12 @@ class WorkstreamFacts:
     gate_targets: Sequence[Mapping[str, Any]] = ()  # `metrics.open_gate_targets` of the workstream's remote Changes
     human_decisions: Optional[int] = None  # `ledger.human_counts_on` of the workstream (``None``: no trail store)
 
+    @cached_property
+    def landings(self) -> LandingIndex:
+        """``meta["merged_prs"]`` indexed once per projection, so each unit's `merged_ms` is a lookup."""
+        merged = self.meta.get("merged_prs")
+        return LandingIndex(merged if isinstance(merged, (list, tuple)) else ())
+
 
 def stage_row(stage: str, label: str, status: str, started: Optional[int] = None,
            ended: Optional[int] = None) -> dict[str, Any]:
@@ -231,7 +241,7 @@ def _gate_stage(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]]) -> s
         return "fail"
     if gate["ci"] in ("running", "pending"):
         return "running"
-    return "pass" if gate_green(gate) else "pending"
+    return "pending"  # green but unmerged: the fourth dot passes only once the Change merged
 
 
 def gate_green(gate: Optional[Mapping[str, Any]]) -> bool:
@@ -298,7 +308,7 @@ def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
-_CI_CELL = {"pass": ("ok", "Passed"), "none": ("ok", "No checks"), "fail": ("bad", "Failed"),
+_CI_CELL = {"pass": ("ok", "Passed"), "none": ("ok", "No checks"), "fail": ("bad", "Rejected"),
             "running": ("info", "Running"), "pending": ("info", "Running")}
 
 
@@ -449,17 +459,100 @@ def panel_view(unit: Mapping[str, Any], panels: Mapping[str, Mapping[str, Any]],
                        "verdict": served_text(c.get("verdict"), 40, roots), **vendor_of(c, roots)} for c in lanes]}
 
 
+def merged_ms(unit: Mapping[str, Any], landings: LandingIndex, current: Optional[Card] = None) -> Optional[int]:
+    """Epoch ms of the recorded landing (``ts``) of the `merged_prs_from_trail` entry settling ``unit`` (a PR by its
+    repository + Change number through that reader's cross-workstream, alias-aware correlation; a local branch by
+    the exact head of its ``current`` round card, `local_round_current`), looked up in ``landings``, else ``None``:
+    never inferred."""
+    if unit["kind"] == "pr":
+        hit = landings.pr_entry(f"pr:{str(unit['repo']).lower()}#{unit['number']}")
+    else:
+        hit = landings.local_entry(current) if current is not None else None
+    return epoch_ms(hit.get("ts")) if hit is not None else None
+
+
+def _round_head(current: Optional[Card]) -> Optional[str]:
+    """The full head SHA a local unit's current round card (`local_round_current`) targets, else ``None``."""
+    head = low_text(current["local_target"].get("head_sha")) if current is not None else ""
+    return head if FULL_SHA_RE.fullmatch(head) else None
+
+
 def change_view(unit: Mapping[str, Any], facts: WorkstreamFacts) -> Optional[dict[str, Any]]:
-    """``{forge, change_id, url, head_sha, state}`` of a PR unit (forge / URL from the registry) or a local unit's
-    branch; ``state`` is its `change_lifecycle`."""
+    """``{forge, change_id, url, head_sha, state, merged_ms}`` of a PR unit (forge / URL from the registry) or a
+    local unit's branch; ``state`` is its `change_lifecycle`, ``merged_ms`` its recorded landing (`merged_ms`). A
+    local unit's head and landing are both its current round's (`local_round_current`); a withheld branch name is
+    served as `HOLDOUT_REDACTED`, never dropping the Change its merge truth rests on."""
     state = change_lifecycle(unit, facts.meta.get("change_gates"))
     if unit["kind"] == "pr" and unit["number"] is not None:
         hit = facts.changes.get((str(unit["repo"]).lower(), unit["number"])) or {}
         return {"forge": hit.get("forge"), "change_id": unit["number"], "url": hit.get("url"),
-                "head_sha": unit_head(unit["cards"]), "state": state}
-    if unit["kind"] != "local":
+                "head_sha": unit_head(unit["cards"]), "state": state,
+                "merged_ms": merged_ms(unit, facts.landings) if state == "merged" else None}
+    raw = str(unit["key"])[len("local:"):]
+    if unit["kind"] != "local" or not raw.strip():
         return None
-    heads = [t[2] for c in sorted(unit["cards"], key=chrono_key) if (t := publish_target(c))]
-    branch = served_text(str(unit["key"])[len("local:"):], 200, facts.host_roots)
-    return {"forge": "local", "change_id": branch, "url": None, "head_sha": heads[-1] if heads else None,
-            "state": state} if branch else None
+    current, _ = local_round_current(unit["cards"])
+    return {"forge": "local", "change_id": served_text(raw, 200, facts.host_roots) or HOLDOUT_REDACTED, "url": None,
+            "head_sha": _round_head(current), "state": state,
+            "merged_ms": merged_ms(unit, facts.landings, current) if state == "merged" else None}
+
+
+# --- served unit truth: Merge Gate state, word and activity (`UnitSummaryV2` / `UnitDetailV2`) ----------------
+
+MERGE_STATE_LABELS: dict[str, str] = dict(taxonomy.MERGE_STATES)
+UNIT_BADGES: tuple[str, ...] = ("Queued", "Building", "Verifying", "Rejected", "Inconclusive", "Blocked", "Needs reply",
+                                "Ready to publish", "Checking", "Held", "Ready to merge", "Merged", "Closed")
+UNIT_ACTIVITIES: tuple[str, ...] = ("needs_you", "attention", "running", "waiting", "queued", "merged", "closed")
+_KEPT_BADGES = frozenset(UNIT_BADGES[:8])  # served as `build_unit` decided them; every other word is remapped
+_BADGE_TONES = {"Merged": "ok", "Closed": "muted", "Checking": "info", "Held": "warn", "Ready to merge": "info",
+                "Verifying": "info"}
+_STATE_ACTIVITY = {"attention": "attention", "running": "running", "gate_wait": "running", "queued": "queued"}
+
+
+def merge_state(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]], ai_status: str, landable: bool,
+                has_change: bool) -> str:
+    """The unit's `taxonomy.MERGE_STATES` code, first match: ``merged`` (its Change landed); ``not_started`` (no
+    Change or no Merge Gate snapshot); ``held`` while the governing AI Verification (``ai_status``) is not ``pass``
+    and no owner countersign covers it, whatever the forge reports; ``checking`` (CI running / pending or a stale
+    snapshot); ``held`` when the forge reports it not ``landable`` (`land_block_reason` under ``ask``); ``ready``."""
+    if unit["merged"]:
+        return "merged"
+    if not has_change or gate is None:
+        return "not_started"
+    if ai_status != "pass" and not unit["countersigned"]:
+        return "held"
+    if gate["stale"] or gate["ci"] in ("running", "pending"):
+        return "checking"
+    return "ready" if landable else "held"
+
+
+def unit_word(badge: Any, tone: Optional[str], state: str, change_state: Optional[str]) -> tuple[str, Optional[str]]:
+    """``(badge, tone)`` in the closed `UNIT_BADGES` vocabulary for a unit at Merge Gate ``state`` (`merge_state`):
+    ``Merged`` (the only ``ok`` tone) once merged, ``Closed`` for a closed unmerged Change, a pending panel reads
+    ``Verifying``, and any other word outside the kept ones (``Passed``, ``Countersigned``, ``Waiting on CI``, ...)
+    reads the Merge Gate state's label, else ``Verifying`` before the Merge Gate started."""
+    if state == "merged":
+        word = "Merged"
+    elif change_state == "closed":
+        word = "Closed"
+    elif badge in _KEPT_BADGES:
+        word = str(badge)
+    elif badge != "Pending" and state in ("checking", "held", "ready"):
+        word = MERGE_STATE_LABELS[state]
+    else:
+        word = "Verifying"
+    return word, _BADGE_TONES.get(word, None if tone == "ok" else tone)
+
+
+def unit_activity(unit: Mapping[str, Any]) -> str:
+    """The served unit's coarse `UNIT_ACTIVITIES` code: ``merged``, ``needs_you`` (a needs-you ``need``, a
+    publishable or needs-input unit), then the live unit ``state`` (``attention``, ``running`` for running or waiting
+    on CI, ``queued``) over a ``closed`` unmerged Change, else ``waiting`` (verified or countersigned, not merged)."""
+    if unit["merge_state"] == "merged":
+        return "merged"
+    if unit["need"] is not None or unit["state"] in ("human", "needs_input"):
+        return "needs_you"
+    if live := _STATE_ACTIVITY.get(str(unit["state"])):
+        return live
+    return "closed" if (unit["change"] or {}).get("state") == "closed" else "waiting"
+

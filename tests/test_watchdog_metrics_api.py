@@ -1141,15 +1141,15 @@ class TestWorkstreamEnrichment(unittest.TestCase):
                 repo_aliases={"acme-api": "acme/api", "acme/api": "acme/api"},
             )
             self.assertEqual(out["ws-a"], [
-                {"repo": None, "number": 4},
-                {"repo": None, "number": 12},
-                {"repo": None, "number": 13},
-                {"repo": "acme/api", "number": 5},
-                {"repo": "acme/api", "number": 7},
-                {"repo": "acme/api", "number": 8},
-                {"repo": "acme/web", "number": 3},
+                {"repo": None, "number": 4, "ts": mock.ANY},
+                {"repo": None, "number": 12, "ts": mock.ANY},
+                {"repo": None, "number": 13, "ts": mock.ANY},
+                {"repo": "acme/api", "number": 5, "ts": mock.ANY},
+                {"repo": "acme/api", "number": 7, "ts": mock.ANY},
+                {"repo": "acme/api", "number": 8, "ts": mock.ANY},
+                {"repo": "acme/web", "number": 3, "ts": mock.ANY},
             ])
-            self.assertEqual(out["ws-b"], [{"repo": "acme/api", "number": 20}])
+            self.assertEqual(out["ws-b"], [{"repo": "acme/api", "number": 20, "ts": mock.ANY}])
             self.assertEqual(out["ws-empty"], [])
             self.assertEqual(set(out), {"ws-a", "ws-b", "ws-empty"})
             self.assertNotIn("holdout", json.dumps(out).lower())
@@ -1157,7 +1157,7 @@ class TestWorkstreamEnrichment(unittest.TestCase):
 
             # Without the alias map the slug-only row still matches a card PR via the card repo's slug.
             plain = trail.merged_prs_from_trail(["ws-c"], card_prs_by_workstream={"ws-c": [("acme/api", 8)]})
-            self.assertEqual(plain, {"ws-c": [{"repo": None, "number": 8}]})
+            self.assertEqual(plain, {"ws-c": [{"repo": None, "number": 8, "ts": mock.ANY}]})
             self.assertEqual(trail.merged_prs_from_trail([]), {})
             corrupt = home / "corrupt.db"
             corrupt.write_bytes(b"not sqlite" * 50)
@@ -1205,7 +1205,7 @@ class TestWorkstreamEnrichment(unittest.TestCase):
                 "acme-bad-x": None, "acme-zero-x": None, "acme-str-x": None,  # invalid stored values
                 "ws-unreg": None, "ws-none": None,                           # unknown / unregistered repo
             })
-            self.assertEqual(ws["acme-api-i1"]["merged_prs"], [{"repo": "acme/api", "number": 7}])
+            self.assertEqual(ws["acme-api-i1"]["merged_prs"], [{"repo": "acme/api", "number": 7, "ts": mock.ANY}])
             self.assertEqual({t for t in ws if ws[t]["merged_prs"]}, {"acme-api-i1"})
             self.assertEqual(ws["ws-web"]["mode"], None)
             self.assertEqual([p.read_bytes() for p in stores], before)
@@ -1280,10 +1280,10 @@ class TestWorkstreamEnrichmentFailClosed(unittest.TestCase):
             trail.log_decision("land_change", workstream="ws-other", repo_slug="", phase="merge", result="merged",
                                evidence={"change_id": 9, "url": "https://github.com/acme/web/pull/9"})
             for direct in self._both(home):
-                self.assertEqual(direct["merged_prs"], [{"repo": "acme/api", "number": 7}])
+                self.assertEqual(direct["merged_prs"], [{"repo": "acme/api", "number": 7, "ts": mock.ANY}])
             out = trail.merged_prs_from_trail(["other-unrelated-workstream", "ws-other"])
-            self.assertEqual(out, {"other-unrelated-workstream": [{"repo": None, "number": 7}],
-                                   "ws-other": [{"repo": "acme/web", "number": 9}]})
+            self.assertEqual(out, {"other-unrelated-workstream": [{"repo": None, "number": 7, "ts": mock.ANY}],
+                                   "ws-other": [{"repo": "acme/web", "number": 9, "ts": mock.ANY}]})
 
     def test_corrupt_or_unreadable_config_yaml_fails_closed(self):
         from factonio import trail
@@ -3123,7 +3123,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
             for number in (7, 8, 9):  # workstream-less rows: correlated only through a card's PR
                 trail.log_decision("land_change", repo_slug="acme/api", phase="merge",
                                    evidence={"change_id": number}, result="merged")
-            expected = [{"repo": "acme/api", "number": n} for n in (7, 8, 9)]
+            expected = [{"repo": "acme/api", "number": n, "ts": mock.ANY} for n in (7, 8, 9)]
             for limit in (1, 2, 100):
                 with self.subTest(limit=limit):
                     out = metrics.thread_cards(db, workstream="ws-u", limit=limit)

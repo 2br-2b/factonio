@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import ANY
 import warnings
 from pathlib import Path
 from typing import Any
@@ -1664,7 +1665,7 @@ class TestMergedPrVerifyParentFolding(unittest.TestCase):
                 result="merged",
             )
             res = metrics.thread_cards(home / "kanban.db", workstream=workstream)
-            self.assertEqual(res["workstreams"][workstream]["merged_prs"], [{"repo": "omnim-ai/factonio", "number": 192}])
+            self.assertEqual(res["workstreams"][workstream]["merged_prs"], [{"repo": "omnim-ai/factonio", "number": 192, "ts": ANY}])
             self.assertEqual(res["counts"]["unresolved_attention"], 1)
 
             client = _client(_load_plugin_api("factonio_repro_merged_vp"))

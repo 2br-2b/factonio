@@ -98,6 +98,7 @@ from .workstream_units import (
     gate_cells,
     gate_green as gate_green,
     merge_gate_view,
+    merge_state,
     mv_receipt,
     panel_view,
     round_verdicts as round_verdicts,
@@ -107,6 +108,8 @@ from .workstream_units import (
     served_panel_id as served_panel_id,
     stage_flow,
     stage_row,
+    unit_activity,
+    unit_word,
     vendor_of as vendor_of,
     workstream_title,
 )
@@ -300,13 +303,13 @@ def unit_need(item: Optional[Mapping[str, Any]]) -> Optional[dict[str, str]]:
 
 def with_attention(detail: Mapping[str, Any], unit_items: Mapping[str, Mapping[str, Any]],
                    framing_items: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
-    """``detail`` with each unit's ``need`` and `status_line` decided by its first inbox item in ``unit_items``
-    (unit key -> item, needs-you first: `inbox.workstream_refs`, which the caller builds; this module never imports
-    `inbox`); a unit without one keeps its own. Each ``framing_steps`` entry links its first needs-you item of
-    ``framing_items`` (`framing.with_needs`)."""
-    return {**detail, "units": [u if (item := unit_items.get(u["key"])) is None else
-                                {**u, "need": unit_need(item), "status_line": status_line(u, item)}
-                                for u in detail["units"]],
+    """``detail`` with each unit's ``need``, `unit_activity` and `status_line` decided by its first inbox item in
+    ``unit_items`` (unit key -> item, needs-you first: `inbox.workstream_refs`, which the caller builds; this module
+    never imports `inbox`); a unit without one keeps its own. Each ``framing_steps`` entry links its first needs-you
+    item of ``framing_items`` (`framing.with_needs`)."""
+    units = [u if (item := unit_items.get(u["key"])) is None else
+             {**u, "need": unit_need(item), "status_line": status_line(u, item)} for u in detail["units"]]
+    return {**detail, "units": [{**u, "activity": unit_activity(u)} for u in units],
             "framing_steps": framing.with_needs(detail["framing_steps"], detail["framing_cards"], framing_items)}
 
 
@@ -322,22 +325,30 @@ def _merge_gate(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]], fact
 
 
 def _unit_detail(unit: Mapping[str, Any], facts: WorkstreamFacts, panels: Any) -> dict[str, Any]:
+    if not unit["merged"] and change_lifecycle(unit, facts.meta.get("change_gates")) == "merged":
+        unit = {**unit, "merged": True}  # merged on the forge outside Factonio: its Change is merged all the same
+    if (change := change_view(unit, facts)) is None and unit["merged"]:
+        unit = {**unit, "merged": False}  # no servable Change to rest it on: never claim merged (fail closed)
     gate = unit_gate_snapshot(unit, facts.meta.get("change_gates"))
     flow, roots = stage_flow(unit, gate, facts.attempts), facts.host_roots
     key = served_text(unit["key"], roots=roots)
+    merge_gate = _merge_gate(unit, gate, facts)
+    gate_state = merge_state(unit, gate, flow[2]["status"], bool(merge_gate and merge_gate["ready_to_land"]),
+                             change is not None)
+    badge, tone = unit_word(unit["badge"], unit["tone"], gate_state, (change or {}).get("state"))
     detail = {
         "key": key or "unit", "title": served_text(unit["title"], TITLE_MAX_CHARS, roots) or key or "Unit",
-        "state": unit["state"], "spine": [s["status"] for s in flow], "badge": unit["badge"], "tone": unit["tone"],
-        "change": change_view(unit, facts), "featured_stage": featured_stage(flow),
+        "state": unit["state"], "spine": [s["status"] for s in flow], "badge": badge, "tone": tone,
+        "change": change, "featured_stage": featured_stage(flow), "merge_state": gate_state,
         "fast_path": mv_receipt(unit).get("blackbox_mode") == BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY,
         "retry": retry_view(unit["cards"], facts.meta.get("max_retries")),
-        "stage_flow": flow, "checks": checks_view(unit, gate, roots), "merge_gate": _merge_gate(unit, gate, facts),
+        "stage_flow": flow, "checks": checks_view(unit, gate, roots), "merge_gate": merge_gate,
         "rounds": rounds_view(unit["cards"], facts.attempts, roots), "panel": panel_view(unit, panels, roots),
         "countersign": {"id": safe_card_id(unit["countersign_id"]) or "unknown", "panel_id": unit["covered_panel_id"]}
         if unit["countersigned"] else None,
         "actions": unit["actions"], **unit_timers(unit["cards"], facts.attempts), "need": None,
     }
-    return {**detail, "status_line": status_line(detail)}
+    return {**detail, "activity": unit_activity(detail), "status_line": status_line(detail)}
 
 
 def block_message(card: Card, blocks: Mapping[str, Any], roots: Sequence[str] = ()) -> Optional[ServedLines]:
@@ -357,7 +368,7 @@ def reply_fact(card: Card, blocks: Mapping[str, Any], roots: Sequence[str], unit
     served = block_message(card, blocks, roots)
     message = served.text if served is not None else None
     reason = served_text(safe_lines(served), roots=roots) if served is not None else None
-    return {**card_fact(card, roots, unit_key), "reason": reason, "message": message,
+    return {**card_fact(card, roots, unit_key), "reason": reason, "message": message, "phase": norm_phase(card),
             "status": card.get("status"), "block": blocks.get(str(card.get("id")))}
 
 
@@ -461,7 +472,8 @@ SUMMARY_KEYS: tuple[str, ...] = (
 
 
 UNIT_SUMMARY_KEYS: tuple[str, ...] = ("key", "title", "state", "spine", "badge", "tone", "change", "featured_stage",
-                                      "status_line", "active_seconds", "live_anchors_ms", "need")
+                                      "merge_state", "activity", "status_line", "active_seconds", "live_anchors_ms",
+                                      "need")
 
 
 def framing_active(cards: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any]]:

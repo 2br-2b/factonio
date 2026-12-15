@@ -99,9 +99,11 @@ function verifyState(name) {
   const flow = vFlow(s.ai, s.lanes.some(l => l.active_seconds !== null) ? 1090 : null, s.aiTo, s.gate ? s.gateState ?? 'pass' : 'pending');
   // The unit clock: the newest round's current attempts (ended ones summed; a running one anchors the live part).
   const active = [NEWEST_BUILD, ...s.lanes].reduce((n, c) => n + (c.status === 'running' ? 0 : c.active_seconds ?? 0), 0);
-  const unit = railUnit(VU, 'Restore the search filter', s.unit.state, flow.map(f => f.status), { change: VCHANGE, active_seconds: active, ...s.unit });
+  const gate = s.gate ? s.gateServed ?? vGate(s.ready === true) : null;
+  const unit = railUnit(VU, 'Restore the search filter', s.unit.state, flow.map(f => f.status), { change: VCHANGE, active_seconds: active,
+    landable: gate?.ready_to_land === true, ...s.unit });
   const panel = s.consensus ? vPanel(s.lanes, s.consensus, 4, s.panel) : null;
-  const served = { stage_flow: flow, fast_path: s.fast === true, checks: [...MECH, ...(s.gate ? CI : [])], merge_gate: s.gate ? s.gateServed ?? vGate(s.ready === true) : null,
+  const served = { stage_flow: flow, fast_path: s.fast === true, checks: [...MECH, ...(s.gate ? CI : [])], merge_gate: gate,
     rounds: [...EARLIER, vRound(5, [NEWEST_BUILD, ...s.lanes], 1500, null)], panel, actions: [...(panel ? [RECHECK] : []), ...(s.gate ? [REFRESH] : [])] };
   const status = s.need ? 'needs_you' : s.unit.state === 'done' ? 'waiting' : s.ai === 'fail' || s.ai === 'warn' ? 'attention' : s.unit.state === 'running' ? 'in_progress' : 'waiting';
   const ws = railWs(VW, 'Search filters', status, [unit], { needs_you_count: s.need ? 1 : 0, framing: { define: 'done', design: 'done' },
@@ -129,6 +131,6 @@ export const verifySceneFixtures = () => Object.keys(VERIFY).flatMap(name => {
   const { answer } = verifyScene(`verify-${name}`);
   return [['/v2/workstreams', 'scope=session', 'WorkstreamListResponse'], [`/v2/workstreams/${VW}`, '', 'WorkstreamDetailResponse'],
     ['/v2/inbox', 'scope=session', 'InboxResponse'], ['/v2/meta/taxonomy', '', 'TaxonomyResponse']]
-    .map(([route, query, model]) => [`verify-${name} ${route}${query ? `?${query}` : ''}`, [model, answer(route, query)]]);
+    .map(([route, query, model]) => [`verify-${name} ${route}${query ? `?${query}` : ''}`, [model, servedPayload(answer(route, query))]]);
 });
 """

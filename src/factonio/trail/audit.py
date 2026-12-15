@@ -638,7 +638,7 @@ _PR_URL_RE = re.compile(
     r"\Ahttps://[a-z0-9.:-]+/([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+?)/(?:pull|-/merge_requests)/([0-9]{1,18})(?![0-9])"
 )
 _MERGED_PRS_SQL = (
-    "SELECT d.{ws} AS workstream, d.decision, d.repo_slug, d.evidence_json FROM decisions d "
+    "SELECT d.{ws} AS workstream, d.ts, d.decision, d.repo_slug, d.evidence_json FROM decisions d "
     "WHERE d.decision IN ('land_change', 'merge_pr') AND d.result = 'merged' "
     "AND NOT EXISTS (SELECT 1 FROM decisions s WHERE s.supersedes_id = d.id) "
     "ORDER BY d.ts DESC, d.rowid DESC"
@@ -775,8 +775,9 @@ def merged_prs_from_trail(
     db_path: Optional[Path] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """``{workstream: [{"repo", "number"}, ...]}`` from non-superseded ``land_change`` rows with ``result = 'merged'``,
-    then the workstream's own landed local branches (``number`` ``None``, see `_landed_local_branch`).
+    """``{workstream: [{"repo", "number", "ts"}, ...]}`` from non-superseded ``land_change`` rows with ``result =
+    'merged'`` (``ts`` the newest such row's own), then the workstream's own landed local branches (``number``
+    ``None``, see `_landed_local_branch`).
 
     A row matches a workstream by its ``workstream`` column or by ``(repo, change_id)`` against the PRs on that
     workstream's cards (``repo_aliases`` maps lowercase slugs / ``owner/repo`` to canonical ``owner/repo``).
@@ -799,7 +800,7 @@ def merged_prs_from_trail(
         row_ws, raw_slug = str(row["workstream"] or ""), str(row["repo_slug"] or "").strip()
         for t in wanted:
             if _merge_pr_matches(row_ws, raw_slug, entry, t, *keys[t]):
-                out[t].append(dict(entry))
+                out[t].append({**entry, "ts": row["ts"]})
     return {t: _dedupe_merged(v) for t, v in out.items()}
 
 

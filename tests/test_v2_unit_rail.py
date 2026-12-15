@@ -1,12 +1,16 @@
 """`/v2` Unit rail facts: the current-iteration execution clocks (stage, Card / lane and unit timers read only the
 current attempt of the newest round) and the three additive served fields (`panel.expected_lanes`,
-`panel.decided_lanes`, `merge_gate.ready_to_land`) the Desktop rail renders without deciding anything."""
+`panel.decided_lanes`, `merge_gate.ready_to_land`) the Desktop rail renders without deciding anything, and the
+`change.merged_ms` landing date looked up in one `LandingIndex` per projection."""
 
 from __future__ import annotations
 
+import json
+import random
 import sys
 import unittest
 from typing import Any
+from unittest import mock
 
 from tests._env import PLUGIN_ROOT
 
@@ -14,9 +18,13 @@ if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
 
 from factonio.metrics.workstream_summary import compute_panels  # noqa: E402
+from factonio.metrics.workstream_summary import core as ws_core  # noqa: E402
 from factonio.projections import actions  # noqa: E402
+from factonio.projections import workstream_units as wu  # noqa: E402
 from factonio.projections import workstreams as ws  # noqa: E402
-from tests.test_v2_workstreams import PANEL, T0, _card, _facts, _gate, _pr, _receipt, _schemas  # noqa: E402
+from tests.test_v2_workstreams import (  # noqa: E402
+    OTHER_SHA, PANEL, SHA, T0, _card, _facts, _gate, _pr, _receipt, _schemas, _verified_pr_unit,
+)
 
 
 def _ms(seconds: float) -> int:
@@ -284,12 +292,13 @@ class TestRailServedFields(unittest.TestCase):
         meta = {"change_gates": [_gate()], "mechanical_verifications": [_receipt("acme-api", "ruff")],
                 "governing_trail": [consensus]}
         before = ws.project_workstream(_facts(cards, meta=meta))["units"][0]
-        self.assertEqual((before["spine"], before["merge_gate"]["state"], before["merge_gate"]["ready_to_land"]),
-                         (["pass", "pass", "pending", "pass"], "pass", False))
+        self.assertEqual((before["spine"], before["merge_gate"]["state"], before["merge_gate"]["ready_to_land"],
+                          before["merge_state"]), (["pass", "pass", "pending", "pending"], "pending", False, "held"))
         self.assertEqual((before["panel"]["consensus"], before["panel"]["decided_lanes"], before["panel"]["expected_lanes"]),
                          ("pending", 2, 4))
         verified = ws.project_workstream(_facts(self._lanes("pass", "pass", "pass", "pass"), meta=meta))["units"][0]
-        self.assertEqual((verified["state"], verified["merge_gate"]["ready_to_land"]), ("done", True))
+        self.assertEqual((verified["state"], verified["merge_gate"]["ready_to_land"], verified["merge_state"]),
+                         ("done", True, "ready"))
         auto = ws.project_workstream(_facts(self._lanes("pass", "pass", "pass", "pass"), meta=meta,
                                             merge_policy="auto"))["units"][0]
         self.assertTrue(auto["merge_gate"]["ready_to_land"])  # readiness, not who lands it
@@ -307,6 +316,137 @@ class TestRailServedFields(unittest.TestCase):
         self.assertEqual((act["kind"], act["endpoint"], act["pins"], act["confirmation"]),
                          ("recheck_panel", "/panels/evaluate", {"panel_id": "vp_0123abcdef", "workstream": "ws-a"},
                           "none"))
+
+
+class TestLandingIndex(unittest.TestCase):
+    def test_each_lookup_returns_exactly_the_first_entry_the_linear_reader_returns(self):
+        rng = random.Random(526)
+        repos, heads = (None, "", " ", "acme/api", "ACME/API ", "acme/web", 7), (SHA, SHA.upper(), "c" * 40, None)
+        for _ in range(1000):
+            entries: list[Any] = [rng.choice((None, "x", {"number": "7"})) if rng.random() < 0.1 else {
+                "repo": rng.choice(repos), "number": rng.choice((None, None, 0, 1, 2, True, 2.0)), "head_sha": rng.choice(heads),
+                "change_id": rng.choice(("feat-x", "feat-y", 3, None)), "base_branch": rng.choice((None, "main", "dev"))}
+                for _ in range(rng.randint(0, 8))]
+            index = ws_core.LandingIndex(entries)
+            for key in ("pr:acme/api#1", "pr:acme/api #2", "pr:#2", "pr:acme/web#2", "pr:acme/api#0", "local:x", None):
+                self.assertIs(index.pr_entry(key), ws_core.merged_pr_entry(key, entries), (key, entries))
+            seed = rng.choice([e for e in entries if isinstance(e, dict) and e["number"] is None] or [{}])  # near-hit
+            near = {k: seed.get(k) if rng.random() < 0.8 else rng.choice((None, "feat-x", SHA, "acme/api", "main"))
+                    for k in ("change_id", "head_sha", "repo", "base_branch")}
+            target = {"branch": near.pop("change_id"), **near}
+            card = {"local_target": rng.choice((target, target, target, None, "feat-x"))}
+            self.assertIs(index.local_entry(card), ws_core.landed_local_entry(card, entries), (card, entries))
+
+    def _lookup_work(self, units: int) -> dict[str, int]:
+        """`LandingIndex` builds and matcher calls made inside `merged_ms` while projecting ``units`` merged PR and
+        ``units`` landed local units over ``units`` unrelated history rows; each unit's served date is checked."""
+        history = [{"repo": "acme/other", "number": n, "ts": T0} for n in range(1, units + 1)]
+        landed = [{"repo": "acme/api", "number": n, "ts": T0 + n} for n in range(1, units + 1)]
+        local = [{"repo": "acme/api", "number": None, "change_id": f"b{n}", "head_sha": SHA, "base_branch": "main",
+                  "ts": T0 + n} for n in range(units)]
+        cards = [_card(f"t_p{n}", "build", "done", T0 + n, pr=_pr(n)) for n in range(1, units + 1)]
+        cards += [_card(f"t_l{n}", "build", "done", T0 + n, local_target={
+            "repo": "acme/api", "branch": f"b{n}", "head_sha": SHA, "base_branch": "main"}) for n in range(units)]
+        work = {"builds": 0, "compares": 0}
+        in_lookup = False
+        real_ms, real_init = wu.merged_ms, ws_core.LandingIndex.__init__
+
+        def looked_up(*args: Any) -> Any:
+            nonlocal in_lookup
+            in_lookup = True
+            try:
+                return real_ms(*args)
+            finally:
+                in_lookup = False
+
+        def built(index: Any, merged: Any) -> None:
+            work["builds"] += 1
+            real_init(index, merged)
+
+        def counted(real: Any) -> Any:
+            def compare(*args: Any) -> bool:
+                work["compares"] += in_lookup
+                return real(*args)
+            return compare
+
+        with mock.patch.object(wu, "merged_ms", looked_up), mock.patch.object(ws_core.LandingIndex, "__init__", built), \
+                mock.patch.object(ws_core, "_merged_pr_matches", counted(ws_core._merged_pr_matches)), \
+                mock.patch.object(ws_core, "_landed_local_matches", counted(ws_core._landed_local_matches)):
+            served = ws.project_workstream(_facts(cards, meta={"merged_prs": history + landed + local}))["units"]
+        self.assertEqual(sorted(u["change"]["merged_ms"] for u in served),
+                         sorted(int(e["ts"] * 1000) for e in landed + local))
+        return work
+
+    def test_merged_ms_lookup_work_grows_linearly_with_merged_units(self):
+        for units in (32, 64, 128):  # one build; one in-bucket compare per local unit, none per PR unit
+            self.assertEqual(self._lookup_work(units), {"builds": 1, "compares": units}, units)
+
+
+class TestServedLocalChange(unittest.TestCase):
+    """A served Change agrees with its merge truth: head, landing and redaction never break the unit."""
+
+    def test_a_late_build_for_an_older_head_never_becomes_the_served_head(self):
+        old = {"repo": "acme/api", "branch": "feat-x", "head_sha": SHA, "base_branch": "main"}
+        cards = [_card("t_b1", "build", "done", T0, local_target=old),
+                 _card("t_b2", "build", "done", T0 + 20, local_target={**old, "head_sha": OTHER_SHA}),
+                 _card("t_b3", "build", "done", T0 + 30, local_target=old)]
+        row = {"repo": "acme/api", "number": None, "change_id": "feat-x", "base_branch": "main"}
+        landed = [{**row, "head_sha": SHA, "ts": T0 + 10}, {**row, "head_sha": OTHER_SHA, "ts": T0 + 25}]
+        change = ws.project_workstream(_facts(cards, meta={"merged_prs": landed}))["units"][0]["change"]
+        self.assertEqual((change["head_sha"], change["state"], change["merged_ms"]),
+                         (OTHER_SHA, "merged", int((T0 + 25) * 1000)))
+
+    def test_a_merged_local_unit_with_a_withheld_branch_still_serves_its_merged_change(self):
+        target = {"repo": "acme/api", "branch": "/srv/checkouts/acme/feat", "head_sha": SHA, "base_branch": "main"}
+        entry = {"repo": "acme/api", "number": None, "change_id": target["branch"], "head_sha": SHA,
+                 "base_branch": "main", "ts": T0 + 100}
+        facts = _facts([_card("t_b1", "build", "done", T0, local_target=target)], meta={"merged_prs": [entry]},
+                       host_roots=("/srv/checkouts/acme",))
+        detail = ws.project_workstream(facts)
+        unit = detail["units"][0]
+        self.assertEqual(unit["change"], {"forge": "local", "change_id": "[redacted]", "url": None, "head_sha": SHA,
+                                          "state": "merged", "merged_ms": int((T0 + 100) * 1000)})
+        self.assertEqual((unit["merge_state"], unit["badge"], unit["activity"]), ("merged", "Merged", "merged"))
+        self.assertNotIn("/srv/checkouts", json.dumps(detail))
+        _schemas().WorkstreamDetailResponse.model_validate(detail)
+        _schemas().WorkstreamSummaryV2.model_validate(ws.summary_of(ws.with_attention(detail, {}), []))
+
+    def test_a_merged_unit_without_a_servable_change_never_reads_merged(self):
+        detail = ws.project_workstream(_facts(_verified_pr_unit(), meta={"merged_prs": [{"repo": "acme/api",
+                                                                                       "number": 7, "ts": T0}]}))
+        self.assertEqual(detail["units"][0]["merge_state"], "merged")
+        with mock.patch.object(ws, "change_view", return_value=None):
+            detail = ws.project_workstream(_facts(_verified_pr_unit(), meta={"merged_prs": [{"repo": "acme/api",
+                                                                                           "number": 7, "ts": T0}]}))
+        unit = detail["units"][0]
+        self.assertEqual((unit["change"], unit["spine"][-1], unit["badge"]), (None, "pending", "Verifying"))
+        self.assertNotIn("merged", (unit["merge_state"], unit["activity"]))
+        _schemas().WorkstreamDetailResponse.model_validate(detail)
+        _schemas().WorkstreamSummaryV2.model_validate(ws.summary_of(ws.with_attention(detail, {}), []))
+
+
+class TestCaptureFixturesServedContract(unittest.TestCase):
+    """The README capture fixtures serve the Merge Gate the way `workstream_units` does (`servedPayload`)."""
+
+    def test_a_green_landable_change_reads_ready_with_or_without_a_need_and_a_pending_gate_never_ended(self):
+        from tests.test_desktop_plugin import _HAS_NODE, _shim_probe
+        if not _HAS_NODE:
+            self.skipTest("node is required for the capture fixtures")
+        v2 = _shim_probe()["v2"]
+        details = [u for model, p in v2.values() if model == "WorkstreamDetailResponse" for u in p["units"]]
+        self.assertTrue(any(u["stage_flow"][3]["status"] == "pending" for u in details))
+        for unit in details:
+            if unit["stage_flow"][3]["status"] == "pending":
+                self.assertIsNone(unit["stage_flow"][3]["ended_ms"], unit["key"])
+        for scene, want in (("pass", "ready"), ("fastpath", "ready"), ("blocked", "held"), ("pending", "held")):
+            listed = v2[f"verify-{scene} /v2/workstreams?scope=session"][1]["workstreams"][0]["units"][0]
+            [detail] = v2[f"verify-{scene} /v2/workstreams/omnim-ai-factonio-search-filters"][1]["units"]
+            for unit in (listed, detail):
+                self.assertEqual(unit["merge_state"], want, scene)
+        for surface in ("sidebar", "dashboard"):  # the calm scene drops the land_change need, never the readiness
+            [calm] = [u for w in v2[f"calm/{surface} /v2/workstreams?scope=global"][1]["workstreams"]
+                      for u in w["units"] if u["key"] == "pr:352"]
+            self.assertEqual((calm["need"], calm["merge_state"], calm["badge"]), (None, "ready", "Ready to merge"))
 
 
 class TestRailBackendProbe(unittest.TestCase):

@@ -76,8 +76,7 @@ InboxLaneV2 = Literal["needs_you", "handled", "maintenance"]
 INBOX_PREVIEW_MAX: Final = 5
 
 
-class AttentionPreviewV2(_Wire):
-    kind: InboxKindV2; title: str
+class AttentionPreviewV2(_Wire): kind: InboxKindV2; title: str
 
 
 class AttentionSummaryV2(_Wire):
@@ -177,8 +176,7 @@ class ActionV2(_Wire):
         return self
 
 
-class V2ErrorDetail(_Wire):
-    code: Literal["invalid_request", "not_found", "conflict", "forbidden", "store_unavailable", "busy", "not_recheckable"]; message: str
+class V2ErrorDetail(_Wire): code: Literal["invalid_request", "not_found", "conflict", "forbidden", "store_unavailable", "busy", "not_recheckable"]; message: str
 
 
 class V2Error(_Wire):
@@ -194,16 +192,9 @@ class TaxonomyDecisionType(_Wire):
     aliases: list[str]
 
 
-class TaxonomyResult(_Wire):
-    code: str; label: str; tone: Literal["ok", "bad", "warn", "info", "muted"]
-
-
-class TaxonomyEntry(_Wire):
-    code: str; label: str
-
-
-class TaxonomyPhase(_Wire):
-    code: str; label: str
+class TaxonomyResult(_Wire): code: str; label: str; tone: Literal["ok", "bad", "warn", "info", "muted"]
+class TaxonomyEntry(_Wire): code: str; label: str
+class TaxonomyPhase(_Wire): code: str; label: str
 
 
 class TaxonomyResponse(_Wire):
@@ -217,6 +208,7 @@ class TaxonomyResponse(_Wire):
     workstream_statuses: list[TaxonomyEntry]
     inbox_kinds: list[TaxonomyEntry]
     inbox_lanes: list[TaxonomyEntry]  # `InboxLaneV2` codes in inbox order and their labels
+    merge_states: list[TaxonomyEntry]  # `MergeStateV2` codes in Merge Gate order and their labels
     intervention_types: list[TaxonomyEntry] = []  # `InterventionV2.type` codes and labels (absent: older backend)
     phases: list[TaxonomyPhase]  # exactly the phases `POST /v2/trail/decisions` accepts
     card_phases: list[TaxonomyEntry]  # every card phase code (`define` .. `verify-formal`) and its label
@@ -358,20 +350,10 @@ class ReposResponse(_Wire):
     defaults: PolicyDefaultsV2
 
 
-class VerifyPanelMemberV2(_Wire):
-    label: str; vendor: Optional[str]; model_short: Optional[str]; reasoning_effort: Optional[str]
-
-
-class VerifyPanelV2(_Wire):
-    source: PolicySource; valid: bool; warning: Optional[str]; advisories: list[str]; members: list[VerifyPanelMemberV2]
-
-
-class WatchdogPolicyV2(_Wire):
-    interval_minutes: int; stale_heartbeat_minutes: int; initial_progress_minutes: int
-
-
-class DoctorCheckV2(_Wire):
-    name: str; ok: bool
+class VerifyPanelMemberV2(_Wire): label: str; vendor: Optional[str]; model_short: Optional[str]; reasoning_effort: Optional[str]
+class VerifyPanelV2(_Wire): source: PolicySource; valid: bool; warning: Optional[str]; advisories: list[str]; members: list[VerifyPanelMemberV2]
+class WatchdogPolicyV2(_Wire): interval_minutes: int; stale_heartbeat_minutes: int; initial_progress_minutes: int
+class DoctorCheckV2(_Wire): name: str; ok: bool
 
 
 class DoctorSummaryV2(_Wire):
@@ -507,12 +489,8 @@ class InsightsPassTally(_Wire):
     __annotations__ = {"pass": int, "total": int}
 
 
-class InsightsEscapes(_Wire):
-    escaped: int; verified: int
-
-
-class InsightsRetries(_Wire):
-    retries: int; units: int
+class InsightsEscapes(_Wire): escaped: int; verified: int
+class InsightsRetries(_Wire): retries: int; units: int
 
 
 class InsightsBucket(_Wire):
@@ -569,6 +547,10 @@ UnitStateV2 = Literal["queued", "running", "gate_wait", "attention", "needs_inpu
 StageStatusV2 = Literal["pending", "running", "pass", "fail", "warn", "skipped"]
 ToneV2 = Literal["ok", "bad", "warn", "info", "muted"]
 UnitStageV2 = Literal["build", "mechanical_verification", "ai_verification", "merge_gate"]
+MergeStateV2 = Literal["not_started", "checking", "held", "ready", "merged"]
+UnitActivityV2 = Literal["needs_you", "attention", "running", "waiting", "queued", "merged", "closed"]
+UnitBadgeV2 = Literal["Queued", "Building", "Verifying", "Rejected", "Inconclusive", "Blocked", "Needs reply",
+                      "Ready to publish", "Checking", "Held", "Ready to merge", "Merged", "Closed"]
 _UNIT_STAGES = ("build", "mechanical_verification", "ai_verification", "merge_gate")
 WORKSTREAM_NEEDS_MAX: Final = 3
 _STATUS_TONE = {"needs_you": "warn", "attention": "bad", "in_progress": "info", "waiting": "muted", "done": "ok"}
@@ -579,13 +561,13 @@ def _non_negative(value: Optional[int], field: str) -> None:
         raise ValueError(f"{field} must be a non-negative integer")
 
 
-class FramingV2(_Wire):
-    define: Optional[str]; design: Optional[str]
+class FramingV2(_Wire): define: Optional[str]; design: Optional[str]
 
 
 class ChangeV2(_Wire):
     forge: Optional[str]; change_id: int | str; url: Optional[str]; head_sha: Optional[str]
     state: Literal["open", "merged", "closed", "unknown"]  # as last confirmed (stored Merge Gate state or landing)
+    merged_ms: Optional[int]  # the recorded landing (its governing merged `land_change` row) of a merged Change
 
 
 STATUS_LINE_MAX: Final = 80
@@ -655,16 +637,28 @@ def _check_unit_line(status_line: str, active_seconds: Optional[int], live_ancho
 
 
 class _UnitFieldsV2(_Wire):
-    """The leading fields a unit summary row and a unit detail share, in wire order."""
+    """The leading fields a unit summary row and a unit detail share, in wire order (merged iff the Change merged)."""
 
     key: str
     title: str
     state: UnitStateV2
     spine: list[StageStatusV2] = Field(min_length=len(_UNIT_STAGES), max_length=len(_UNIT_STAGES))  # Build .. Merge Gate
-    badge: str
+    badge: UnitBadgeV2
     tone: Optional[ToneV2]
     change: Optional[ChangeV2]
     featured_stage: UnitStageV2
+    merge_state: MergeStateV2
+    activity: UnitActivityV2
+
+    @model_validator(mode="after")
+    def _merge_truth(self) -> "_UnitFieldsV2":
+        merged = self.change is not None and self.change.state == "merged"
+        truths = {self.merge_state == "merged", self.spine[-1] == "pass", self.badge == "Merged", self.tone == "ok",
+                  self.activity == "merged"}
+        if truths != {merged} or (self.change is not None and self.change.merged_ms is not None and not merged):
+            raise ValueError("merge_state / activity merged, spine[3] pass, badge Merged and tone ok iff the Change "
+                             "merged; merged_ms only on a merged Change")
+        return self
 
 
 class UnitSummaryV2(_UnitFieldsV2):
@@ -797,9 +791,7 @@ class CheckV2(_Wire):
         return value
 
 
-class MergeGateCellV2(_Wire):
-    key: str; label: str; state: ToneV2
-    value: Optional[str]  # the cell's word ("Passed", "Approved", "Up to date", ...)
+class MergeGateCellV2(_Wire): key: str; label: str; state: ToneV2; value: Optional[str]  # the cell's word ("Approved", ...)
 
 
 class MergeGateV2(_Wire):
@@ -822,8 +814,7 @@ class RoundV2(_Wire):
 
 
 class PanelLaneV2(_Wire):
-    card_id: str; phase: Optional[str]; status: str; verdict: Optional[str]; vendor: Optional[str]
-    model_short: Optional[str]
+    card_id: str; phase: Optional[str]; status: str; verdict: Optional[str]; vendor: Optional[str]; model_short: Optional[str]
 
 
 class PanelV2(_Wire):
@@ -839,10 +830,7 @@ class PanelV2(_Wire):
         return self
 
 
-class CountersignV2(_Wire):
-    id: str; panel_id: Optional[str]
-
-
+class CountersignV2(_Wire): id: str; panel_id: Optional[str]
 class RetryV2(_Wire):  # a queued or running Build retry: its 1-based ``round`` of ``max_rounds`` (null: unconfigured)
     round: int = Field(ge=1)
     max_rounds: Optional[int] = Field(ge=1)
@@ -867,12 +855,13 @@ class UnitDetailV2(_UnitFieldsV2):
             raise ValueError("stage_flow must be the 4 unit stages in order and spine their statuses")
         if self.anchor_epoch_ms != (self.live_anchors_ms[0] if self.live_anchors_ms else None):
             raise ValueError("anchor_epoch_ms must be the first live_anchors_ms entry (else null)")
+        if self.merge_gate is not None and (self.merge_gate.state == "pass") != (self.merge_state == "merged"):
+            raise ValueError("merge_gate.state is pass exactly when merge_state is merged")
         _check_unit_line(self.status_line, self.active_seconds, self.live_anchors_ms)  # ascending anchors, seconds >= 0
         return self
 
 
-class ArenaV2(_Wire):
-    arena_id: str; title: Optional[str]; status: str; target: str; created_ms: Optional[int]; candidate_count: int
+class ArenaV2(_Wire): arena_id: str; title: Optional[str]; status: str; target: str; created_ms: Optional[int]; candidate_count: int
 
 
 class WorkstreamDetailResponse(_WorkstreamFieldsV2):
@@ -944,9 +933,18 @@ class InboxItemV2(_Wire):
     actions: list[ActionV2]
     in_session: Optional[bool]  # with `focus_session` only: the item is in that chat session's inbox
     intervention: Optional[InterventionV2] = None  # absent from an older backend
+    reason: Optional[str] = None  # needs-you lane only: one line (<= 80 chars) from structured facts, never worker text
 
     _text = field_validator("id", "title", "sentence")(staticmethod(_non_blank_text))
     _relative_link = field_validator("deep_link")(staticmethod(_check_endpoint))
+
+    @model_validator(mode="after")
+    def _reason_line(self) -> "InboxItemV2":
+        if self.reason is not None:
+            _non_blank(self.reason, "reason")
+            if self.lane != "needs_you" or len(self.reason) > STATUS_LINE_MAX:
+                raise ValueError(f"reason is a needs-you item's line of at most {STATUS_LINE_MAX} chars, else null")
+        return self
 
     @model_validator(mode="before")
     @classmethod

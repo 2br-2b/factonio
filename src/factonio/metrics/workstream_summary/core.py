@@ -178,9 +178,14 @@ def _merged_pr_matches(entry: Any, repo: str, number: int) -> bool:
     return not repo or not other or other == repo
 
 
-def key_is_merged(unit_key: Optional[str], merged_prs: Iterable[Any]) -> bool:
+def merged_pr_entry(unit_key: Optional[str], merged_prs: Iterable[Any]) -> Optional[Mapping[str, Any]]:
+    """The ``merged_prs`` entry settling the ``pr:<repo>#<n>`` unit key (`_merged_pr_matches`), else ``None``."""
     ref = parse_pr_unit_key(unit_key)
-    return ref is not None and any(_merged_pr_matches(entry, *ref) for entry in merged_prs)
+    return None if ref is None else next((e for e in merged_prs if _merged_pr_matches(e, *ref)), None)
+
+
+def key_is_merged(unit_key: Optional[str], merged_prs: Iterable[Any]) -> bool:
+    return merged_pr_entry(unit_key, merged_prs) is not None
 
 
 def _landed_local_matches(entry: Any, target: Mapping[str, Any]) -> bool:
@@ -194,20 +199,65 @@ def _landed_local_matches(entry: Any, target: Mapping[str, Any]) -> bool:
     return (not repo or low_text(entry.get("repo")) == repo) and (not base or entry.get("base_branch") == base)
 
 
-def local_target_landed(card: Card, merged_prs: Iterable[Any]) -> bool:
-    """``card``'s local branch target already landed at its exact head (a merged local ``land_change`` row)."""
+def _landable_local_target(card: Card) -> Optional[Mapping[str, Any]]:
+    """``card``'s local branch target when it names a branch and a full head SHA, else ``None``."""
     target = card.get("local_target")
     if not isinstance(target, Mapping) or not barrier_str(target.get("branch")):
-        return False
-    if not FULL_SHA_RE.fullmatch(low_text(target.get("head_sha"))):
-        return False
-    return any(_landed_local_matches(entry, target) for entry in merged_prs)
+        return None
+    return target if FULL_SHA_RE.fullmatch(low_text(target.get("head_sha"))) else None
 
 
-def local_round_landed(cards: Iterable[Card], merged_prs: Sequence[Any]) -> bool:
-    """A local unit's current round (its newest card targeting a not-yet-seen head) landed at exactly its head and
-    no newer card is in flight, so older landings on a kept/reused branch never settle a newer target. A late card
-    targeting an already-seen head belongs to that earlier round: it never clears a later round's cards."""
+def landed_local_entry(card: Card, merged_prs: Iterable[Any]) -> Optional[Mapping[str, Any]]:
+    """The merged local ``land_change`` entry of ``card``'s local branch target at its exact head, else ``None``."""
+    target = _landable_local_target(card)
+    return None if target is None else next((e for e in merged_prs if _landed_local_matches(e, target)), None)
+
+
+def local_target_landed(card: Card, merged_prs: Iterable[Any]) -> bool:
+    """``card``'s local branch target already landed at its exact head (a merged local ``land_change`` row)."""
+    return landed_local_entry(card, merged_prs) is not None
+
+
+class LandingIndex:
+    """``merged_prs`` indexed in one pass so each lookup returns exactly the entry `merged_pr_entry` /
+    `landed_local_entry` would (the first matching one in list order) without rescanning the list."""
+
+    def __init__(self, merged_prs: Iterable[Any]) -> None:
+        self._prs: dict[tuple[int, str], tuple[int, Mapping[str, Any]]] = {}  # (number, repo_lower) -> first
+        self._numbers: dict[int, tuple[int, Mapping[str, Any]]] = {}  # number -> first entry of any repo
+        self._local: dict[tuple[str, str], list[Mapping[str, Any]]] = {}  # (branch, head_lower) -> entries
+        for pos, entry in enumerate(merged_prs):
+            if not isinstance(entry, Mapping):
+                continue
+            number, change_id = positive_int(entry.get("number")), entry.get("change_id")
+            if number is not None:
+                self._prs.setdefault((number, low_text(entry.get("repo"))), (pos, entry))
+                self._numbers.setdefault(number, (pos, entry))
+            elif isinstance(change_id, str):  # `_landed_local_matches` rechecks the rest in-bucket
+                self._local.setdefault((change_id, low_text(entry.get("head_sha"))), []).append(entry)
+
+    def pr_entry(self, unit_key: Optional[str]) -> Optional[Mapping[str, Any]]:
+        """`merged_pr_entry` by lookup: a blank repo on either side matches (`_merged_pr_matches`)."""
+        ref = parse_pr_unit_key(unit_key)
+        if ref is None:
+            return None
+        repo, number = ref
+        hits = [self._numbers.get(number)] if not repo else [self._prs.get((number, repo)), self._prs.get((number, ""))]
+        first = min((hit for hit in hits if hit is not None), key=lambda hit: hit[0], default=None)
+        return first[1] if first is not None else None
+
+    def local_entry(self, card: Card) -> Optional[Mapping[str, Any]]:
+        """`landed_local_entry` by lookup on the target's exact branch + head, then its repo / base agreement."""
+        target = _landable_local_target(card)
+        if target is None:
+            return None
+        bucket = self._local.get((target["branch"], low_text(target["head_sha"])), ())
+        return next((entry for entry in bucket if _landed_local_matches(entry, target)), None)
+
+
+def local_round_current(cards: Iterable[Card]) -> tuple[Optional[Card], list[Card]]:
+    """``(current, later)``: a local unit's current-round card (its newest card targeting a not-yet-seen head) and
+    the targetless cards after it. A late card targeting an already-seen head belongs to that earlier round."""
     current: Optional[Card] = None
     later: list[Card] = []
     heads: set[tuple[Any, Any, str]] = set()
@@ -218,6 +268,14 @@ def local_round_landed(cards: Iterable[Card], merged_prs: Sequence[Any]) -> bool
         elif (head := (target.get("branch"), target.get("base_branch"), low_text(target.get("head_sha")))) not in heads:
             heads.add(head)
             current, later = card, []
+    return current, later
+
+
+def local_round_landed(cards: Iterable[Card], merged_prs: Sequence[Any]) -> bool:
+    """A local unit's current round (`local_round_current`) landed at exactly its head and no newer card is in
+    flight, so older landings on a kept/reused branch never settle a newer target, and a late card targeting an
+    already-seen head never clears a later round's cards."""
+    current, later = local_round_current(cards)
     return (current is not None and local_target_landed(current, merged_prs)
             and all(c.get("status") == "done" for c in later))
 
@@ -366,7 +424,7 @@ def _combined_consensus(live: str, recorded: Optional[str], stale: bool) -> str:
     return recorded if recorded and PANEL_SEVERITY[recorded] > PANEL_SEVERITY[consensus] else consensus
 
 
-def _dissent_lead(buckets: Mapping[str, list[Card]]) -> Optional[str]:
+def dissent_lead(buckets: Mapping[str, list[Card]]) -> Optional[str]:
     worst = "reject" if buckets["reject"] else "inconclusive"
     others = [b for b in ("pass", "reject", "inconclusive") if b != worst and buckets[b]]
     if not buckets[worst] or not others:
@@ -399,7 +457,7 @@ def _build_panel(panel_id: str, lanes: list[Card], consensus_rows: Sequence[Mapp
     decided = [b for b in ("pass", "reject", "inconclusive") if buckets[b]]
     disagree = len(decided) > 1 or bool(row is not None and row["evidence"].get("has_disagreement"))
     summary = row["evidence"].get("disagreement_summary") if row is not None else None
-    lead = (str(summary) if summary else _dissent_lead(buckets)) if disagree else None
+    lead = (str(summary) if summary else dissent_lead(buckets)) if disagree else None
     return {"id": panel_id, "consensus": "inconclusive" if short and consensus != "reject" else consensus,
             "has_disagreement": disagree, "dissent_lead": lead, "expected_lanes": max(count, len(lanes)),
             "decided_lanes": len(lanes) - len(buckets["pending"]),
