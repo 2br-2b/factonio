@@ -5,6 +5,7 @@ name served whole and losslessly (`serve_path`: never through a prose helper).""
 from __future__ import annotations
 
 import codecs
+import functools
 import re
 from typing import Any, Iterable, NamedTuple, Optional, Sequence
 
@@ -25,7 +26,7 @@ def served_text(value: Any, limit: int = TEXT_MAX_CHARS, roots: Sequence[str] = 
     ``roots``, the active `HERMES_HOME` and registered checkout paths: `workstreams.host_roots`)."""
     if not isinstance(value, str) or HOLDOUT_REDACTED in value:
         return None
-    markers = path_markers([*roots, RUNS_MARKER])
+    markers = _served_markers(tuple(roots))
     if any(withholds_line(line, markers, host_paths=True) for line in value.split("\n")):
         return None
     return clip_line(value, limit)
@@ -51,8 +52,16 @@ def path_markers(paths: Iterable[Any]) -> tuple[str, ...]:
     return tuple(sorted({p.replace("\\", "/").casefold() for p in paths if isinstance(p, str) and p.strip(" /\\.")}))
 
 
+@functools.lru_cache(maxsize=16)
+def _served_markers(roots: tuple[str, ...]) -> tuple[str, ...]:
+    return path_markers([*roots, RUNS_MARKER])
+
+
+_TERMINAL_CONTROL_RE = re.compile("[\x00-\x08\x0a-\x0c\x0e-\x1f\x7f-\x9f]")  # C0 but tab / CR, DEL, C1
+
+
 def _has_terminal_control(line: str) -> bool:
-    return any((ord(c) < 0x20 and c not in ("\t", "\r")) or 0x7F <= ord(c) <= 0x9F for c in line)
+    return _TERMINAL_CONTROL_RE.search(line) is not None
 
 
 def withholds_line(line: str, markers: Sequence[str], host_paths: bool = False) -> bool:

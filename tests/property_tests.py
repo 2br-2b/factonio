@@ -667,6 +667,21 @@ class TestWorkstreamModeProperties(unittest.TestCase):
         unknown = verification.parse_workstream_mode({"body": f"- Workstream Mode: `{word}`\n- Mode: `{word}`"})
         self.assertEqual(unknown, {"mode": word, "report_path": None} if word in vocabulary.WORKSTREAM_MODES else None)
 
+    @BOUNDED
+    @given(lines=st.lists(st.sampled_from([
+        "- Mode: `perf`", "- Workstream Mode: `investigate`", " - Mode: `build`", "- Mode: `perf` ", "x- Mode: `perf`",
+        "- Mode: `Perf`", "- Mode:`perf`", f"- Local branch target: `f` (base=`main`, head=`{'a' * 40}`)",
+        f"- Local branch target: `f` (base=`m`, head=`{'A' * 40}`)", "- Local branch target: `f`", "- Repository: `o/r`",
+        "- Investigation report path: `r.md`", "", "prose", "\t- Mode: `perf`"]), max_size=6), eol=st.sampled_from(["\n", "\r\n"]))
+    def test_stamp_prefilters_match_the_unfiltered_line_search(self, lines: list[str], eol: str) -> None:
+        body = "## Factonio Build Card" + eol + eol.join(lines)
+        header = verification._card_header_block(body)
+        mode = verification._MODE_LINE_RE.search(header)
+        want_mode = mode.group(1) if mode and mode.group(1) in vocabulary.WORKSTREAM_MODES else None
+        self.assertEqual((verification.parse_workstream_mode({"body": body}) or {}).get("mode"), want_mode)
+        local = verification._LOCAL_TARGET_RE.search(header)
+        self.assertEqual((verification.local_target_from_body(body) or {}).get("head_sha"), local and local.group(3))
+
 
 MODULE_GRAPH = st.dictionaries(st.sampled_from([f"m{i}" for i in range(7)]),
                                st.sets(st.sampled_from([f"m{i}" for i in range(7)]), max_size=3), max_size=7)

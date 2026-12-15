@@ -1174,7 +1174,9 @@ class TestStatusCapabilitiesAndSchemas(unittest.TestCase):
                     self.assertEqual(failing.call_count, 2, "a failed count is recomputed, never served from the memo")
             self.assertEqual(client.get("/api/plugins/factonio/status").json()["counts"]["total"], 1)
             unavailable = api._projection_watermark.StoreUnavailableError("x")
+            # Every watermark read fails: the attention read's (its counts key) and the counts' own fallback read.
             with mock.patch.object(api._projection_watermark, "read_watermark", side_effect=unavailable), \
+                    mock.patch.object(api._projection_workstreams, "watermark_on", side_effect=unavailable), \
                     mock.patch.object(api._metrics, "status_counts", wraps=api._metrics.status_counts) as plain, \
                     mock.patch.object(api._metrics, "status_counts_or_raise") as memoized:
                 self.assertEqual(client.get("/api/plugins/factonio/status").json()["counts"]["total"], 1)
@@ -1296,6 +1298,54 @@ class TestRepoViewsConfigReads(unittest.TestCase):
         self.assertEqual((one[0], five[0]), (1, 5))
         self.assertEqual(five[1], one[1])  # O(1) per call, never O(repos x phases)
         self.assertLessEqual(five[1], 6)
+
+    def test_cached_yaml_parses_are_returned_as_independent_deep_copies(self):
+        from factonio.config.config import settings
+
+        path, text = Path("/nonexistent/config.yaml"), "a: &x {l: [1, {d: 2}]}\nb: *x\nc: !!set {k: null}\n"
+        first = settings.load_yaml_text(path, text)
+        first["a"]["l"][1]["d"] = 9  # nested, aliased and non-plain nodes of a caller's copy
+        first["b"]["l"].append(3)
+        first["c"].add("z")
+        self.assertEqual(settings.load_yaml_text(path, text), {"a": {"l": [1, {"d": 2}]}, "b": {"l": [1, {"d": 2}]},
+                                                                "c": {"k"}})
+
+    _RECURSIVE = "extra: &a [*a]\nloop: &m {self: *m, k: 1}\n"
+    _SETTINGS = "plugins: {entries: {factonio: {settings: {default_max_retries: 4}}}}\n"
+
+    def test_recursive_and_shared_yaml_aliases_load_cold_and_cached_as_deepcopy_graphs(self):
+        from factonio.config import config
+        from factonio.config.config import settings
+
+        text = self._RECURSIVE + "a: &x {l: [1]}\nb: *x\n" + self._SETTINGS
+        with isolated_hermes_home() as home:
+            (home / "config.yaml").write_text(text, encoding="utf-8")
+            for load in ("cold", "cached"):
+                self.assertEqual(config.read_plugin_settings_strict(), {"default_max_retries": 4}, load)
+                node = settings.load_yaml_text(home / "config.yaml", text)
+                self.assertIs(node["extra"][0], node["extra"], load)  # cycles and sharing kept, as deepcopy keeps
+                self.assertIs(node["loop"]["self"], node["loop"], load)
+                self.assertIs(node["a"], node["b"], load)
+                node["loop"]["k"], node["a"]["l"] = 2, []  # a caller's copy never reaches the cache
+            again = settings.load_yaml_text(home / "config.yaml", text)
+            self.assertEqual([again["loop"]["k"], again["a"]["l"], again["b"]["l"]], [1, [1], [1]])
+
+    def test_a_recursive_alias_in_an_unrelated_config_value_keeps_v2_reads_identical(self):
+        from factonio.projections import memo
+        from tests.test_v2_foundation import API, _client
+
+        with isolated_hermes_home(stores=True) as home:
+            bodies = []
+            for text in (self._SETTINGS, self._RECURSIVE + self._SETTINGS):
+                (home / "config.yaml").write_text(text, encoding="utf-8")
+                memo.clear()
+                _, client = _client()
+                with client:
+                    replies = [client.get(API + route) for route in ("/v2/repos", "/v2/inbox")]
+                bodies.append([(reply.status_code, reply.json()) for reply in replies])
+            memo.clear()
+        self.assertEqual([code for code, _ in bodies[1]], [200, 200])
+        self.assertEqual(bodies[1], bodies[0])
 
     def test_config_yaml_is_parsed_once_per_exact_text_never_stale_or_shared_mutably(self):
         import hermes_yaml

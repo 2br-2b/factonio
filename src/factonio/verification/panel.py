@@ -140,7 +140,8 @@ def parse_workstream_mode(task: Mapping[str, Any], runs: Optional[list[dict[str,
     body = str(task.get("body") or "")
     header = _card_header_block(body) if header is None else header
     mode: Optional[str] = None
-    m = _MODE_LINE_RE.search(header)
+    # A `^`-anchored MULTILINE search tries every line start; the literal test skips stamp-less headers in one scan.
+    m = _MODE_LINE_RE.search(header) if "Mode: `" in header else None
     if m and m.group(1) in WORKSTREAM_MODES:
         mode = m.group(1)
     elif "[define] [investigate]" in str(task.get("title") or "").lower():
@@ -269,7 +270,7 @@ def aggregate_panel_verdicts(lanes: list[dict[str, Any]]) -> dict[str, Any]:
 
 def local_target_from_body(body: Any) -> Optional[dict[str, Any]]:
     text = _card_header_block(body)
-    m = _LOCAL_TARGET_RE.search(text)
+    m = _LOCAL_TARGET_RE.search(text) if "- Local branch target: `" in text else None  # see parse_workstream_mode
     if not m:
         return None
     repo = _REPO_LINE_RE.search(text)

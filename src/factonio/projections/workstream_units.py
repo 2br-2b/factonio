@@ -273,17 +273,19 @@ def _gate_ended(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]], stat
 
 
 def stage_flow(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]],
-               attempts: Optional[Mapping[str, Attempt]] = None) -> list[dict[str, Any]]:
+               attempts: Optional[Mapping[str, Attempt]] = None,
+               rounds: Optional[Sequence[Sequence[Card]]] = None) -> list[dict[str, Any]]:
     """The unit's 4 stages (`taxonomy.STAGES` after Define/Design) with a `STAGE_STATES` status each; Build and AI
     Verification are timed by the current attempts (``attempts``) of their newest round's cards, Mechanical
-    Verification by its receipt and the Merge Gate from the end of AI Verification to its settled snapshot."""
+    Verification by its receipt and the Merge Gate from the end of AI Verification to its settled snapshot
+    (``rounds``: the unit's `unit_rounds`, when already computed)."""
     attempts = attempts or {}
     cards = sorted(unit["cards"], key=chrono_key)
     checks = unit["checks"]
     mechanical = ("skipped" if unit["merged"] else "pending") if checks is None else \
         _CHECK_STAGE.get(str(checks.get("status")), "pending")
     (build, b_label), (mv, mv_label), (ai, ai_label), (mg, mg_label) = UNIT_STAGES
-    ai_status, ai_started, ai_ended = _ai_stage(unit, unit_rounds(cards), attempts)
+    ai_status, ai_started, ai_ended = _ai_stage(unit, unit_rounds(cards) if rounds is None else rounds, attempts)
     gate_status = _gate_stage(unit, gate)
     return [
         stage_row(build, b_label, *_build_stage(cards, attempts)),
@@ -415,12 +417,12 @@ def round_verdicts(rnd: Sequence[Card], unit_cards: Sequence[Card], roots: Seque
     return {phase: verdict for phase, (_, verdict) in out.items()}
 
 
-def rounds_view(cards: Sequence[Card], attempts: Mapping[str, Attempt], roots: Sequence[str] = ()
-                ) -> list[dict[str, Any]]:
+def rounds_view(cards: Sequence[Card], attempts: Mapping[str, Attempt], roots: Sequence[str] = (),
+                rounds: Optional[Sequence[Sequence[Card]]] = None) -> list[dict[str, Any]]:
     """Every round oldest first with its cards, fail-closed verdict per verify phase and integer wall duration; each
     round's verdicts fold only its own cards (a same-round rerun supersedes, a later round never erases them)."""
     out = []
-    for index, rnd in enumerate(unit_rounds(cards), start=1):
+    for index, rnd in enumerate(unit_rounds(cards) if rounds is None else rounds, start=1):
         started = min((m for c in rnd if (m := epoch_ms(c.get("created_at")))), default=None)
         ends = [epoch_ms(c.get("completed_at")) if c.get("status") == "done" else None for c in rnd]
         ended = max(e for e in ends if e is not None) if ends and all(ends) else None

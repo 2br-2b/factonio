@@ -946,6 +946,28 @@ class TestV2InboxRoutes(unittest.TestCase):
                     self.assertEqual([names(), names(), len(calls)], [["ws-a", "ws-b"], ["ws-a", "ws-b"], 7])
             self.assertEqual(len([k for k in memo._ENTRIES if k[0] == "v2_scope"]), 1)
 
+    def test_the_global_inbox_is_built_once_per_exact_inputs(self):
+        with _home() as home:
+            _seed_mixed(home)
+            api, client = fx._client()
+            real, sessions = api._projection_inbox.scope_inbox, []
+
+            def build(read: Any, session: bool, *args: Any) -> Any:
+                sessions.append(session)
+                return real(read, session, *args)
+
+            with mock.patch.object(api._projection_inbox, "scope_inbox", side_effect=build):
+                first = self._get(client).json()
+                self.assertEqual(self._get(client, "/status").json()["attention"], first["summary"])
+                self.assertEqual([self._get(client).json(), sessions], [first, [False]])
+                _insert(home, "", [{"id": "t_loose", "title": "[build] Loose", "status": "running",
+                                    "skill": "factonio:build", "offset": 3}])  # a workstream-less change
+                self.assertEqual(self._get(client).json()["summary"]["running_count"], 2)
+                _insert(home, "ws-new", [_blocked("t_n", offset=4)])  # a new view
+                self.assertEqual(self._get(client).json()["summary"]["need_you_count"], 3)
+                self._get(client, scope="session", session_id="sess_repro"), self._get(client, focus_session="sess_x")
+                self.assertEqual(sessions, [False, False, False, True, False])  # session / focus reads: never shared
+
     def test_running_count_includes_workstream_less_running_cards(self):
         from hermes_cli.kanban_db_connect import connect_closing
 

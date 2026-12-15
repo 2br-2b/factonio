@@ -568,9 +568,14 @@ def _public_defaults(settings: Mapping[str, Any]) -> dict[str, Any]:
 
 def load_repos() -> dict[str, Any]:
     """`GET /v2/repos`: ``{repos[], defaults}`` (memoized until a read input's ``os.stat`` version changes)."""
+    return load_repos_versioned()[1]
+
+
+def load_repos_versioned() -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """``(version, payload)``: `load_repos` and the ``os.stat`` version (`_version`) its payload is memoized under."""
     settings, registry = _read_inputs()
     version = _version(registry)
-    return memo.get_or_compute(("v2.repos",), version, lambda: _compute_repos(settings, registry, version[-1]))
+    return version, memo.get_or_compute(("v2.repos",), version, lambda: _compute_repos(settings, registry, version[-1]))
 
 
 def find_repo(payload: Mapping[str, Any], slug: str) -> Optional[dict[str, Any]]:
