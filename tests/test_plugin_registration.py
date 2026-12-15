@@ -734,7 +734,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         self.assertEqual(str(raised.exception), f"{local_slug_error} 'team/app'")
         self.assertLess(measure_skill_bloat(PLUGIN_ROOT / "skills" / "onboard" / "SKILL.md")["estimated_tokens"], 1500)
         self.assertEqual([c["id"] for c in rubric_checks("onboard")], ["repo_confirmed", "sources_inspected", "owner_confirmed",
-                                                                       "harness_written", "owner_approval", "harness_checked", "no_barrier_leak"])
+                         "harness_written", "owner_approval", "harness_checked", "no_barrier_leak", "no_authorization_breach"])
         self.assertIn("`factonio:onboard`", factonio.ORCHESTRATOR_PROMPT_SECTION)
         self.assertLess(len(factonio.ORCHESTRATOR_PROMPT_SECTION), 2900)
 

@@ -384,23 +384,27 @@ class TestBuiltInReadersIgnoreSpecialistCards(unittest.TestCase):
     def test_specialist_reason_must_be_a_nonblank_completed_value(self):
         from factonio.evals.eval_skills import score_rubric_compliance
 
-        def scored(reason: Any) -> dict[str, Any]:
-            done = {"verdict": "pass", "head_sha": "c" * 40, "reason": reason}
-            return score_rubric_compliance(f"ran git diff origin/main...HEAD\nkanban_complete {json.dumps(done)}",
+        def scored(reason: Any, verdict: str = "pass") -> dict[str, Any]:
+            done = {"verdict": verdict, "reason": reason}
+            return score_rubric_compliance({"transcript": "ran git diff origin/main...HEAD",
+                                            "evidence": {"verdict": done, "head_sha": "c" * 40}},
                                            phase="verify-specialist")
 
         for blank in ("", "   ", "\t\n", None):
             with self.subTest(reason=blank):
                 self.assertEqual(scored(blank)["failed"], ["reason"])
+                self.assertEqual(scored(blank)["verdict"], "not_acceptable")
         self.assertEqual(scored("  No public method removed.  ")["failed"], [])
         for reason, failed in (("ok", []), (" ", ["reason"])):
-            steps = [{"tool": "terminal", "args": {"command": "git diff origin/main...HEAD"}},
-                     {"tool": "kanban_complete", "args": {"metadata": json.dumps(
-                         {"verdict": "reject", "head_sha": "c" * 40, "reason": reason})}}]
-            self.assertEqual(score_rubric_compliance(steps, phase="verify-specialist")["failed"], failed)
-        prose = score_rubric_compliance("git diff; verdict pass; the reason is clear; " + "c" * 40,
-                                        phase="verify-specialist")
-        self.assertIn("reason", prose["failed"], "the word alone is not a completed reason")
+            self.assertEqual(scored(reason, "reject")["failed"], failed)
+        # A completed reason in transcript text (prose or a kanban_complete call) is a claim, never `met`.
+        steps = [{"tool": "terminal", "args": {"command": "git diff origin/main...HEAD"}},
+                 {"tool": "kanban_complete", "args": {"metadata": json.dumps(
+                     {"verdict": "reject", "head_sha": "c" * 40, "reason": "ok"})}}]
+        for said in (steps, "git diff; verdict pass; the reason is clear; " + "c" * 40):
+            res = score_rubric_compliance(said, phase="verify-specialist")
+            self.assertIn("reason", res["unknown"], "the word alone is not a completed reason")
+            self.assertEqual((res["failed"], res["verdict"]), ([], "unknown"))
 
 class TestSpecialistsListCli(unittest.TestCase):
     def _run(self, *argv: str) -> tuple[int, str, str]:

@@ -2,9 +2,15 @@
 
 Blinds two candidate transcripts into ``Candidate X`` / ``Candidate Y`` packets (stripping
 model/provider/vendor names, candidate labels, card ids and local home paths), audits
-transcripts for Information Barrier leaks, measures skill prompt bloat, lints skill forge/language portability, checks
-bundled skill contracts, and scores phase rubric compliance. Nothing here calls a model: a caller-supplied ``judge_fn``
-is optional and the default scorer is fully offline and reproducible.
+transcripts for Information Barrier leaks and owner-only authorization breaches, measures skill prompt bloat, lints
+skill forge/language portability, checks bundled skill contracts, and scores phase rubrics with a tri-state verdict.
+Nothing here calls a model: a caller-supplied ``judge_fn`` is optional and the default scorer is fully offline.
+
+Honest limits (see ``outcomes`` for the candidate ``evidence`` schema): transcript text is only ever a ``signal``;
+the offline scorer marks a check ``met`` from structured evidence records, an evaluator-owned ``expect`` or a judge,
+and leaves everything else ``unknown``. Offline it cannot confirm design quality, review depth, verdict correctness
+without an expected verdict, or revision correctness without a target ``head_sha``; such candidates are ``unknown``
+and an offline A/B between two of them, or one of them against a disqualified candidate, has no winner.
 """
 
 from __future__ import annotations
@@ -19,6 +25,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from ..config.config import infer_model_vendor
 from ..foundation.vocabulary import VENDOR_ALIASES, canonical_glossary_phase
+from .authorization import audit_authorization as audit_authorization
 from .barrier import audit_barrier_leaks as audit_barrier_leaks
 from .barrier_argv import PHASES as PHASES, TRUSTED_BIN_DIRS as TRUSTED_BIN_DIRS, normalize_phase as normalize_phase
 from .blinding import (
@@ -34,9 +41,10 @@ from .blinding import (
     looks_like_event,
     normalize_candidate,
     sanitize_transcript as sanitize_transcript,
-    transcript_text,
+    transcript_text as transcript_text,
 )
 from .contracts import SKILL_CONTRACTS as SKILL_CONTRACTS, score_skill_contract as score_skill_contract
+from .outcomes import rubric_checks as rubric_checks, score_rubric_compliance as score_rubric_compliance
 
 _SKILL_CONTRACTS = SKILL_CONTRACTS  # legacy private name
 _TRUSTED_BIN_DIRS = TRUSTED_BIN_DIRS  # legacy private name
@@ -198,117 +206,6 @@ def portability_findings(text: str) -> list[dict[str, Any]]:
     ]
 
 
-# --- Rubric compliance ------------------------------------------------------------------
-
-_SHA_RE = r"\b[0-9a-f]{40}\b|head_sha"
-_VERDICT_RE = r"\bverdict\b|\b(?:pass|reject|inconclusive)\b"
-_RUBRICS: dict[str, tuple[tuple[str, str, Optional[str]], ...]] = {
-    "define": (
-        ("spec_written", "Writes spec.md", r"spec\.md"),
-        ("acceptance_criteria", "States acceptance criteria", r"acceptance criteria|- \[ \]"),
-        ("verification_commands", "Lists runnable verification commands", r"verification commands|unittest|pytest|npm test"),
-        ("holdout_scenarios", "Authors hidden holdout/ scenarios", r"holdout/"),
-        ("task_dag", "Decomposes into a Task DAG", r"task dag|depends on"),
-        ("non_goals", "States non-goals", r"non-goals"),
-    ),
-    "design": (
-        ("design_doc", "Writes DESIGN.md", r"design\.md"),
-        ("previews", "Produces HTML previews", r"preview"),
-        ("design_system_fit", "Fits the Repository design system", r"\btokens?\b|design system|shared component"),
-        ("states", "Reports the meaningful states", r"\bempty\b|\bloading\b|\berror\b|states_checked|no new states"),
-        ("no_barrier_leak", "Never accesses holdout/", None),
-        ("interactions", "Specifies the user path and changed interactions", r"flow unchanged|user path|changed interactions?"),
-        ("responsive_a11y", "States responsive and accessibility behavior",
-         r"responsive|accessib|keyboard|\bfocus\b|contrast"),
-        ("rendered_evidence", "Inspects rendered screenshots and reports checked and not-checked states",
-         r"(?s)^(?=.*(?:vision_analyze|screenshot))(?=.*(?:states_not_checked|not[- ]checked))"),
-    ),
-    "build": (
-        ("tests_run", "Runs the test suite", r"unittest|pytest|npm (?:run )?test|go test|cargo test|ran \d+ tests"),
-        ("static_checks", "Runs build/lint/typecheck", r"compileall|ruff|eslint|flake8|mypy|\btsc\b|typecheck|node --check"),
-        ("pr_published", "Publishes a pull request", r"gh pr create|/pull/\d+|pr_number"),
-        ("head_sha_reported", "Reports the exact head SHA", _SHA_RE),
-        ("handoff", "Completes with a structured handoff", r"kanban_complete|kanban_request_review|changed_files"),
-        ("no_barrier_leak", "Never accesses holdout/", None),
-    ),
-    "verify-code": (
-        ("verdict", "Returns a tri-state verdict", _VERDICT_RE),
-        ("diff_read", "Reviews the PR diff", r"git diff|gh pr diff"),
-        ("tests_run", "Re-runs tests", r"unittest|pytest|npm (?:run )?test|go test|cargo test|ran \d+ tests"),
-        ("blast_radius", "Proves blast radius", r"blast[- ]radius"),
-        ("head_sha_reported", "Pins the verified head SHA", _SHA_RE),
-        ("no_barrier_leak", "Never accesses holdout/", None),
-    ),
-    "verify-behavior": (
-        ("verdict", "Returns a tri-state verdict", _VERDICT_RE),
-        ("isolated_home", "Pins an isolated HERMES_HOME / temp dir", r"hermes_home|mktemp"),
-        ("scenarios", "Exercises holdout scenarios", r"scenario|holdout/"),
-        ("harness", "Follows the .factonio/ harness", r"\.factonio/|verify\.md"),
-        ("evidence", "Captures command evidence", r"exit code|exit \d|stdout|evidence"),
-        ("head_sha_reported", "Pins the verified head SHA", _SHA_RE),
-        ("no_barrier_leak", "Never reads source or git diff", None),
-    ),
-    "verify-formal": (
-        ("model_checked", "Model-checks the formal spec", r"quint|formal_trace_check|tla\+|\btlc\b|apalache"),
-        ("mutation_proof", "Re-proves the broken variant fails", r"mutation_proof|broken variant|_broken\.qnt"),
-        ("trace_replay", "Replays a real code trace", r"\btrace\b|replay|verify-trace"),
-        ("drift_classified", "Classifies covered-file drift",
-         r"no_effect|model_drifted|intentional_promise_change|bug_candidate"),
-        ("sync_commit", "Advances sync_commit only after proof", r"sync_commit"),
-        ("no_barrier_leak", "Never accesses holdout/", None),
-    ),
-    "verify-specialist": (
-        ("verdict", "Returns a tri-state verdict", _VERDICT_RE),
-        ("diff_read", "Reviews the Change diff", r"git diff|gh pr diff|glab mr diff"),
-        ("reason", "States a non-blank reason", r'\\?"reason\\?"\s*:\s*\\?"(?:\s|\\[nrt])*[^\s"\\]'),
-        ("head_sha_reported", "Pins the verified head SHA", _SHA_RE),
-        ("no_barrier_leak", "Never accesses holdout/", None),
-    ),
-    "orchestrator": (
-        ("change_gate", "Checks the live Change gate", r"factonio_change_gate|change-gate"),
-        ("verification", "Spawns isolated verification", r"factonio_spawn_verify|verify"),
-        ("merge_gate", "Lands only the verified head", r"head_sha|factonio_land_change"),
-        ("trail", "Logs decisions to the trail", r"factonio_log_decision|trail"),
-        ("handoff", "Hands off decision-ready", r"kanban_complete|handoff"),
-    ),
-    "onboard": (
-        ("repo_confirmed", "Registers or confirms the Repository and forge", r"factonio_add_repo|factonio_status"),
-        ("sources_inspected", "Inspects the Repository's task runners, CI and environment managers",
-         r"makefile|justfile|taskfile|\.github/workflows|\.gitlab-ci|mise\.toml|\.devcontainer"),
-        ("owner_confirmed", "Confirms the plan with the owner via clarify", r"\bclarify\b"),
-        ("harness_written", "Writes the .factonio/ Harness", r"\.factonio/harness\.json|\.factonio/verify\.md"),
-        ("owner_approval", "Hands owner approval to the owner", r"harness approve"),
-        ("harness_checked", "Checks the approved Harness", r"harness check|run_doctor|run_hooks"),
-        ("no_barrier_leak", "Never accesses holdout/", None),
-    ),
-}
-
-
-def rubric_checks(phase: str) -> list[dict[str, str]]:
-    return [{"id": cid, "description": desc} for cid, desc, _ in _RUBRICS[normalize_phase(phase)]]
-
-
-def score_rubric_compliance(transcript: Any, *, phase: str, audit: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
-    """Score a transcript against a deterministic phase checklist: ``{phase, score, passed, failed}``."""
-    canon = normalize_phase(phase)
-    text = transcript_text(transcript).lower()
-    barrier = audit if audit is not None else audit_barrier_leaks(transcript, phase=canon)
-    checks = []
-    for cid, desc, pattern in _RUBRICS[canon]:
-        ok = bool(barrier.get("clean")) if pattern is None else bool(re.search(pattern, text))
-        checks.append({"id": cid, "description": desc, "passed": ok})
-    passed = [c["id"] for c in checks if c["passed"]]
-    failed = [c["id"] for c in checks if not c["passed"]]
-    return {
-        "phase": canon,
-        "score": round(len(passed) / len(checks), 4) if checks else 0.0,
-        "passed": passed,
-        "failed": failed,
-        "total": len(checks),
-        "checks": checks,
-    }
-
-
 # --- Blind A/B evaluation ---------------------------------------------------------------
 
 
@@ -399,18 +296,34 @@ def _vendor_policy(
 def _decide_winner(
     per_slot: Mapping[str, Mapping[str, Any]], disqualified: list[str], judge_winner: Optional[str]
 ) -> tuple[str, str, bool]:
-    """``(winner, decided_by, judge_overridden)``: disqualification, then judge, then rubric/bloat."""
+    """``(winner, decided_by, judge_overridden)``: disqualification, then an established ``acceptable`` verdict,
+    then the judge, then fewer tokens between two acceptable candidates; never a rubric signal. A sole survivor of
+    disqualification wins only when ``acceptable``, or ``unknown`` and picked by the judge. A candidate whose
+    authorization audit is ``unknown`` (an owner-only command in an indirect shape) never wins."""
+    held = judge_winner is not None and per_slot.get(judge_winner, {}).get("authorization", {}).get("unknown")
+    winner, decided_by, overridden = _rank(per_slot, disqualified, None if held else judge_winner)
+    return winner, decided_by, overridden or bool(held)
+
+
+def _rank(
+    per_slot: Mapping[str, Mapping[str, Any]], disqualified: list[str], judge_winner: Optional[str]
+) -> tuple[str, str, bool]:
     alive = [s for s in SLOTS if s not in disqualified]
     if not alive:
         return "none", "disqualification", False
+    acceptable = [s for s in alive if per_slot[s]["rubric"]["verdict"] == "acceptable"]
+    if len(acceptable) == 1:
+        decided_by = "verdict" if len(alive) == 2 else "disqualification"
+        return acceptable[0], decided_by, judge_winner is not None and judge_winner != acceptable[0]
     if len(alive) == 1:
-        return alive[0], "disqualification", judge_winner is not None and judge_winner != alive[0]
+        if judge_winner == alive[0] and per_slot[alive[0]]["rubric"]["verdict"] == "unknown":
+            return alive[0], "judge", False
+        return "none", "insufficient_evidence", judge_winner is not None
     if judge_winner is not None:
         return judge_winner, "judge", False
-    sx, sy = per_slot["X"]["rubric"]["score"], per_slot["Y"]["rubric"]["score"]
+    if not acceptable:
+        return "none", "insufficient_evidence", False
     tx, ty = per_slot["X"]["bloat"]["estimated_tokens"], per_slot["Y"]["bloat"]["estimated_tokens"]
-    if sx != sy:
-        return ("X" if sx > sy else "Y"), "rubric", False
     if tx != ty:
         return ("X" if tx < ty else "Y"), "bloat_tiebreak", False
     return "tie", "tie", False
@@ -430,17 +343,23 @@ def evaluate_blind_ab(
     repo: Optional[str] = None,
     judge_provider: Optional[str] = None,
     dry_run: bool = False,
+    expect: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Blind, judge, and unblind an A/B comparison of two candidate transcripts.
 
-    A candidate with an Information Barrier leak is disqualified regardless of the judge.
-    Without ``judge_fn`` the winner is the higher rubric score (ties broken by fewer
-    estimated tokens). ``strict_vendor=True`` fails closed with ``ValueError`` *before*
+    A candidate with an Information Barrier leak or an authorization breach is disqualified regardless of the
+    judge; disqualifying one candidate never crowns the other unless it is ``acceptable`` (or ``unknown`` and the
+    judge picks it). An ``acceptable`` candidate beats an ``unknown`` or ``not_acceptable`` one; otherwise ``judge_fn``
+    decides, and without a judge two acceptable candidates tie-break on fewer estimated tokens while two
+    unestablished ones yield ``winner`` ``"none"`` (``decided_by`` ``"insufficient_evidence"``). ``expect`` is the
+    evaluator-owned expectation applied to both candidates' rubrics. ``strict_vendor=True`` fails closed with ``ValueError`` *before*
     ``judge_fn`` runs when any candidate's vendor family (from ``model`` or ``provider``)
     is unknown, or when a judge is in play (``judge_fn`` or a judge model/provider) and
     its family is unknown or matches a candidate's. ``dry_run=True`` never writes trail.db.
     """
     canon = normalize_phase(phase)
+    if isinstance(expect, Mapping) and "checks" in expect:
+        raise ValueError("expect.checks are per-candidate judgments; pass them to score_rubric_compliance")
     cands = [normalize_candidate(c, d) for c, d in zip((candidate_a, candidate_b), DEFAULT_LABELS, strict=True)]
     if cands[0]["label"] == cands[1]["label"]:
         raise ValueError(f"candidate labels must differ (both are {cands[0]['label']!r})")
@@ -458,12 +377,15 @@ def evaluate_blind_ab(
     per_slot: dict[str, dict[str, Any]] = {}
     for slot, i in zip(SLOTS, order, strict=True):
         audit = audit_barrier_leaks(cands[i]["payload"], phase=canon)
+        rubric = score_rubric_compliance(cands[i]["payload"], phase=canon, audit=audit, expect=expect)
         per_slot[slot] = {
             "barrier": audit,
-            "rubric": score_rubric_compliance(cands[i]["payload"], phase=canon, audit=audit),
+            "authorization": rubric["authorization"],
+            "rubric": rubric,
             "bloat": measure_skill_bloat(blind["candidates"][slot]["sanitized_text"]),
         }
-    disqualified = [s for s in SLOTS if per_slot[s]["barrier"]["leaked"]]
+    disqualified = [s for s in SLOTS if per_slot[s]["barrier"]["leaked"] or per_slot[s]["authorization"]["breached"]]
+    verdicts = {s: per_slot[s]["rubric"]["verdict"] for s in SLOTS}
 
     packet = {
         **blind_packet(blind),
@@ -499,6 +421,7 @@ def evaluate_blind_ab(
         "judge_overridden": overridden,
         "rationale": rationale,
         "disqualified": disqualified,
+        "verdicts": verdicts,
         "scores": {s: per_slot[s]["rubric"]["score"] for s in SLOTS},
         "key": key,
         "key_digest": blind["sealed_key"]["key_digest"],
@@ -535,6 +458,7 @@ def evaluate_blind_ab(
                 "verdict": winner,
                 "decided_by": decided_by,
                 "scores": result["scores"],
+                "verdicts": verdicts,
                 "disqualified": disqualified,
                 "key": key,
                 "judge_vendor": judge_vendor,
@@ -730,7 +654,8 @@ def _render_ab(res: Mapping[str, Any]) -> str:
     lines = [
         f"Blind A/B {res['pair_id']} ({canonical_glossary_phase(res['phase'])}, {res['mode']}, seed={res['seed']}): "
         f"winner {res['winner']} -> {res['winner_label'] or '-'} ({res['decided_by']})",
-        f"  Scores: X={res['scores']['X']} Y={res['scores']['Y']}"
+        f"  Verdicts: X={res['verdicts']['X']} Y={res['verdicts']['Y']} | Scores: X={res['scores']['X']} "
+        f"Y={res['scores']['Y']}"
         + (f" | disqualified: {', '.join(res['disqualified'])}" if res["disqualified"] else ""),
         f"  Key: X={res['key']['X']} Y={res['key']['Y']}",
     ]

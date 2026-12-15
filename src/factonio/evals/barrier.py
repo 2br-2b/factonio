@@ -501,6 +501,20 @@ def _event_findings(event: Mapping[str, Any], canon: str) -> tuple[str, Optional
     return "tool_call", name, str(evidence), _tool_findings(name, args, canon)
 
 
+def executed_actions(transcript: Any) -> Iterator[dict[str, Any]]:
+    """Executed actions only, with batching wrappers expanded; quoted mentions and non-action roles never appear.
+
+    Each item is ``{"index", "tool", "command", "code"}``: ``tool`` is None for a ``$ <command>`` trace line or a
+    command field, ``command`` is the command operand (any type, as transcribed) and ``code`` an execute_code body.
+    """
+    for event in (e for top in _iter_events(transcript) for e in _expand_wrappers(top)):
+        if event["kind"] == "command":
+            yield {"index": event["index"], "tool": None, "command": event["command"], "code": None}
+        elif event["kind"] == "tool":
+            args = event["args"]
+            yield {"index": event["index"], "tool": event["name"], "command": _command_of(args), "code": args.get("code")}
+
+
 def audit_barrier_leaks(transcript: Any, *, phase: str) -> dict[str, Any]:
     """Flag Information Barrier violations in a worker transcript (allowlist-first, fail-closed).
 

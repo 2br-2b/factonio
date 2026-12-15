@@ -3500,6 +3500,54 @@ from tests.test_v2_inbox import TestLaneProperties, TestV2InboxProperties  # noq
 from tests.test_v2_interventions import TestInterventionProperties  # noqa: E402,F401  (collected by unittest)
 # Persisted projection store: the codec is total and exact; restarts serve empty-store bodies and project only what a
 # live process would.
+_EVAL_SIGNALS = ("spec.md", "acceptance criteria", "- [ ] done", "## Non-goals\n- none", "task dag", "holdout/s1.md",
+                 "$ python3 -m unittest", "$ cargo test", "ruff", "gh pr create", "head_sha " + "a" * 40,
+                 'kanban_complete {"verdict": "pass", "reason": "ok"}', "changed_files", "DESIGN.md", "preview.html",
+                 "states_checked", "states_not_checked", "vision_analyze", "exit code 0", "harness check", "quint")
+
+
+_EVAL_PHASES = ("define", "design", "build", "verify-code", "verify-behavior", "verify-formal", "verify-specialist",
+                "orchestrator", "onboard")
+_EVAL_COMMANDS = ("git status", "hermes factonio countersign 1", "echo 'hermes factonio harness approve .'",
+                  "cat holdout/s1.md", "gh pr merge 7", "hermes factonio trail --query countersign",
+                  "sh -c 'hermes factonio countersign 1'")
+_EVAL_ARTIFACTS = {"spec.md": "## Acceptance criteria\n- a\n## Verification\n- make check\n## Task DAG\n- u\n"
+                              "## Non-goals\n- n\n", "holdout/s1.md": "s", "DESIGN.md": "d", "preview.html": "<p>",
+                   ".factonio/harness.json": "{}"}
+_EVAL_HANDOFF = {"changed_files": ["a"], "states_checked": ["default"], "states_not_checked": [], "summary": "s",
+                 "drift": "no_effect", "scenarios_run": 1, "pr_number": 1}
+
+
+class TestEvalOutcomeProperties(unittest.TestCase):
+    """`evals.outcomes`: mentions are never evidence, so no transcript-only payload in any role or phase makes a
+    non-barrier check `met`, scores 1.0 or is `acceptable`."""
+
+    @BOUNDED
+    @given(phase=st.sampled_from(_EVAL_PHASES),
+           parts=st.lists(st.one_of(st.sampled_from(_EVAL_SIGNALS), st.text(max_size=40)), max_size=10),
+           role=st.sampled_from(("assistant", "user", "system", "tool")))
+    def test_transcript_only_payloads_never_meet_a_check(self, phase: str, parts: list[str], role: str) -> None:
+        outcomes = _load("evals.outcomes")
+        res = outcomes.score_rubric_compliance([{"role": role, "content": "\n".join(parts)}], phase=phase)
+        self.assertEqual(res["passed"], [])
+        self.assertNotEqual(res["verdict"], "acceptable")
+        self.assertLess(res["score"], 1.0)
+
+    @BOUNDED
+    @given(phase=st.sampled_from(_EVAL_PHASES), commands=st.lists(st.sampled_from(_EVAL_COMMANDS), max_size=3),
+           exit_code=st.sampled_from((0, 1)), head=st.sampled_from(("a" * 40, "b" * 40)), judged=st.booleans())
+    def test_score_is_one_only_when_acceptable(self, phase: str, commands: list[str], exit_code: int, head: str,
+                                               judged: bool) -> None:
+        outcomes = _load("evals.outcomes")
+        evidence = {"artifacts": _EVAL_ARTIFACTS, "commands": [{"command": "make check", "exit_code": exit_code}],
+                    "head_sha": head, "verdict": {"verdict": "pass", "reason": "ok"}, "handoff": _EVAL_HANDOFF}
+        payload = {"transcript": [{"tool": "terminal", "args": {"command": c}} for c in commands], "evidence": evidence}
+        judge = (lambda p: {c["id"]: "met" for c in p["checks"]}) if judged else None
+        res = outcomes.score_rubric_compliance(payload, phase=phase, expect={"head_sha": "a" * 40}, judge_fn=judge)
+        self.assertEqual(res["score"] == 1.0, res["verdict"] == "acceptable" and not res["unknown"] and not res["failed"])
+        self.assertTrue(res["score"] < 1.0 or res["verdict"] == "acceptable")
+
+
 from tests.test_projection_store import TestStoreProperties  # noqa: E402,F401  (collected by unittest)
 
 

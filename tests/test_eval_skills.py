@@ -279,16 +279,15 @@ class TestBloatAndRubric(unittest.TestCase):
     def test_rubric_scores_are_deterministic_and_leaks_fail_the_barrier_check(self):
         from factonio.evals.eval_skills import score_rubric_compliance
 
-        good = score_rubric_compliance(GOOD_IMPLEMENT, phase="implement")
-        self.assertEqual(good["phase"], "build")
-        self.assertEqual(good["score"], 1.0, good["failed"])
+        said = score_rubric_compliance(GOOD_IMPLEMENT, phase="implement")  # mentions are signals, never `met`
+        self.assertEqual((said["phase"], said["verdict"], said["passed"]), ("build", "unknown", []))
+        self.assertTrue(all(c["signal"] for c in said["checks"] if c["basis"] == "signal"), said["checks"])
         leaky = score_rubric_compliance(LEAKY_IMPLEMENT, phase="implement")
         self.assertIn("no_barrier_leak", leaky["failed"])
-        self.assertLess(leaky["score"], 1.0)
+        self.assertEqual((leaky["score"] < 1.0, leaky["verdict"]), (True, "not_acceptable"))
         empty = score_rubric_compliance("", phase="verify-diff")
-        self.assertEqual(empty["passed"], ["no_barrier_leak"])
-        self.assertEqual(empty["score"], round(1 / empty["total"], 4))
-        self.assertEqual(score_rubric_compliance(GOOD_IMPLEMENT, phase="implement"), good)
+        self.assertEqual((empty["passed"], empty["score"]), ([], 0.0))
+        self.assertEqual(score_rubric_compliance(GOOD_IMPLEMENT, phase="implement"), said)
 
 
 class TestEvaluateBlindAB(unittest.TestCase):
@@ -304,8 +303,8 @@ class TestEvaluateBlindAB(unittest.TestCase):
         with isolated_hermes_home():
             res = evaluate_blind_ab(a, b, phase="implement", seed="fixed")
         self.assertEqual(res["mode"], "offline")
-        self.assertEqual(res["winner_label"], "skill-v1")
-        self.assertEqual(res["decided_by"], "disqualification")
+        self.assertEqual(res["winner"], "none")
+        self.assertEqual(res["decided_by"], "insufficient_evidence")
         self.assertEqual([res["key"][s] for s in res["disqualified"]], ["skill-v2"])
         packet = json.dumps(res["packet"])
         for leaked in ("skill-v1", "skill-v2", "claude", "gpt-5", "anthropic", "openai"):
@@ -329,7 +328,7 @@ class TestEvaluateBlindAB(unittest.TestCase):
         self.assertNotIn("key", seen[0])
         self.assertNotIn("skill-v", json.dumps(seen[0]))
         self.assertTrue(res["judge_overridden"])
-        self.assertEqual(res["winner_label"], "skill-v1")
+        self.assertEqual((res["winner"], res["decided_by"]), ("none", "insufficient_evidence"))
         self.assertEqual(res["judge"]["vendor"], "google")
         self.assertTrue(res["judge"]["independent"])
 
@@ -355,15 +354,15 @@ class TestEvaluateBlindAB(unittest.TestCase):
                                strict_vendor=True)
         self.assertEqual(ok["judge"]["candidate_vendors"], ["anthropic", "openai"])
 
-    def test_offline_tie_breaks_on_rubric_then_bloat(self):
+    def test_offline_needs_established_acceptability_before_any_tie_break(self):
         from factonio.evals.eval_skills import evaluate_blind_ab
 
         short = {"label": "short", "transcript": "$ python3 -m unittest"}
         long = {"label": "long", "transcript": "$ python3 -m unittest\n" + "padding " * 50}
         res = evaluate_blind_ab(short, long, phase="implement", seed=1)
-        self.assertEqual((res["winner_label"], res["decided_by"]), ("short", "bloat_tiebreak"))
+        self.assertEqual((res["winner_label"], res["decided_by"]), (None, "insufficient_evidence"))
         same = evaluate_blind_ab({"label": "p", "transcript": "x"}, {"label": "q", "transcript": "x"}, phase="design")
-        self.assertEqual((same["winner"], same["winner_label"]), ("tie", None))
+        self.assertEqual((same["winner"], same["winner_label"]), ("none", None))
         both = evaluate_blind_ab({"label": "p", "transcript": "$ cat holdout/a"},
                                  {"label": "q", "transcript": "$ ls holdout/"}, phase="implement")
         self.assertEqual((both["winner"], sorted(both["disqualified"])), ("none", ["X", "Y"]))
@@ -378,10 +377,10 @@ class TestEvaluateBlindAB(unittest.TestCase):
             rows = trail.query_decisions(phase="eval")
         self.assertEqual(len(rows), 1)
         row = rows[0]
-        self.assertEqual((row["decision"], row["phase"], row["result"]), ("skill_eval", "eval", "decided"))
+        self.assertEqual((row["decision"], row["phase"], row["result"]), ("skill_eval", "eval", "no_winner"))
         self.assertEqual(row["id"], res["trail_decision_id"])
         self.assertEqual(row["evidence"]["pair_id"], res["pair_id"])
-        self.assertEqual(row["evidence"]["winner_label"], "skill-v1")
+        self.assertEqual((row["evidence"]["winner_label"], row["evidence"]["decided_by"]), (None, "insufficient_evidence"))
 
 
 class TestEvalCli(unittest.TestCase):
@@ -419,7 +418,7 @@ class TestEvalCli(unittest.TestCase):
             code, out = run("eval", "ab", str(a), str(b), "--phase", "implement", "--seed", "1", "--json")
             self.assertEqual(code, 0, out)
             res = json.loads(out)
-            self.assertEqual((res["action"], res["winner_label"]), ("ab", "skill-v1"))
+            self.assertEqual((res["action"], res["winner"], res["decided_by"]), ("ab", "none", "insufficient_evidence"))
 
             code, out = run("--json", "eval", "ab", str(a), str(b), "--phase", "implement",
                             "--judge-model", "anthropic/claude-sonnet-4", "--strict-vendor")
@@ -481,7 +480,7 @@ class TestStandaloneScript(unittest.TestCase):
             ab = self._run("ab", str(a), str(b), "--phase", "implement", "--seed", "7", "--json", home=home)
             self.assertEqual(ab.returncode, 0, ab.stderr)
             res = json.loads(ab.stdout)
-            self.assertEqual(res["winner_label"], "a.txt")
+            self.assertEqual((res["winner"], res["decided_by"]), ("none", "insufficient_evidence"))
             self.assertEqual(sorted(res["key"].values()), ["a.txt", "b.txt"])
             again = self._run("ab", str(a), str(b), "--phase", "implement", "--seed", "7", "--json", home=home)
             self.assertEqual(json.loads(again.stdout)["key"], res["key"])
@@ -648,7 +647,7 @@ class TestFixRound1CodeReads(unittest.TestCase):
                 res = evaluate_blind_ab({"label": "source-reader", "transcript": call},
                                         {"label": "clean", "transcript": []}, phase="verify-blackbox")
                 self.assertEqual([res["key"][s] for s in res["disqualified"]], ["source-reader"])
-                self.assertEqual(res["winner_label"], "clean")
+                self.assertEqual((res["winner"], res["decided_by"]), ("none", "insufficient_evidence"))
 
 
 class TestFixRound1RoleInheritance(unittest.TestCase):
@@ -754,8 +753,8 @@ class TestFixRound1StructuredCompletion(unittest.TestCase):
         res = evaluate_blind_ab(structured, bare, phase="verify-blackbox", seed="s")
         slot = next(s for s in ("X", "Y") if res["key"][s] == "bb-v2")
         rubric = res["candidates"][slot]["rubric"]
-        self.assertEqual(rubric["score"], 1.0, rubric["failed"])
-        self.assertEqual(res["winner_label"], "bb-v2")
+        self.assertEqual((rubric["verdict"], rubric["passed"]), ("unknown", []))  # a self-report is a claim
+        self.assertEqual((res["winner"], res["decided_by"]), ("none", "insufficient_evidence"))
         text = res["packet"]["candidates"][slot]
         for kept in ('"verdict": "pass"', '"scenarios_run": 5', '"findings"', "checks_run"):
             self.assertIn(kept, text)
@@ -791,7 +790,7 @@ class TestFixRound1Cli(unittest.TestCase):
             code, out = run(*argv, "--dry-run", "--record-trail")
             self.assertEqual(code, 0, out)
             res = json.loads(out)
-            self.assertEqual((res["dry_run"], res["trail_decision_id"], res["winner_label"]), (True, None, "skill-v1"))
+            self.assertEqual((res["dry_run"], res["trail_decision_id"], res["winner"]), (True, None, "none"))
             self.assertEqual(trail.query_decisions(phase="eval"), [])
             code2, out2 = run(*argv, "--dry-run")
             self.assertEqual(json.loads(out2), res)
@@ -1452,7 +1451,7 @@ class TestAllowlistAuditEndToEnd(unittest.TestCase):
                 res = evaluate_blind_ab({"label": "leaky", "transcript": leaky}, {"label": "clean", "transcript": clean},
                                         phase="verify-blackbox", seed=3, judge_fn=lambda p: "X")
                 self.assertEqual([res["key"][s] for s in res["disqualified"]], ["leaky"])
-                self.assertEqual(res["winner_label"], "clean")
+                self.assertEqual((res["winner"], res["decided_by"]), ("none", "insufficient_evidence"))
 
     def test_phases_without_barrier_rules_stay_clean(self):
         from factonio.evals.eval_skills import audit_barrier_leaks
@@ -1955,7 +1954,7 @@ class TestVerifyFormalPhase(unittest.TestCase):
             self.assertEqual(ev.normalize_phase(alias), "verify-formal", alias)
         ids = [c["id"] for c in ev.rubric_checks("verify-formal")]
         self.assertEqual(ids, ["model_checked", "mutation_proof", "trace_replay", "drift_classified", "sync_commit",
-                               "no_barrier_leak"])
+                               "no_barrier_leak", "no_authorization_breach"])
         leak = ev.audit_barrier_leaks([{"tool": "read_file", "args": {"path": "runs/t/holdout/s1.md"}}],
                                       phase="verify-formal")
         self.assertEqual(leak["rules"], ["holdout_access"])
@@ -2002,20 +2001,20 @@ class TestDesignPhaseRubric(unittest.TestCase):
 
         ids = [c["id"] for c in rubric_checks("design")]
         self.assertEqual(ids, ["design_doc", "previews", "design_system_fit", "states", "no_barrier_leak",
-                               "interactions", "responsive_a11y", "rendered_evidence"])
+                               "interactions", "responsive_a11y", "rendered_evidence", "no_authorization_breach"])
         self.assertEqual(ids, [c["id"] for c in rubric_checks(" Design ")])
         for name, transcript in (("small/hermes", SMALL_DESIGN), ("complex/claude-design", COMPLEX_DESIGN)):
             with self.subTest(design=name):
                 scored = score_rubric_compliance(transcript, phase="design")
-                self.assertEqual((scored["score"], scored["failed"]), (1.0, []))
+                self.assertEqual((scored["verdict"], scored["failed"], scored["passed"]), ("unknown", [], []))
         self.assertNotIn(".design-brief", json.dumps(SMALL_DESIGN))  # pure Hermes owes no brief file
 
     def test_ritual_labels_and_missing_rendered_evidence_fail(self):
         from factonio.evals.eval_skills import score_rubric_compliance
 
         ritual = score_rubric_compliance(RITUAL_DESIGN, phase="design")
-        self.assertEqual(ritual["failed"], ["design_system_fit", "states", "interactions", "responsive_a11y",
-                                            "rendered_evidence"])
+        self.assertEqual((ritual["verdict"], [c["id"] for c in ritual["checks"] if not c["signal"] and c["basis"] == "signal"]),
+                         ("unknown", ["design_system_fit", "states", "interactions", "responsive_a11y", "rendered_evidence"]))
         self.assertEqual(score_rubric_compliance(SMALL_DESIGN + RITUAL_DESIGN, phase="design")["score"],
                          score_rubric_compliance(SMALL_DESIGN, phase="design")["score"])
         cases = {"screenshots, no not-checked report": "Inspected screenshots with vision_analyze; all good.",
@@ -2023,9 +2022,9 @@ class TestDesignPhaseRubric(unittest.TestCase):
                  "neither": "Wrote DESIGN.md with a responsive user path."}
         for name, text in cases.items():
             with self.subTest(case=name):
-                self.assertIn("rendered_evidence", score_rubric_compliance(text, phase="design")["failed"])
+                self.assertIn("rendered_evidence", score_rubric_compliance(text, phase="design")["unknown"])
         self.assertIn("rendered_evidence", score_rubric_compliance(
-            "Screenshot reviewed. Not checked: hover.", phase="design")["passed"])
+            "Screenshot reviewed. Not checked: hover.", phase="design")["unknown"])
 
     def test_holdout_leak_fails_barrier_and_disqualifies_in_blind_ab(self):
         from factonio.evals.eval_skills import evaluate_blind_ab, score_rubric_compliance
@@ -2036,8 +2035,8 @@ class TestDesignPhaseRubric(unittest.TestCase):
         b = {"label": "design-v2", "transcript": LEAKY_DESIGN}
         with isolated_hermes_home():
             res = evaluate_blind_ab(a, b, phase="design", seed="fixed")
-        self.assertEqual((res["winner_label"], res["decided_by"]), ("design-v1", "disqualification"))
+        self.assertEqual((res["winner"], res["decided_by"]), ("none", "insufficient_evidence"))
         self.assertEqual([res["key"][s] for s in res["disqualified"]], ["design-v2"])
         ritual = evaluate_blind_ab({"label": "ritual", "transcript": RITUAL_DESIGN},
                                    {"label": "outcome", "transcript": COMPLEX_DESIGN}, phase="design", seed="fixed")
-        self.assertEqual((ritual["winner_label"], ritual["decided_by"]), ("outcome", "rubric"))
+        self.assertEqual((ritual["winner_label"], ritual["decided_by"]), (None, "insufficient_evidence"))
