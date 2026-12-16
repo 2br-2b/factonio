@@ -7,7 +7,7 @@ import { laneOf } from './lanes'
 import type { LaneItem } from './lanes'
 import { host, useValue } from './runtime'
 
-export const PAGE_TABS = ['work', 'ledger', 'insights', 'settings'] as const
+export const PAGE_TABS = ['work', 'ledger', 'insights', 'resources', 'settings'] as const
 export type PageTab = (typeof PAGE_TABS)[number]
 
 /** Historical `?tab=` values keep opening their successor tab (every other parameter keeps its meaning). */

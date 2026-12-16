@@ -459,7 +459,6 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-add-repo-body { padding: 12px 16px; border: 1px solid var(--fc2-line); border-radius: var(--fc2-r3); background: var(--fc2-bg-1); }
 .fc2-repos-tab .fc2-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .fc2-repos-tab .fc2-form-grid .fc2-in { width: 100%; }
-.fc2-repos-tab .fc2-form-grid .fc2-field--inline .fc2-in { width: auto; flex: 1 1 0; min-width: 0; }
 .fc2-repos-tab .fc2-field[data-dirty="true"] .fc2-in { border-color: var(--fc2-info); }
 .fc2-repos-tab .fc2-changed { font-weight: 600; color: var(--fc2-fg-0); }
 .fc2-repos-tab .fc2-savebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border: 1px solid var(--fc2-line-2); border-radius: var(--fc2-r2); background: var(--fc2-bg-2); }
@@ -484,6 +483,47 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-repos-tab .fc2-doc-tally { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
 .fc2-repos-tab .fc2-doc li { min-height: 24px; }
 @container (max-width: 640px) { .fc2-repo-head, .fc2-pol, .fc2-repos-tab .fc2-drawer { padding-left: 12px; padding-right: 12px; } }
+
+/* == fc2:resources == Settings → Shared resources (rows and the create/edit form) and the Resources tab board. */
+.fc2-res-rows { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.fc2-res-row { display: grid; grid-template-columns: minmax(96px, 160px) 1fr auto auto; align-items: center; gap: 8px 12px; padding: 8px 0; border-top: 1px solid var(--fc2-line); }
+.fc2-res-row:first-child { border-top: 0; }
+.fc2-res-row--edit { display: block; }
+.fc2-res-name { font-weight: 600; color: var(--fc2-fg-0); }
+.fc2-res-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.fc2-res-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.fc2-res-switch { font-size: var(--fc2-t12); color: var(--fc2-fg-1); }
+.fc2-res-add { align-self: flex-start; }
+.fc2-res-form > .fc2-label { align-self: start; padding-top: 6px; }
+.fc2-res-form { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; gap: 10px 14px; padding: 12px 14px; border: 1px solid var(--ui-accent); border-radius: var(--fc2-r2); background: color-mix(in srgb, var(--ui-accent) 5%, transparent); }
+.fc2-res-form > .fc2-in { max-width: 280px; }
+.fc2-res-step { display: inline-flex; align-items: center; gap: 4px; }
+.fc2-res-step .fc2-in { width: 52px; text-align: center; }
+.fc2-res-custom { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fc2-res-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
+.fc2-res-grid .fc2-in, .fc2-res-start { width: 100%; max-width: 160px; }
+.fc2-res-env, .fc2-res-form > .fc2-err, .fc2-res-formbar { grid-column: 1 / -1; }
+.fc2-res-env { font-family: var(--dt-font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.fc2-res-formbar { justify-content: flex-end; }
+.fc2-res-formbar [data-action="remove-resource"] { margin-right: auto; color: var(--fc2-bad); }
+.fc2-res-board { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; border: 1px solid var(--fc2-line); border-radius: var(--fc2-r3); background: var(--fc2-bg-1); color: var(--fc2-fg-0); font-size: var(--fc2-t13); }
+.fc2-res-split { display: grid; grid-template-columns: minmax(160px, 220px) minmax(0, 1fr); gap: 16px; }
+.fc2-res-list { display: flex; flex-direction: column; gap: 4px; padding-right: 12px; border-right: 1px solid var(--fc2-line); }
+.fc2-res-li { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--fc2-r2); background: none; color: var(--fc2-fg-0); text-align: left; cursor: pointer; font: inherit; }
+.fc2-res-li:hover { background: var(--fc2-bg-2); }
+.fc2-res-li[aria-selected="true"] { border-color: var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 10%, transparent); }
+.fc2-res-li-top { display: flex; justify-content: space-between; gap: 8px; }
+.fc2-res-bar { display: block; height: 4px; border-radius: 2px; background: var(--fc2-line); overflow: hidden; }
+.fc2-res-bar > span { display: block; height: 100%; background: var(--fc2-ok); }
+.fc2-res-detail { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fc2-res-detail h4 { margin: 8px 0 0; }
+.fc2-res-slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.fc2-res-slot { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--fc2-line); border-radius: var(--fc2-r2); }
+.fc2-res-slot[data-busy="true"] { border-color: color-mix(in srgb, var(--fc2-ok) 55%, var(--fc2-line)); background: color-mix(in srgb, var(--fc2-ok) 6%, transparent); }
+.fc2-res-user { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fc2-res-queue { display: flex; flex-direction: column; gap: 6px; margin: 0; padding-left: 20px; }
+.fc2-res-queue li::marker { color: var(--fc2-warn); }
+@container (max-width: 520px) { .fc2-res-split, .fc2-res-form, .fc2-res-row { grid-template-columns: minmax(0, 1fr); } .fc2-res-list { padding-right: 0; border-right: 0; } }
 
 /* == fc2:settings == */
 .fc2-settings { max-width: 640px; color: var(--fc2-fg-0); font-size: var(--fc2-t13); }

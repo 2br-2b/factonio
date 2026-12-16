@@ -58,7 +58,7 @@ const POLICY: PolicyResponse = {
   },
   verify_panel: { source: 'global', valid: false, warning: 'The panel collapses to one vendor.', advisories: ['Ignored 1 malformed entry.'], members: [{ label: 'openai/gpt-5', vendor: 'openai', model_short: 'gpt-5', reasoning_effort: null }, { label: 'openai/o3', vendor: 'openai', model_short: 'o3', reasoning_effort: 'high' }] },
   watchdog: { interval_minutes: 5, stale_heartbeat_minutes: 30, initial_progress_minutes: 1 }, telemetry: TELEMETRY_OFF,
-  resources: { items: [], error: null },
+  resources: { tab: false, items: [], error: null },
   doctor: { ok: false, failing: ['gh auth'], warnings_count: 2, checks: [{ name: 'kanban', ok: true }, { name: 'gh auth', ok: false }, { name: 'trail', ok: true }] },
 }
 
@@ -759,29 +759,40 @@ describe('Factory policy & Doctor (GET /v2/policy)', () => {
 
 // --- Settings → Plugins → Factonio ---------------------------------------------------------------------
 
-// --- shared resources (GET /v2/policy resources, PUT /v2/resources) ---------------------------------------
+// --- shared resources (GET /v2/policy resources, PUT /v2/resources, the Resources tab) ------------------------
 
-const RESOURCES: PolicyResponse['resources'] = { error: null, items: [
+const RESOURCES: PolicyResponse['resources'] = { tab: false, error: null, items: [
   { name: 'browser', slots: ['0'], in_use: 1, queued: 2 },
   { name: 'port', slots: ['10001', '10002'], in_use: 0, queued: 0 },
+  { name: 'display', slots: [':1', ':2'], in_use: 0, queued: 0 },
 ] }
 
 function openResources(rest?: RestHandler, resources: PolicyResponse['resources'] = RESOURCES) {
   answer({ policy: ok({ ...POLICY, resources }) })
-  const m = mountRepos('&section=policy', rest)
-  return m
+  return mountRepos('&section=policy', rest)
 }
 const resSection = (tree: unknown) => get(tree, byAttr('data-section', 'fc2-pr-h'))
-const resForm = (tree: unknown) => get(tree, byAttr('data-resources-editor', 'true'), 'resources editor')
+const resForm = (tree: unknown) => get(tree, byAttr('data-resources-editor', 'true'), 'resources form')
 const resInput = (tree: unknown, name: string) => get(resForm(tree), n => n.type === 'input' && n.props['name'] === name, name)
-const resValues = (tree: unknown) => findAll(resForm(tree), n => n.type === 'input').map(h => [h.node.props['name'], h.node.props['value']])
+const chips = (tree: unknown) => findAll(get(resForm(tree), byAttr('aria-label', 'Slot names')), hasCls('fc2-chip')).map(h => normText(h.node))
+const customs = (tree: unknown) => findAll(resForm(tree), n => n.type === 'input' && String(n.props['name']).startsWith('slot-')).map(h => h.node.props['value'])
+const pressedNaming = (tree: unknown) => get(resForm(tree), n => n.props['data-value'] !== undefined && n.props['aria-pressed'] === 'true').props['data-value']
 function type(tree: unknown, name: string, value: string): void {
   (resInput(tree, name).props['onChange'] as (e: { target: { value: string } }) => void)({ target: { value } })
 }
-function press(m: { render: () => unknown }, action: string, row = 0): unknown {
+function press(m: { render: () => unknown }, action: string): unknown {
   const tree = m.render()
-  const scope = action === 'add-resource' || action === 'edit-resources' ? tree : get(resForm(tree), byAttr('data-resource-row', String(row)))
-  click(tree, get(scope, byAttr('data-action', action), action))
+  click(tree, get(tree, byAttr('data-action', action), action))
+  return m.render()
+}
+function edit(m: { render: () => unknown }, name: string): unknown {
+  const tree = m.render()
+  click(tree, get(tree, byAttr('aria-label', `Edit ${name}`)))
+  return m.render()
+}
+function naming(m: { render: () => unknown }, value: string): unknown {
+  const tree = m.render()
+  click(tree, get(resForm(tree), n => n.props['data-value'] === value, value))
   return m.render()
 }
 async function saveResources(m: { render: () => unknown }): Promise<unknown> {
@@ -790,94 +801,170 @@ async function saveResources(m: { render: () => unknown }): Promise<unknown> {
   await tick()
   return m.render()
 }
+const saved = { ok: true, resources: RESOURCES }
 
 describe('Shared resources (owner capacity)', () => {
-  test('lists each resource with its slot names and live use; read-only until Edit', () => {
+  test('lists each resource with its slot names and live use; no form until Add or Edit', () => {
     const tree = openResources().tree()
-    expect(findAll(get(resSection(tree), n => n.type === 'tbody'), n => n.type === 'tr').map(h => normText(h.node))).toEqual([
-      'browser 0 1 2', 'port 10001 10002 0 0',
+    expect(findAll(resSection(tree), hasCls('fc2-res-row')).map(h => normText(h.node))).toEqual([
+      'browser 0 1 of 1 in use · 2 waiting Edit', 'port 10001 10002 0 of 2 in use Edit', 'display :1 :2 0 of 2 in use Edit',
     ])
-    expect(findAll(resSection(tree), n => n.type === 'input')).toEqual([])
     expect(find(tree, byAttr('data-resources-editor', 'true'))).toBeNull()
   })
 
   test('no resources, an invalid setting, and an older backend without resources', () => {
-    expect(normText(resSection(openResources(undefined, { items: [], error: null }).tree()))).toContain('No shared resources are configured.')
-    const broken = resSection(openResources(undefined, { items: [], error: 'settings.resources.browser must be a positive integer' }).tree())
+    expect(normText(resSection(openResources(undefined, { tab: false, items: [], error: null }).tree()))).toContain('No shared resources are configured.')
+    const broken = resSection(openResources(undefined, { tab: false, items: [], error: 'settings.resources.browser must be a positive integer' }).tree())
     expect(normText(get(broken, hasCls('fc2-note')))).toBe('settings.resources.browser must be a positive integer')
     const { resources: _r, ...older } = POLICY
     answer({ policy: ok(older) })
     expect(find(mountRepos('&section=policy').tree(), byAttr('data-section', 'fc2-pr-h'))).toBeNull()
   })
 
-  test('Edit starts from the served slots; Save PUTs every resource as slot names and closes', async () => {
-    const m = openResources(() => ({ ok: true, resources: RESOURCES }))
-    let tree = press(m, 'edit-resources')
-    expect(resValues(tree)).toEqual([['name-0', 'browser'], ['slot-0-0', '0'], ['name-1', 'port'], ['slot-1-0', '10001'], ['slot-1-1', '10002']])
-    tree = press(m, 'add-slot', 0)
-    type(tree, 'slot-0-1', '1')
-    press(m, 'remove-resource', 1)
-    tree = press(m, 'add-resource')
-    type(tree, 'name-1', 'db')
+  test('Create counts slots up from a start number and PUTs the whole set with the new resource', async () => {
+    const m = openResources(() => saved)
+    let tree = press(m, 'add-resource')
+    expect([pressedNaming(tree), chips(tree), get(resForm(tree), byAttr('data-action', 'save-resources')).props['disabled']]).toEqual(['numbered', ['0'], true])
+    type(tree, 'name', 'db')
+    press(m, 'more-slots')
+    tree = press(m, 'more-slots')
+    expect(chips(tree)).toEqual(['0', '1', '2'])
+    tree = naming(m, 'start')
+    expect([chips(tree), get(resForm(tree), byAttr('data-action', 'save-resources')).props['disabled']]).toEqual([['?', '?', '?'], true])
+    type(tree, 'start', '10001')
+    tree = m.render()
+    expect(chips(tree)).toEqual(['10001', '10002', '10003'])
+    expect(normText(get(resForm(tree), hasCls('fc2-res-env')))).toBe('Each hook that claims it gets FACTONIO_RESOURCE_DB=10001 (one free slot each).')
     tree = await saveResources(m)
-    expect(restLog(m)).toEqual([{ path: '/v2/resources', method: 'PUT', body: { resources: { browser: ['0', '1'], db: [''] }, confirmed: true } }])
-    expect(m.client.invalidated).toEqual(['factonio/v2/policy'])
-    expect(env.notifications).toEqual([{ kind: 'success', message: 'Saved shared resources' }])
+    expect(restLog(m)).toEqual([{ path: '/v2/resources', method: 'PUT', body: {
+      resources: { browser: ['0'], port: ['10001', '10002'], display: [':1', ':2'], db: ['10001', '10002', '10003'] }, confirmed: true } }])
+    expect(m.client.invalidated).toEqual(['factonio/v2/policy', 'factonio/v2/resources'])
+    expect(env.notifications).toEqual([{ kind: 'success', message: 'Saved db' }])
     expect(find(tree, byAttr('data-resources-editor', 'true'))).toBeNull()
   })
 
-  test('Autofill numbers the later slots up from a whole-number first slot, and Undo restores them', () => {
-    const m = openResources()
-    let tree = press(m, 'edit-resources')
-    tree = press(m, 'add-resource')
-    for (let i = 0; i < 2; i++) tree = press(m, 'add-slot', 2)
-    expect(find(get(resForm(tree), byAttr('data-resource-row', '2')), byAttr('data-action', 'autofill-slots'))).toBeNull()
-    type(tree, 'slot-2-0', '1.5')
-    expect(find(get(resForm(m.render()), byAttr('data-resource-row', '2')), byAttr('data-action', 'autofill-slots'))).toBeNull()
-    type(m.render(), 'slot-2-0', '9007199254740993')
-    tree = press(m, 'autofill-slots', 2)
-    expect(['slot-2-0', 'slot-2-1', 'slot-2-2'].map(n => resInput(tree, n).props['value'])).toEqual(['9007199254740993', '9007199254740994', '9007199254740995'])
-    press(m, 'undo-autofill', 2)
-    type(m.render(), 'slot-2-0', '1000')
-    type(m.render(), 'slot-2-2', 'keep?')
-    tree = press(m, 'autofill-slots', 2)
-    expect(['slot-2-0', 'slot-2-1', 'slot-2-2'].map(n => resInput(tree, n).props['value'])).toEqual(['1000', '1001', '1002'])
-    tree = press(m, 'undo-autofill', 2)
-    expect(['slot-2-0', 'slot-2-1', 'slot-2-2'].map(n => resInput(tree, n).props['value'])).toEqual(['1000', '', 'keep?'])
-    expect(find(get(resForm(tree), byAttr('data-resource-row', '2')), byAttr('data-action', 'undo-autofill'))).toBeNull()
-    press(m, 'autofill-slots', 2)
-    type(m.render(), 'slot-2-1', '5')
-    expect(find(get(resForm(m.render()), byAttr('data-resource-row', '2')), byAttr('data-action', 'undo-autofill'))).toBeNull()
+  test('Edit reopens in the naming that reproduces the slots; Save and Remove PUT the rest of the set', async () => {
+    const m = openResources(() => saved)
+    expect(pressedNaming(edit(m, 'browser'))).toBe('numbered')
+    expect(pressedNaming(edit(m, 'display'))).toBe('custom')
+    let tree = edit(m, 'port')
+    expect([pressedNaming(tree), resInput(tree, 'start').props['value'], chips(tree)]).toEqual(['start', '10001', ['10001', '10002']])
+    expect(normText(get(resForm(tree), byAttr('data-action', 'save-resources')))).toBe('Save')
+    tree = press(m, 'fewer-slots')
+    expect(get(resForm(tree), byAttr('data-action', 'fewer-slots')).props['disabled']).toBe(true)
+    await saveResources(m)
+    edit(m, 'browser')
+    press(m, 'remove-resource')
+    await tick()
+    await tick()
+    expect(restLog(m).map(r => r.body)).toEqual([
+      { resources: { browser: ['0'], display: [':1', ':2'], port: ['10001'] }, confirmed: true },
+      { resources: { port: ['10001', '10002'], display: [':1', ':2'] }, confirmed: true },
+    ])
+    expect(env.notifications).toEqual([{ kind: 'success', message: 'Saved port' }, { kind: 'success', message: 'Removed browser' }])
   })
 
-  test('the server reason shows inline and the draft stays; two rows with one name never send', async () => {
-    const m = openResources(() => Promise.reject({ status: 422, body: { detail: { code: 'invalid_request', message: 'settings.resources.port slot names must be unique' } } }))
-    let tree = press(m, 'edit-resources')
-    type(tree, 'slot-1-1', '10001')
+  test('custom names start from the shown slots; Autofill fills only blanks after a whole number, and Undo restores them', () => {
+    const m = openResources()
+    let tree = press(m, 'add-resource')
+    press(m, 'more-slots')
+    press(m, 'more-slots')
+    tree = naming(m, 'custom')
+    expect(customs(tree)).toEqual(['0', '1', '2'])
+    expect(find(resForm(tree), byAttr('data-action', 'autofill-slots'))).toBeNull()
+    type(tree, 'slot-1', '')
+    type(m.render(), 'slot-0', '1.5')
+    expect(find(resForm(m.render()), byAttr('data-action', 'autofill-slots'))).toBeNull()
+    type(m.render(), 'slot-0', '9007199254740993')
+    type(m.render(), 'slot-2', '')
+    tree = press(m, 'autofill-slots')
+    expect(customs(tree)).toEqual(['9007199254740993', '9007199254740994', '9007199254740995'])
+    tree = press(m, 'undo-autofill')
+    expect([customs(tree), find(resForm(tree), byAttr('data-action', 'undo-autofill'))]).toEqual([['9007199254740993', '', ''], null])
+    type(tree, 'slot-0', '1000')
+    type(m.render(), 'slot-2', 'keep')
+    tree = press(m, 'autofill-slots')
+    expect(customs(tree)).toEqual(['1000', '1001', 'keep'])
+    type(tree, 'slot-1', '5')
+    expect(find(resForm(m.render()), byAttr('data-action', 'undo-autofill'))).toBeNull()
+  })
+
+  test('the server reason shows inline and the form stays; a name another resource has never sends', async () => {
+    const m = openResources(() => Promise.reject({ status: 422, body: { detail: { code: 'invalid_request', message: "settings.resources: resource name must match [a-z][a-z0-9_]*; got 'IP Port'" } } }))
+    let tree = press(m, 'add-resource')
+    type(tree, 'name', 'IP Port')
     tree = await saveResources(m)
-    expect(normText(get(resForm(tree), byAttr('role', 'alert')))).toBe('settings.resources.port slot names must be unique')
-    expect([resInput(tree, 'slot-1-1').props['value'], env.notifications]).toEqual(['10001', []])
-    type(tree, 'name-1', 'browser')
+    expect(normText(get(resForm(tree), byAttr('role', 'alert')))).toBe("settings.resources: resource name must match [a-z][a-z0-9_]*; got 'IP Port'")
+    expect([resInput(tree, 'name').props['value'], env.notifications]).toEqual(['IP Port', []])
+    type(tree, 'name', 'browser')
     tree = await saveResources(m)
     expect(restLog(m).length).toBe(1)
-    expect(normText(get(resForm(tree), byAttr('role', 'alert')))).toBe('Two resources are named browser.')
+    expect(normText(get(resForm(tree), byAttr('role', 'alert')))).toBe('Another resource is named browser.')
   })
 
-  test('Cancel drops the draft', () => {
+  test('Cancel drops the form', () => {
     const m = openResources()
-    const tree = press(m, 'edit-resources')
-    type(tree, 'name-0', 'gpu')
-    const editing = m.render()
-    click(editing, get(resForm(editing), byAttr('data-action', 'cancel-resources')))
+    const tree = edit(m, 'browser')
+    type(tree, 'name', 'gpu')
+    press(m, 'cancel-resources')
     expect(find(m.render(), byAttr('data-resources-editor', 'true'))).toBeNull()
-    expect(normText(resSection(press(m, 'edit-resources')))).not.toContain('gpu')
-    expect(resInput(m.render(), 'name-0').props['value']).toBe('browser')
+    expect(resInput(edit(m, 'browser'), 'name').props['value']).toBe('browser')
   })
 
-  test('the slot button row wraps instead of overflowing a narrow Settings column', async () => {
-    const { STYLES } = await import('../styles/styles')
-    expect(must(STYLES.split('\n').find(l => l.startsWith('.fc2-field--inline {')), '.fc2-field--inline')).toContain('flex-wrap: wrap;')
-    expect(STYLES).toContain('.fc2-repos-tab .fc2-form-grid .fc2-field--inline .fc2-in { width: auto; flex: 1 1 0; min-width: 0; }')
+  test('the owner switch PUTs only the Resources tab flag; an open link shows while it is on', async () => {
+    const m = openResources(() => saved)
+    const toggle = (tree: unknown) => get(resSection(tree), n => n.props['role'] === 'switch')
+    let tree = m.render()
+    expect([toggle(tree).props['checked'], find(resSection(tree), n => n.type === 'a')]).toEqual([false, null])
+    ;(toggle(tree).props['onChange'] as () => void)()
+    await tick()
+    await tick()
+    expect(restLog(m)).toEqual([{ path: '/v2/resources', method: 'PUT', body: { tab: true, confirmed: true } }])
+    expect(env.notifications).toEqual([{ kind: 'success', message: 'Resources tab shown' }])
+    tree = openResources(undefined, { ...RESOURCES, tab: true }).tree()
+    expect([toggle(tree).props['checked'], get(resSection(tree), n => n.type === 'a').props['href']]).toEqual([true, '/factonio?tab=resources'])
+  })
+})
+
+describe('Resources tab (GET /v2/resources)', () => {
+  const now = Date.now() / 1000
+  const user = (card_id: string | null, title: string, workstream: string, minutes: number) => ({ card_id, title, workstream, hook: 'e2e', repo: 'acme/web', since: now - minutes * 60 })
+  const BOARD = { tab: true, error: null, items: [
+    { name: 'browser', slots: [{ label: '0', holder: user('t_1', 'Build: checkout', 'checkout', 3) }], queue: [{ ...user('t_2', '', '', 1), needed: 1 }, { ...user(null, '', '', 0), needed: 2 }] },
+    { name: 'port', slots: [{ label: '10001', holder: null }], queue: [] },
+  ] }
+  function openTab(board: unknown) {
+    answer({ resources: ok(board) })
+    const m = mountArea('page')
+    setLocation('#/factonio?tab=resources')
+    return { ...m, tree: () => { m.render(); return m.render() } }
+  }
+  const tabs = (tree: unknown) => findAll(tree, n => n.props['role'] === 'tab').map(h => h.node.props['data-tab'])
+
+  test('stays hidden (and the route falls back) until the owner turns it on', () => {
+    const tree = openTab({ ...BOARD, tab: false }).tree()
+    expect(tabs(tree)).toEqual(['work', 'ledger', 'insights', 'settings'])
+    expect(find(tree, byAttr('data-resource-detail', 'browser'))).toBeNull()
+  })
+
+  test('shows who holds each slot and the FIFO queue, linked to the Workstream', () => {
+    const m = openTab(BOARD)
+    let tree = m.tree()
+    expect(tabs(tree)).toEqual(['work', 'ledger', 'insights', 'resources', 'settings'])
+    expect(findAll(tree, n => n.props['role'] === 'option').map(h => normText(h.node))).toEqual(['browser 1/1 in use · 2 waiting', 'port 0/1 in use'])
+    const detail = get(tree, byAttr('data-resource-detail', 'browser'))
+    expect(normText(get(detail, hasCls('fc2-res-slot')))).toBe('0 Build: checkout acme/web · hook e2e · 3m ago')
+    expect(get(detail, n => n.type === 'a').props['href']).toBe('/factonio?tab=work&ws=checkout')
+    expect(findAll(get(detail, n => n.type === 'ol'), n => n.type === 'li').map(h => normText(h.node))).toEqual([
+      't_2 acme/web · hook e2e · 1m ago', 'A hook run outside a Card acme/web · hook e2e · just now needs 2 slots',
+    ])
+    click(tree, get(tree, byAttr('data-resource', 'port')))
+    tree = m.tree()
+    expect(normText(get(get(tree, byAttr('data-resource-detail', 'port')), hasCls('fc2-res-slot')))).toBe('10001 Free')
+  })
+
+  test('no resources points to Settings', () => {
+    expect(normText(get(openTab({ tab: true, error: null, items: [] }).tree(), hasCls('fc2-res-board')))).toContain('No shared resources are configured. Add one in Settings')
   })
 })
 

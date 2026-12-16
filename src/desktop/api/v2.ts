@@ -4,7 +4,7 @@
 import type { PluginContext, PluginRestOptions, QueryKey } from '@hermes/plugin-sdk'
 import type {
   EventsResponse, EvidenceDraftResponse, InboxResponse, InsightsResponse, LedgerResponse, PolicyResponse, RepoHarnessV2, RepoV2, ReposResponse,
-  ResourcesWriteResponseV2, StatusResponse, TaxonomyResponse, TrailDecisionResponseV2, V2RefreshResponse, WorkstreamDetailResponse, WorkstreamListResponse,
+  ResourcesBoardV2, ResourcesWriteResponseV2, StatusResponse, TaxonomyResponse, TrailDecisionResponseV2, V2RefreshResponse, WorkstreamDetailResponse, WorkstreamListResponse,
 } from '../types/api.generated'
 
 // --- query keys --------------------------------------------------------------------------------
@@ -150,9 +150,12 @@ export const getRepos = (ctx: Rest) => ctx.rest<ReposResponse>('/v2/repos')
 export const getRepo = (ctx: Rest, slug: string) => ctx.rest<RepoV2>(`/v2/repos/${seg(slug)}`)
 export const getRepoHarness = (ctx: Rest, slug: string) => ctx.rest<RepoHarnessV2>(`/v2/repos/${seg(slug)}/harness`)
 export const getPolicy = (ctx: Rest) => ctx.rest<PolicyResponse>('/v2/policy')
-/** `PUT /v2/resources`: replaces the owner's shared resources (name -> slot names); the server validates. */
-export const putResources = (ctx: Rest, resources: Readonly<Record<string, readonly string[]>>) =>
-  ctx.rest<ResourcesWriteResponseV2>('/v2/resources', { method: 'PUT', body: { resources, confirmed: true } })
+export const getResources = (ctx: Rest) => ctx.rest<ResourcesBoardV2>('/v2/resources')
+/** The `PUT /v2/resources` body: the owner's whole set of shared resources (name -> slot names) and/or the Resources tab. */
+export interface ResourcesWrite { readonly resources?: Readonly<Record<string, readonly string[]>>; readonly tab?: boolean }
+/** `PUT /v2/resources`: the server validates and writes `resources` and `tab` together. */
+export const putResources = (ctx: Rest, write: ResourcesWrite) =>
+  ctx.rest<ResourcesWriteResponseV2>('/v2/resources', { method: 'PUT', body: { ...write, confirmed: true } })
 export const getInsights = (ctx: Rest, query?: InsightsQuery) => ctx.rest<InsightsResponse>(withQuery('/v2/insights', QUERY_PARAMS.insights, query))
 /** `{}` (app open) or `{workstream}`; the route rejects an empty or `null` body. */
 export const postRefresh = (ctx: Rest, workstream?: string) =>

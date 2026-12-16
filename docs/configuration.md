@@ -759,6 +759,7 @@ Hooks that need a scarce host resource (a browser, a fixed port, a test database
             port: ["10001", "10002"]
   ```
 
+- **Resources tab (host owner only):** `settings.resources_tab: true` shows the Desktop's **Resources** tab (who holds each slot and who waits). It is off by default and set from **Shared resources** in Factory policy.
 - **Claims (Repository):** `"resources": {"browser": 1, "port": 1}` on a schema-v3+ hook: a non-empty mapping of names to positive slot counts. Any other value is a schema error, and v2 / verify.md hooks may not declare it.
 - **Hand-off:** the hook runs with `FACTONIO_RESOURCE_<NAME>` set to the comma-separated slot names it holds (`FACTONIO_RESOURCE_PORT=10002`), so it can pick its port or database itself.
 - **Queue:** first in, first out per resource. The head waits until enough slots are free, even when that leaves some idle, so a large claim is never starved by smaller ones. Hooks claiming unrelated resources never wait on each other. A hook claiming several takes them in name order.
