@@ -287,11 +287,18 @@ class TestDogfoodSchemaV4Harness(unittest.TestCase):
             "desktop-structure": ("static_check", False, {"parser": "sarif", "path": "build/factonio/structure-js.sarif"}),
             "o11y-traces": ("o11y_check", False, {"parser": "otel_traces", "path": "build/factonio/o11y/spans.json",
                                                   "required_attributes": ["service.name", "factonio.phase"]}),
-            "journeys-cold-sidebar": ("custom", False, json.loads(
-                (PLUGIN_ROOT / "docs" / "examples" / "journey-contracts" / "factonio-cold-sidebar.json")
-                .read_text(encoding="utf-8"))["report"]),
         })
         self.assertIn("build", self.manifest["regenerable_dirs"])
+
+    def test_desktop_suite_runs_once_and_tests_remain_required(self) -> None:
+        from factonio.harness.gaps import hook_categories
+
+        desktop = [h for h in self.manifest["hooks"] if h["command"] == "bun run desktop:test"]
+        self.assertEqual([(h["name"], h["kind"], h["optional"]) for h in desktop],
+                         [("desktop-property-tests", "property_test", False)])
+        self.assertNotIn("tests-js", self.hooks)
+        self.assertIn("tests", hook_categories(self.hooks["tests-python"]))
+        self.assertIs(self.hooks["tests-python"]["optional"], False)
 
     def test_publish_merge_formal_spec_and_its_sensitivity_probe(self) -> None:
         hook = self.hooks["publish-merge-formal"]
