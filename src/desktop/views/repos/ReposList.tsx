@@ -1,17 +1,19 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
-import { useV2Query } from '../../api/live'
+import { useStatusQuery, useV2Query } from '../../api/live'
 import { laneOf } from '../../api/lanes'
-import { useState } from '../../api/runtime'
-import { getRepos, v2Key } from '../../api/v2'
+import { useRef, useState } from '../../api/runtime'
+import { getRepos, hasCapability, v2Key } from '../../api/v2'
 import { Badge } from '../../components/Badge'
 import type { Tone } from '../../components/Badge'
 import { CopyCommand } from '../../components/CopyCommand'
 import { ScreenState } from '../../components/ScreenState'
 import type { InboxItemV2, RepoV2, ReposResponse } from '../../types/api.generated'
 import { useGlobalInbox } from '../inbox/data'
+import type { CloseRequest } from './EditorBars'
 import { HarnessDrawer } from './HarnessDrawer'
 import { POLICY_FIELDS, PolicyList, fmtPolicyValue } from './policyFields'
 import { RepoPolicyEditor } from './RepoPolicyEditor'
+import { CAPABILITY, ReviewersDrawer } from './ReviewersDrawer'
 
 export const REPOS_KEY = v2Key('repos')
 export const ADD_REPO_COMMAND = 'hermes factonio add owner/repo'
@@ -46,6 +48,22 @@ function harnessView(repo: RepoV2, item: InboxItemV2 | undefined): { tone: Tone;
   return { tone: 'warn', label: 'Harness not approved', reason: repo.harness.reason, quiet: false }
 }
 
+/** The served reviewer counts as one more policy item; an invalid stored policy is never read as empty. */
+function ReviewerSummary({ repo }: { repo: RepoV2 }) {
+  const s = repo.specialist_policy_summary
+  if (s == null) return null
+  const text = s.required_count + s.advisory_count === 0 ? 'None' : `${s.required_count} required · ${s.advisory_count} advisory`
+  return <div className="fc2-pol-item" data-field="specialist_reviewers">
+    <dt key="t">{'Specialist reviewers'}</dt>
+    <dd key="d">{s.valid
+      ? <span className="fc2-pol-v">
+          <span key="v" className="fc2-pol-eff">{text}</span>
+          {s.required_policy_revision == null ? null : <span key="r" className="fc2-pol-src" title={s.required_policy_revision}>{`Required revision ${s.required_policy_revision.slice(0, 12)}`}</span>}
+        </span>
+      : <Badge tone="warn">{'Invalid · blocking Verify'}</Badge>}</dd>
+  </div>
+}
+
 interface RepoCardProps {
   readonly ctx: PluginContext
   readonly repo: RepoV2
@@ -53,10 +71,29 @@ interface RepoCardProps {
   readonly harnessItem: InboxItemV2 | undefined
   readonly drawerOpen: boolean
   readonly onDrawer: (open: boolean) => void
+  /** The backend serves `specialist_reviewers`: the card shows the reviewer summary. */
+  readonly reviewers: boolean
 }
 
-function RepoCard({ ctx, repo, harnessItem, drawerOpen, onDrawer }: RepoCardProps) {
-  const [editing, setEditing] = useState(false)
+type Panel = 'policy' | 'reviewers'
+
+/**
+ * The card's one open editor: `Edit policy` and `Specialist reviewers` never show together. Opening one closes the
+ * other through its own close, which asks first when it holds a draft; the reviewers button also closes its drawer.
+ */
+function usePanel() {
+  const [panel, setPanel] = useState<Panel | null>(null)
+  const closerRef = useRef<CloseRequest | null>(null)
+  const open = (next: Panel) => {
+    const close = closerRef.current
+    if (panel !== null && close !== null) close(next === panel ? undefined : () => setPanel(next))
+    else setPanel(next === panel ? null : next)
+  }
+  return { panel, open, closerRef, closed: () => setPanel(null) }
+}
+
+function RepoCard({ ctx, repo, harnessItem, drawerOpen, onDrawer, reviewers }: RepoCardProps) {
+  const { panel, open, closerRef, closed } = usePanel()
   const name = repoName(repo)
   const head = `fc2-repo-h-${repo.slug}`
   return <article className="fc2-repo" data-slug={repo.slug} aria-labelledby={head}>
@@ -68,13 +105,15 @@ function RepoCard({ ctx, repo, harnessItem, drawerOpen, onDrawer }: RepoCardProp
       <HarnessBadge key="trust" repo={repo} item={harnessItem} />
       <div key="acts" className="fc2-repo-acts">
         <button key="h" type="button" className="fc2-btn fc2-btn--sm" data-action="harness-open" aria-expanded={drawerOpen ? 'true' : 'false'} onClick={() => onDrawer(!drawerOpen)}>{'Harness status'}</button>
-        <button key="e" type="button" className="fc2-btn fc2-btn--sm" data-action="edit-policy" aria-expanded={editing ? 'true' : 'false'} disabled={editing} onClick={() => setEditing(true)}>{'Edit policy'}</button>
+        <button key="e" type="button" className="fc2-btn fc2-btn--sm" data-action="edit-policy" aria-expanded={panel === 'policy' ? 'true' : 'false'} disabled={panel === 'policy'} onClick={() => open('policy')}>{'Edit policy'}</button>
+        <button key="r" type="button" className="fc2-btn fc2-btn--sm" data-action="reviewers-open" aria-expanded={panel === 'reviewers' ? 'true' : 'false'} onClick={() => open('reviewers')}>{'Specialist reviewers'}</button>
       </div>
     </header>
-    {editing
-      ? <RepoPolicyEditor key="body" ctx={ctx} repo={repo} name={name} onClose={() => setEditing(false)} />
-      : <PolicyList key="body" fields={repo} level="repo" />}
+    {panel === 'policy'
+      ? <RepoPolicyEditor key="body" ctx={ctx} repo={repo} name={name} onClose={closed} closeRef={closerRef} />
+      : <PolicyList key="body" fields={repo} level="repo" extra={reviewers ? <ReviewerSummary repo={repo} /> : null} />}
     {drawerOpen ? <HarnessDrawer key="drawer" ctx={ctx} repo={repo} name={name} onClose={() => onDrawer(false)} /> : null}
+    {panel === 'reviewers' ? <ReviewersDrawer key="reviewers" ctx={ctx} slug={repo.slug} name={name} onClose={closed} closeRef={closerRef} /> : null}
   </article>
 }
 
@@ -111,11 +150,12 @@ export function ReposList({ ctx, drawer, onDrawer, onPolicy }: ReposListProps) {
   const { query, paused } = useV2Query<ReposResponse>(ctx, { queryKey: REPOS_KEY, queryFn: () => getRepos(ctx) })
   const inbox = useGlobalInbox(ctx).inbox.data?.items ?? []
   const harnessItem = (slug: string) => inbox.find(i => i.kind === 'approve_harness' && i.repo === slug)
+  const reviewers = hasCapability(useStatusQuery(ctx).status.data, CAPABILITY)
   return <div className="fc2-repos">
     <ScreenState key="list" query={query} paused={paused} isEmpty={d => d.repos.length === 0} empty="No repositories are registered yet.">
       {data => [
         <DefaultsLine key="defaults" data={data} onPolicy={onPolicy} />,
-        ...data.repos.map(r => <RepoCard key={r.slug} ctx={ctx} repo={r} harnessItem={harnessItem(r.slug)} drawerOpen={drawer === r.slug} onDrawer={open => onDrawer(open ? r.slug : null)} />),
+        ...data.repos.map(r => <RepoCard key={r.slug} ctx={ctx} repo={r} harnessItem={harnessItem(r.slug)} drawerOpen={drawer === r.slug} onDrawer={open => onDrawer(open ? r.slug : null)} reviewers={reviewers} />),
       ]}
     </ScreenState>
     <AddRepo key="add" ctx={ctx} />

@@ -1,12 +1,13 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
-import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
 import { patchRepo } from '../../api/repos'
 import type { RepoPatchValue } from '../../api/repos'
 import { usePendingLocks } from '../../api/locks'
 import { host, useQueryClient, useState } from '../../api/runtime'
 import { parseV2Error, v2Key } from '../../api/v2'
-import { plural } from '../../pure/formatters'
 import type { PolicyFieldV2, RepoV2 } from '../../types/api.generated'
+import { GuardBar, SaveBar, closeOnEscape, useCloseFor, useGuardedClose } from './EditorBars'
+import type { CloseRequest } from './EditorBars'
 import { POLICY_FIELDS, fmtPolicyValue, servedPolicyFields } from './policyFields'
 import type { PolicyFieldSpec, PolicyKey } from './policyFields'
 
@@ -84,63 +85,40 @@ function FieldControl({ slug, spec, field, value, dirty, onChange }: { slug: str
   </div>
 }
 
-function GuardBar({ count, onKeep, onDiscard }: { count: number; onKeep: () => void; onDiscard: () => void }) {
-  return <div className="fc2-savebar" role="alertdialog" aria-label="Discard changes?" data-guard="true">
-    <span key="t" className="fc2-savebar-t">{`Discard ${plural(count, 'unsaved change', 'unsaved changes')}?`}</span>
-    <button key="k" type="button" className="fc2-btn fc2-btn--sm" data-action="keep-editing" onClick={onKeep}>{'Keep editing'}</button>
-    <button key="d" type="button" className="fc2-btn fc2-btn--sm" data-action="discard" onClick={onDiscard}>{'Discard'}</button>
-  </div>
-}
-
-function SaveBar({ count, saving, onClose }: { count: number; saving: boolean; onClose: () => void }) {
-  return <div className="fc2-savebar">
-    <span key="t" className="fc2-savebar-t" aria-live="polite">{count > 0 ? plural(count, 'unsaved change', 'unsaved changes') : 'No changes yet'}</span>
-    <button key="c" type="button" className="fc2-btn fc2-btn--sm" data-action="close-editor" disabled={saving} onClick={onClose}>{count > 0 ? 'Cancel' : 'Close'}</button>
-    <button key="s" type="submit" className="fc2-btn fc2-btn--sm fc2-btn--pri" data-action="save-policy" disabled={saving || count === 0} aria-busy={saving ? 'true' : 'false'}>
-      {saving ? 'Saving…' : 'Save policy'}
-    </button>
-  </div>
-}
-
 /** One `FieldControl` per served policy field: the user's edit, else the live choice; an edit hides the guard. */
-function fieldControls(repo: RepoV2, edits: RepoEdits, setEdits: (update: (prev: RepoEdits) => RepoEdits) => void, setGuard: (open: boolean) => void) {
+function fieldControls(repo: RepoV2, edits: RepoEdits, setEdits: (update: (prev: RepoEdits) => RepoEdits) => void, keepEditing: () => void) {
   return servedPolicyFields(repo).map(([spec, field]) => {
     const live = liveChoice(spec, field)
     const value = edits[spec.key] ?? live
     return <FieldControl key={spec.key} slug={repo.slug} spec={spec} field={field} value={value} dirty={spec.key in edits} onChange={v => {
       setEdits(prev => applyEdit(prev, spec.key, v, live))
-      setGuard(false)
+      keepEditing()
     }} />
   })
-}
-
-/** A form keydown handler that consumes Escape (default and propagation) and runs `close`. */
-function closeOnEscape(close: () => void): (e: KeyboardEvent<HTMLFormElement>) => void {
-  return (e: KeyboardEvent<HTMLFormElement>) => {
-    if (e.key !== 'Escape') return
-    e.preventDefault()
-    e.stopPropagation()
-    close()
-  }
 }
 
 /**
  * Per-repository policy editor. Untouched fields always show the live (possibly refreshed) snapshot; edited
  * fields keep the user's choice across background refreshes. Save PATCHes only the edited fields.
  */
-export function RepoPolicyEditor({ ctx, repo, name, onClose }: { ctx: PluginContext; repo: RepoV2; name: string; onClose: () => void }) {
+export interface RepoPolicyEditorProps {
+  readonly ctx: PluginContext
+  readonly repo: RepoV2
+  readonly name: string
+  readonly onClose: () => void
+  /** Receives this editor's close (it asks first when a draft would be dropped), for the card's other buttons. */
+  readonly closeRef?: { current: CloseRequest | null } | undefined
+}
+
+export function RepoPolicyEditor({ ctx, repo, name, onClose, closeRef }: RepoPolicyEditorProps) {
   const client = useQueryClient()
   const [edits, setEdits] = useState<RepoEdits>({})
-  const [guard, setGuard] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const locks = usePendingLocks(ctx, 'repo-policy')
   const saving = locks.has(repo.slug)
   const count = Object.keys(edits).length
-  const close = () => {
-    if (saving) return
-    if (count > 0) setGuard(true)
-    else onClose()
-  }
+  const guarded = useGuardedClose(count, saving, onClose)
+  useCloseFor(closeRef, guarded.close)
   const save = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (count === 0) return
@@ -164,14 +142,14 @@ export function RepoPolicyEditor({ ctx, repo, name, onClose }: { ctx: PluginCont
     setEdits({})
     onClose()
   }
-  const onKeyDown = closeOnEscape(close)
+  const onKeyDown = closeOnEscape(() => guarded.close())
   return <form className="fc2-drawer fc2-editor" data-editor={repo.slug} aria-label={`Edit policy for ${name}`} aria-busy={saving ? 'true' : 'false'} noValidate onSubmit={e => { void save(e) }} onKeyDown={onKeyDown}>
     <fieldset key="f" className="fc2-form-grid" disabled={saving}>
-      {fieldControls(repo, edits, setEdits, setGuard)}
+      {fieldControls(repo, edits, setEdits, guarded.keep)}
     </fieldset>
     {error === null ? null : <p key="e" className="fc2-err" role="alert">{error}</p>}
-    {guard && count > 0
-      ? <GuardBar key="bar" count={count} onKeep={() => setGuard(false)} onDiscard={() => { setEdits({}); setGuard(false); onClose() }} />
-      : <SaveBar key="bar" count={count} saving={saving} onClose={close} />}
+    {guarded.guard
+      ? <GuardBar key="bar" count={count} onKeep={guarded.keep} onDiscard={guarded.discard} />
+      : <SaveBar key="bar" count={count} saving={saving} onClose={() => guarded.close()} label="Save policy" action="save-policy" />}
   </form>
 }

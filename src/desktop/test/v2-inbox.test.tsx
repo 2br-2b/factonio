@@ -206,6 +206,24 @@ describe('Work tab: gates', () => {
     expect(links(open(AUDIT_LOOSE.id))).toEqual([['View in the Ledger', '/factonio?tab=ledger&preset=flagged']])
   })
 
+  test('a specialist rejection gate: served kind, sentence and context, its countersign the one filled control, Open in the Inspector', () => {
+    const sign = action({ kind: 'countersign_specialists', label: 'Countersign 1 specialist review', consequence_label: 'Accepts the failing required specialist reviews (sdk-compat) of change 42.',
+      endpoint: '/countersign', pins: { repo: 'acme-api', change_id: 42, expected_head_sha: 'a'.repeat(40), specialist_reviewer_ids: ['sdk-compat'], policy_revision: 'b'.repeat(64), base_branch: 'main' },
+      inputs: [{ name: 'why', label: 'Why', type: 'multiline', required: true, max_length: 4000 }], confirmation: 'confirm', accepts_idempotency_key: true })
+    const SPECIALIST = item({ id: 'specialist_rejection-0000000000000009', kind: 'specialist_rejection', title: 'Retry budget', sentence: 'A required specialist reviewer rejected this unit or was inconclusive; countersign the failing reviews or fix the Change.',
+      context: 'SDK compatibility rejected this Change.', actions: [sign] })
+    seen = []
+    const taxonomy = { ...TAXONOMY, inbox_kinds: [...TAXONOMY.inbox_kinds, { code: 'specialist_rejection', label: 'Specialist rejection' }] }
+    env.queryData = { v2: (o: Opts) => ({ status: ok(statusOf()), taxonomy: ok(taxonomy), inbox: ok(inboxOf([SPECIALIST])) } as Record<string, QueryResult>)[String(o.queryKey[2])] ?? LOADING }
+    const tree = at(mountArea('page'), `#/factonio?tab=work&item=${SPECIALIST.id}`)
+    const g = gate(tree)
+    expect([g.props['data-kind'], normText(get(g, hasCls('fc2-iv-meta'))), normText(get(g, byAttr('data-part', 'sentence'))), normText(get(g, hasCls('fc2-item-context')))])
+      .toEqual(['specialist_rejection', 'Specialist rejection · acme-api · 5m ago', SPECIALIST.sentence, 'SDK compatibility rejected this Change.'])
+    expect([findAll(g, hasCls('fc2-act')).map(h => h.node.props['data-kind']), get(g, hasCls('fc2-item-act')).props['data-emphasis']]).toEqual([['countersign_specialists'], 'primary'])
+    expect(links(g)).toEqual([['Open in the Inspector', `/factonio?tab=work&ws=${WS}&unit=pr%3A42`]])
+    expect(normText(get(list(tree), byAttr('data-section', 'needs-you')))).toContain('Retry budget')
+  })
+
   test('an older backend\'s blocked card: the missing-context notice, its served message start and one generic draft naming the card', async () => {
     v2Env(ok(inboxOf([REPLY, REPLY_2, LAND])))
     const hash = `#/factonio?tab=work&item=${REPLY.id}`

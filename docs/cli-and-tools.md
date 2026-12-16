@@ -178,6 +178,9 @@ A zero-build Hermes Desktop UI (`desktop/plugin.js`) uses only public `@hermes/p
 
 The `/factonio` page has four tabs: **Work**, **Ledger**, **Insights** and **Settings**. The [Manual](https://factonio.omnim.ai/docs/guides/desktop-ui/#insights) describes them.
 
+- The Unit Inspector shows **Specialist reviews** apart from Code Check, Behavior Check and the Verification Panel. It prints each reviewer's served status, Verdict, model, reason, findings and next action, with earlier rounds under the head they reviewed.
+- Its only controls are the served `countersign_specialists` or `revoke_countersign` action. A needs-you `specialist_rejection` gate leads to the section with **Go to Specialist reviews**.
+
 ### Inline repository settings editor
 
 **Settings** (`/factonio?tab=settings`, legacy `?tab=repos`) shows one card per Repository (from `GET /v2/repos`). The [Manual](https://factonio.omnim.ai/docs/guides/desktop-ui/#settings) explains it.
@@ -187,6 +190,10 @@ The `/factonio` page has four tabs: **Work**, **Ledger**, **Insights** and **Set
 - `PATCH /repos/{slug}` sends only changed fields. Background refreshes keep edits, and closing with unsaved ones asks first.
 - **Harness status** (`?repo=<slug>&harness=1`) is a read-only drawer (approval, live vs approved digest, commands, diff, approve / revoke) that sends no request on open.
 - **Run audit** adds one `harness_audit` Ledger row.
+- **Specialist reviewers** opens a drawer from `GET /v2/repos/{slug}` to list, add, edit and remove reviewers, under the served current required revision. An ID is typed once and then fixed. It never shows together with **Edit policy**.
+- **Save reviewers** first lists every change, then sends one `PATCH /repos/{slug}` with the full list and the `policy_digest` it was edited from. The drawer then says whether the served required revision changed.
+- A draft stays bound to the policy it was edited from. If a refresh or a `409` shows the list changed elsewhere, the draft stays visible, including reviewers removed elsewhere. Saving waits until the owner applies the changes to the current list or discards them.
+- A read-only policy shows its served reason. Without the `specialist_reviewers` capability the drawer shows a notice and sends nothing.
 - **Factory policy & Doctor** (`?section=policy`, from `GET /v2/policy`) shows defaults, phase models, the Verification Panel, watchdog timings and the Doctor, read-only.
 - Settings → Plugins → Factonio renders it with a `Repositories ↗` link back.
 - `default_branch` and `generated_rebuild_command` are set with `hermes factonio update`.

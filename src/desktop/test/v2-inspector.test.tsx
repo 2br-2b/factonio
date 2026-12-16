@@ -1,12 +1,12 @@
 // The Work tab's workstreams and the routed Unit Inspector beside them: the 5-status seg (taxonomy labels, served
 // counts), repo select and keyset "Load more" without duplicates; workstream cards with unit spines (no need lines,
 // DESIGN V4); the Inspector's breadcrumb, header, stepper, all five stage panels with their served stage actions, merged
-// recap, rounds history, server-filtered unit decisions, an investigation's report, the sticky owner bar (V3),
+// recap, the served Specialist reviews section, rounds history, server-filtered unit decisions, an investigation's report, the sticky owner bar (V3),
 // not-found states and the throttled POST /v2/refresh {workstream}.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import type { UseQueryOptions } from '@hermes/plugin-sdk'
 import type { HostNode, Mounted, QueryResult } from './harness'
-import { atLocation, byAttr, env, find, findAll, fire, get, hasCls, keydown, mountArea, normText, tick } from './harness'
+import { atLocation, byAttr, env, find, findAll, fire, get, hasCls, keydown, mountArea, must, normText, tick } from './harness'
 
 type Opts = UseQueryOptions<unknown>
 type Rec = Record<string, unknown>
@@ -677,6 +677,142 @@ describe('Unit Inspector', () => {
     at(off, INSPECT)
     await tick()
     expect(off.posts()).toEqual([])
+  })
+})
+
+// --- Specialist reviews (#471) ---------------------------------------------------------------------------------
+
+const HEAD_A = '4c1d9e27a0b35f6e8d21c0a947be3315f2d6a8c4'
+const HEAD_B = '9e07b51c3d48a2f17b6059ce4d1a8f03e7c2b596'
+const REV = '3fa94c18e7b2d05a6c4f19b83e7d2a10c5f6b9e847d3a2c1b0f9e8d7c6b5a493'
+const SR_CAPS = [...CAPS, 'specialist_reviewers']
+const reviewer = (id: string, name: string, role: string, state: string, label: string, tone: string, over: Rec = {}) => ({
+  id, name, role, state, label, tone, verdict: null, reason: null, findings: [], model: { provider: 'anthropic', model: 'claude-sonnet-4-5', reasoning_effort: null, source: 'inherit:global' },
+  card_id: null, head_sha: HEAD_A, brief_sha256: `${id.slice(0, 2)}${'0'.repeat(62)}`, action: null, ...over,
+})
+const SDK_REJECT = reviewer('sdk-compat', 'SDK compatibility', 'required', 'reject', 'Rejected', 'bad', {
+  verdict: 'reject', card_id: 't_8c41f0a2', reason: 'A public method was removed without a deprecation entry.',
+  findings: ['LegacyClient.fetch_all() is gone; the base branch exports it.', '<b>CHANGELOG.md</b> has no deprecation entry.'], action: 'Countersign it as an intended break, or restore the method and verify again.',
+})
+const MAINT_RUNNING = reviewer('maintainability', 'Maintainability', 'advisory', 'pending', 'Running', 'info', { card_id: 't_b7e2d915', model: { provider: 'openai', model: 'gpt-5.1-codex', reasoning_effort: null, source: 'specialist:maintainability' } })
+const WHY = { name: 'why', label: 'Why', type: 'multiline', required: true, max_length: 4000 }
+const SR_PINS = { repo: 'acme-api', change_id: 42, expected_head_sha: HEAD_A, specialist_reviewer_ids: ['sdk-compat'], policy_revision: REV, base_branch: 'main' }
+const COUNTERSIGN_SR = action({ kind: 'countersign_specialists', label: 'Countersign 1 specialist review', consequence_label: 'Accepts the failing required specialist reviews (sdk-compat) of change 42.', endpoint: '/countersign', pins: SR_PINS, inputs: [WHY], confirmation: 'confirm', accepts_idempotency_key: true })
+const roundOf = (index: number | null, head: string | null) => ({ id: `d_r${String(index)}`, index, ts: null, head_sha: head, base_branch: 'main', policy_revision: REV, pr_number: 42, branch: null, workstream: WS, rostered: true })
+const review = (over: Rec = {}) => ({
+  state: 'blocked', label: 'Blocked', tone: 'bad', reason: 'SDK compatibility rejected this Change.', policy_revision: REV, head_sha: HEAD_A, base_branch: 'main',
+  round: roundOf(2, HEAD_A), countersignable: true, failing_reviewer_ids: ['sdk-compat'], countersign_id: null, reviewers: [SDK_REJECT, MAINT_RUNNING], history: [], actions: [COUNTERSIGN_SR], ...over,
+})
+const SR_ITEM = { id: 'specialist_rejection-1', kind: 'specialist_rejection', needs_you: true, title: 'Retry budget', sentence: 'A required specialist reviewer rejected this unit or was inconclusive; countersign the failing reviews or fix the Change.',
+  context: 'SDK compatibility rejected this Change.', workstream: WS, unit_key: 'pr:42', repo: 'acme-api', card_id: null, created_ms: null, deep_link: '', actions: [COUNTERSIGN_SR] }
+
+describe('Unit Inspector: Specialist reviews', () => {
+  const envSr = (rv: unknown, { caps = SR_CAPS, items = [] as unknown[], unit = {} as Rec } = {}) => v2Env({
+    workstream: ok(detailOf({ units: [{ ...UNIT, actions: [], specialist_review: rv, ...unit }, MERGED] })), trail: ok(TRAIL), inbox: ok({ ...INBOX, items }),
+  }, caps)
+  const open = (m = mountArea('page')) => at(m, `${INSPECT}&unit=pr%3A42`)
+  const section = (tree: unknown) => find(tree, byAttr('data-section', 'specialist-reviews'))?.node ?? null
+  const rows = (n: HostNode) => findAll(n, hasCls('fc2-sr')).map(h => h.node)
+  const head = (r: HostNode) => normText(get(r, hasCls('fc2-card')))
+
+  test('its own section after the stage panel and before History; the AI Verification panel lists no specialist', () => {
+    envSr(review())
+    const tree = open()
+    const sec = must(section(tree))
+    expect([sec.props['aria-labelledby'], normText(get(sec, hasCls('fc2-sec-head')))]).toEqual(['fc2-sr-h', 'Specialist reviews separate from Code Check, Behavior Check and the Verification Panel'])
+    const all = findAll(tree, () => true).map(h => h.node)
+    const order = [hasCls('fc2-stage-panel'), byAttr('data-section', 'specialist-reviews'), byAttr('data-section', 'history')].map(p => all.findIndex(p))
+    expect(order.every((i, k) => i >= 0 && (k === 0 || i > (order[k - 1] ?? -1)))).toBe(true)
+    const ai = get(at(mountArea('page'), `${INSPECT}&unit=pr%3A42&stage=ai_verification`), n => n.props['id'] === 'fc2-stage-panel')
+    expect(normText(ai)).not.toContain('SDK compatibility')
+  })
+
+  test('state badge and sentence, round · head · required revision, then one row per reviewer as served', () => {
+    envSr(review())
+    const sec = must(section(open()))
+    const state = get(sec, hasCls('fc2-sr-state'))
+    expect([get(state, hasCls('fc2-badge')).props['data-tone'], normText(state)]).toEqual(['bad', 'Blocked SDK compatibility rejected this Change.'])
+    expect(normText(get(sec, hasCls('fc2-facts')))).toBe('Round 2 head 4c1d9e27a0b3 required revision 3fa94c18e7b2')
+    const [sdk, maint] = rows(sec)
+    expect([head(must(sdk)), head(must(maint))]).toEqual(['Rejected SDK compatibility required anthropic · claude-sonnet-4-5', 'Running Maintainability advisory openai · gpt-5.1-codex'])
+    expect([get(must(sdk), hasCls('fc2-card-status')).props['data-tone'], find(must(maint), byAttr('data-glyph', 'spinner')) !== null]).toEqual(['bad', true])
+    const findings = get(must(sdk), hasCls('fc2-sr-findings'))
+    expect([findings.props['aria-label'], findAll(findings, n => n.type === 'li').map(h => normText(h.node))]).toEqual(['Findings of SDK compatibility', ['LegacyClient.fetch_all() is gone; the base branch exports it.', '<b>CHANGELOG.md</b> has no deprecation entry.']])
+    expect([normText(get(must(sdk), hasCls('fc2-sr-reason'))), normText(get(must(sdk), hasCls('fc2-sr-next')))]).toEqual([String(SDK_REJECT['reason']), String(SDK_REJECT['action'])])
+  })
+
+  test('Details opens the ID, Card, head and brief digest; a verdict that differs from the status shows as a chip', () => {
+    envSr(review({ reviewers: [reviewer('sdk-compat', 'SDK compatibility', 'required', 'stale', 'Stale', 'warn', { verdict: 'pass', card_id: 't_8c41f0a2', action: 'Run a full Verify on this head.' })], actions: [], countersignable: false }))
+    const m = mountArea('page')
+    let tree = open(m)
+    const row = must(rows(must(section(tree)))[0])
+    expect([normText(get(row, byAttr('data-chip', 'verdict'))), normText(get(row, hasCls('fc2-sr-next')))]).toEqual(['pass', 'Run a full Verify on this head.'])
+    fire(find(row, hasCls('fc2-disc-btn')))
+    tree = open(m)
+    expect(normText(get(must(section(tree)), hasCls('fc2-kv')))).toBe(`ID sdk-compat Card t_8c41f0a2 Head 4c1d9e27a0b3 Brief digest sd0000000000`)
+    expect(find(must(section(tree)), hasCls('fc2-act'))).toBeNull()
+  })
+
+  test('the served countersign is the one filled control: it requires Why and posts the served pins', async () => {
+    envSr(review())
+    const m = mountArea('page', { rest: () => ({ ok: true }) })
+    let tree = open(m)
+    const acts = get(must(section(tree)), hasCls('fc2-sr-acts'))
+    expect([get(acts, hasCls('fc2-acts')).props['data-emphasis'], findAll(acts, hasCls('fc2-act')).map(h => h.node.props['data-kind'])]).toEqual(['primary', ['countersign_specialists']])
+    fire(find(acts, byAttr('data-action', 'open-confirm')))
+    tree = open(m)
+    fire(find(must(section(tree)), byAttr('data-action', 'confirm')))
+    await tick()
+    tree = open(m)
+    const signs = () => m.posts().filter(p => p.path === '/countersign')
+    expect([signs(), normText(get(must(section(tree)), byAttr('role', 'alert')))]).toEqual([[], 'Why is required.'])
+    ;(get(must(section(tree)), byAttr('name', 'why')).props['onChange'] as (e: unknown) => void)({ target: { value: 'Intended break.' } })
+    tree = open(m)
+    fire(find(must(section(tree)), byAttr('data-action', 'confirm')))
+    await tick()
+    const sent: unknown[] = signs().map(p => [p.path, { ...(p.opts?.body as Rec), idempotency_key: 'k' }])
+    expect(sent).toEqual([['/countersign', { ...SR_PINS, why: 'Intended break.', confirmed: true, idempotency_key: 'k' }]])
+  })
+
+  test('countersigned: the record line and the served Revoke countersign, never a countersign', () => {
+    const revoke = action({ kind: 'revoke_countersign', label: 'Revoke countersign', endpoint: '/countersign', pins: { repo: 'acme-api', change_id: 42, revoke: 'd_5e2a91c07b3f' }, inputs: [WHY], confirmation: 'confirm' })
+    envSr(review({ state: 'countersigned', label: 'Countersigned', tone: 'info', countersignable: false, countersign_id: 'd_5e2a91c07b3f', actions: [revoke] }))
+    const sec = must(section(open()))
+    expect(normText(get(sec, byAttr('data-countersign', 'd_5e2a91c07b3f')))).toBe('Countersigned by the owner · record d_5e2a91c07b3f')
+    expect([findAll(sec, hasCls('fc2-act')).map(h => h.node.props['data-kind']), get(sec, hasCls('fc2-acts')).props['data-emphasis']]).toEqual([['revoke_countersign'], undefined])
+  })
+
+  test('a late result sits under the round and head it reviewed, never among the current rows; no round reads No round', () => {
+    const late = reviewer('maintainability', 'Maintainability', 'advisory', 'reject', 'Rejected', 'bad', { verdict: 'reject', reason: 'The retry loop is duplicated.' })
+    envSr(review({ round: roundOf(3, HEAD_B), head_sha: HEAD_B, actions: [], reviewers: [{ ...MAINT_RUNNING, head_sha: HEAD_B }], history: [{ ...roundOf(2, HEAD_A), reviewers: [late] }] }))
+    const sec = must(section(open()))
+    expect(rows(get(sec, hasCls('fc2-sr-list'))).map(head)).toEqual(['Running Maintainability advisory openai · gpt-5.1-codex'])
+    const past = get(sec, hasCls('fc2-sr-round'))
+    expect([normText(get(past, n => n.type === 'h4')), rows(past).map(r => normText(get(r, hasCls('fc2-sr-reason'))))]).toEqual(['Earlier round 2 · head 4c1d9e27a0b3 · not the current head', ['The retry loop is duplicated.']])
+    envSr(review({ round: null, actions: [], countersignable: false }))
+    expect(normText(get(must(section(open())), hasCls('fc2-facts')))).toBe('No round required revision 3fa94c18e7b2')
+  })
+
+  test('a needs-you specialist rejection: the owner block shows the served sentence and Go to Specialist reviews, no second control', () => {
+    envSr(review(), { items: [SR_ITEM] })
+    const m = mountArea('page')
+    let tree = open(m)
+    const block = get(tree, byAttr('aria-label', 'Owner action'))
+    expect([block.props['data-lane'], normText(block), findAll(block, hasCls('fc2-act'))]).toEqual(['needs_you', `${SR_ITEM.sentence} Go to Specialist reviews`, []])
+    env.scrolls.length = 0
+    fire(find(block, byAttr('data-action', 'open-specialist-reviews')))
+    tree = open(m)
+    expect([env.scrolls.at(-1), m.focusLog.at(-1)]).toEqual(['fc2-sr', 'fc2-sr'])
+    // Running reviews alone are no needs-you item: the block stays calm.
+    envSr(review({ state: 'blocked', reviewers: [MAINT_RUNNING], actions: [], countersignable: false }), { unit: { tone: 'info', badge: 'Verifying' } })
+    expect(normText(get(open(), hasCls('fc2-insp-calm')))).toBe('Nothing needed from you')
+  })
+
+  test('nothing applies (null review) or an older backend: no section', () => {
+    envSr(null)
+    expect(section(open())).toBeNull()
+    envSr(review(), { caps: CAPS })
+    expect(section(open())).toBeNull()
   })
 })
 

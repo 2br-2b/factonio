@@ -1,12 +1,13 @@
 // The Settings tab (was Repositories & policy) on /v2: repo cards with served policy sources, the read-only harness drawer
 // (zero requests on open, served approve / revoke actions, a separate Run audit), the repo policy editor
 // (minimal PATCH, dirty fields kept across a background refresh, the discard guard), Factory policy & Doctor,
-// the capability gate and Settings → Plugins → Factonio rendering the same policy section. No JSX: this module loads before the harness mocks it.
+// the capability gate, the Specialist reviewers drawer (draft, confirmation, one full-list PATCH, 409 / 422, read-only,
+// older backend) and Settings → Plugins → Factonio rendering the same policy section. No JSX: this module loads before the harness mocks it.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import type { UseQueryOptions } from '@hermes/plugin-sdk'
 import type { HostNode, Mounted, QueryResult, RestHandler } from './harness'
 import { byAttr, deferred, env, find, findAll, fire, get, hasCls, keydown, makeEvent, mountArea, must, normText, setLocation, tick } from './harness'
-import type { ActionV2, PolicyFieldV2, PolicyResponse, RepoV2, ReposResponse, TelemetryPolicyV2 } from '../types/api.generated'
+import type { ActionV2, PolicyFieldV2, PolicyResponse, RepoV2, ReposResponse, SpecialistPolicyReviewerV2, SpecialistPolicyV2, TelemetryPolicyV2 } from '../types/api.generated'
 
 // --- fixtures ------------------------------------------------------------------------------------------
 
@@ -65,10 +66,11 @@ const CAPS = ['v2_repos', 'v2_policy']
 const ok = (data: unknown): QueryResult => ({ data, isLoading: false, isError: false })
 const LOADING: QueryResult = { data: undefined, isLoading: true, isError: false }
 
-/** Answers `['factonio','v2',<entity>]` queries; the live feed stays off (no `v2_events`). */
+/** Answers `['factonio','v2',<entity>]` queries (`repos/<slug>` for one repository's detail); the live feed stays off (no `v2_events`). */
 function answer(over: Readonly<Record<string, QueryResult>> = {}, caps: readonly string[] = CAPS): void {
   const table: Record<string, QueryResult> = { status: ok({ capabilities: caps, attention: null }), repos: ok(REPOS), policy: ok(POLICY), ...over }
-  env.queryData = { v2: (o: UseQueryOptions<unknown>) => table[String(o.queryKey[2])] ?? LOADING }
+  const keyOf = (k: readonly unknown[]) => (k[2] === 'repos' && k.length > 3 ? `repos/${String(k[3])}` : String(k[2]))
+  env.queryData = { v2: (o: UseQueryOptions<unknown>) => table[keyOf(o.queryKey)] ?? LOADING }
 }
 
 /** The /factonio page at `#/factonio?tab=settings<query>`; `render()` re-renders under the live route. */
@@ -783,5 +785,431 @@ describe('Settings → Plugins → Factonio', () => {
     const tree = mountArea('settings').render()
     expect(normText(get(tree, byAttr('data-state', 'unsupported')))).toContain('Factory policy & Doctor needs a newer Factonio backend.')
     expect(get(get(tree, hasCls('fc2-repos-nav')), n => n.type === 'a').props['href']).toBe('/factonio?tab=settings')
+  })
+})
+
+// --- Specialist reviewers drawer ------------------------------------------------------------------------------
+
+const REV_1 = '3fa94c18e7b2d05a6c4f19b83e7d2a10c5f6b9e847d3a2c1b0f9e8d7c6b5a493'
+const REV_2 = '9b1e07a4c2d16f38a5b07c9e4d21f6a3b8c5d0e7f1a294b6c3d8e5f0a7b1c264'
+const INHERIT = { selection: 'inherit' as const, provider: null, model: null, reasoning_effort: null }
+const SDK_R: SpecialistPolicyReviewerV2 = {
+  id: 'sdk-compat', name: 'SDK compatibility', role: 'required', brief: 'Reject a removed public method <b>without</b> a deprecation entry.', brief_sha256: 'a1'.repeat(32),
+  model: INHERIT, resolved_model: { provider: 'anthropic', model: 'claude-sonnet-4-5', reasoning_effort: null, source: 'inherit:global' },
+}
+const MAINT_R: SpecialistPolicyReviewerV2 = {
+  id: 'maintainability', name: 'Maintainability', role: 'advisory', brief: 'Flag duplicated helpers.', brief_sha256: 'b2'.repeat(32),
+  model: { selection: 'chosen', provider: 'openai', model: 'gpt-5.1-codex', reasoning_effort: 'medium' },
+  resolved_model: { provider: 'openai', model: 'gpt-5.1-codex', reasoning_effort: 'medium', source: 'specialist:maintainability' },
+}
+const SP_POLICY: SpecialistPolicyV2 = { valid: true, error: null, policy_digest: 'pd-1', required_policy_revision: REV_1, editable: true, edit_disabled_reason: null, reviewers: [SDK_R, MAINT_R] }
+const SUMMARY = { required_count: 1, advisory_count: 1, required_policy_revision: REV_1, valid: true }
+const RV_CAPS = [...CAPS, 'specialist_reviewers']
+const SDK_BODY = { id: 'sdk-compat', name: 'SDK compatibility', role: 'required', brief: SDK_R.brief, model: null }
+const MAINT_BODY = { id: 'maintainability', name: 'Maintainability', role: 'advisory', brief: 'Flag duplicated helpers.', model: { provider: 'openai', model: 'gpt-5.1-codex', reasoning_effort: 'medium' } }
+
+/** The repos list with acme-api's served summary and its detail with the full policy (`policy` overrides it). */
+function answerReviewers(policy: Partial<SpecialistPolicyV2> = {}, over: Readonly<Record<string, QueryResult>> = {}, caps: readonly string[] = RV_CAPS): void {
+  const api = { ...API, specialist_policy_summary: SUMMARY }
+  answer({ repos: ok({ ...REPOS, repos: [api, WEB] }), 'repos/acme-api': ok({ ...api, specialist_policy: { ...SP_POLICY, ...policy } }), ...over }, caps)
+}
+
+const rvDrawer = (tree: unknown): HostNode => get(tree, byAttr('data-drawer', 'reviewers'), 'reviewers drawer')
+const rvForm = (tree: unknown): HostNode => get(rvDrawer(tree), n => n.type === 'form', 'reviewers form')
+const rvRows = (tree: unknown) => findAll(rvDrawer(tree), hasCls('fc2-rv')).map(h => [h.node.props['data-reviewer'], h.node.props['data-draft'] ?? null, normText(get(h.node, hasCls('fc2-rv-head')))])
+const rvRow = (tree: unknown, id: string): HostNode => get(rvDrawer(tree), n => hasCls('fc2-rv')(n) && n.props['data-reviewer'] === id, `row ${id}`)
+const rvBtn = (tree: unknown, action: string, within?: HostNode): HostNode => get(within ?? rvDrawer(tree), byAttr('data-action', action), action)
+const rvField = (tree: unknown, name: string): HostNode => get(rvDrawer(tree), n => ['input', 'select', 'textarea'].includes(String(n.type)) && n.props['name'] === name, name)
+const rvType = (m: { render: () => unknown }, name: string, value: string) => (rvField(m.render(), name).props['onChange'] as (e: unknown) => void)({ target: { value } })
+const rvClick = (m: { render: () => unknown }, action: string, within?: (t: unknown) => HostNode) => { const t = m.render(); click(t, rvBtn(t, action, within?.(t))) }
+const rvErrors = (tree: unknown) => findAll(rvDrawer(tree), n => hasCls('fc2-err')(n) && typeof n.props['id'] === 'string').map(h => normText(h.node))
+const conflictText = (tree: unknown) => normText(get(rvDrawer(tree), byAttr('data-conflict', 'true')))
+const savebar = (tree: unknown) => normText(get(rvDrawer(tree), hasCls('fc2-savebar')))
+
+async function rvSubmit(m: { render: () => unknown }): Promise<unknown> {
+  ;(rvForm(m.render()).props['onSubmit'] as (e: unknown) => void)(makeEvent())
+  await tick()
+  await tick()
+  return m.render()
+}
+
+/** The Settings tab with acme-api's reviewers drawer open. */
+function openReviewers(rest?: RestHandler, policy: Partial<SpecialistPolicyV2> = {}) {
+  answerReviewers(policy)
+  const m = mountRepos('', rest)
+  const tree = m.tree()
+  click(tree, get(card(tree, 'acme-api'), byAttr('data-action', 'reviewers-open')))
+  return m
+}
+
+/** Add a filled reviewer and close its form. */
+function addLicence(m: { render: () => unknown }) {
+  rvClick(m, 'add-reviewer')
+  rvType(m, 'id', 'license-audit')
+  rvType(m, 'name', 'Licence audit')
+  rvType(m, 'role', 'required')
+  rvType(m, 'brief', 'Reject a dependency outside docs/licences.md.')
+  rvClick(m, 'done-reviewer')
+}
+
+describe('Specialist reviewers (GET /v2/repos/{slug}, PATCH /repos/{slug})', () => {
+  test('the card summary is the served counts, None, or Invalid · blocking Verify; hidden on an older backend', () => {
+    answerReviewers()
+    const pol = (t: unknown) => polText(t, 'acme-api')['specialist_reviewers']
+    expect(pol(mountRepos().tree())).toBe('1 required · 1 advisory Required revision 3fa94c18e7b2')
+    const withSummary = (s: unknown, caps = RV_CAPS) => { answer({ repos: ok({ ...REPOS, repos: [{ ...API, specialist_policy_summary: s }, WEB] }) }, caps); return pol(mountRepos().tree()) }
+    expect(withSummary({ ...SUMMARY, required_count: 0, advisory_count: 0, required_policy_revision: null })).toBe('None')
+    expect(withSummary({ ...SUMMARY, required_count: 0, advisory_count: 0, valid: false })).toBe('Invalid · blocking Verify')
+    expect([withSummary(null), withSummary(SUMMARY, CAPS)]).toEqual([undefined, undefined])
+  })
+
+  test('opening the drawer only reads; rows show name, ID, role, served model and the brief as text', () => {
+    const m = openReviewers()
+    const tree = m.render()
+    expect([rvDrawer(tree).props['aria-label'], btn(get(tree, byAttr('data-slug', 'acme-api')), 'reviewers-open').props['aria-expanded']]).toEqual(['Specialist reviewers of acme/api', 'true'])
+    expect(rvRows(tree)).toEqual([
+      ['sdk-compat', null, 'SDK compatibility sdk-compat required Code Check model · claude-sonnet-4-5 Edit Remove'],
+      ['maintainability', null, 'Maintainability maintainability advisory openai · gpt-5.1-codex · effort medium Edit Remove'],
+    ])
+    const brief = get(rvRow(tree, 'sdk-compat'), hasCls('fc2-rv-brief'))
+    expect([normText(brief), brief.props['data-clamp']]).toEqual([SDK_R.brief, 'true'])
+    expect(rvBtn(tree, 'edit-reviewer', rvRow(tree, 'sdk-compat')).props['aria-label']).toBe('Edit SDK compatibility')
+    expect([savebar(tree), rvBtn(tree, 'save-reviewers').props['disabled']]).toEqual(['No changes yet Close Save reviewers', true])
+    expect(env.queries.some(q => q.key.join('/') === 'factonio/v2/repos/acme-api')).toBe(true)
+    rvClick(m, 'close-editor')
+    expect([find(m.render(), byAttr('data-drawer', 'reviewers')), m.rests]).toEqual([null, []])
+  })
+
+  test('Add: ID typed once, Inherit names the served Code Check model, empty fields refuse Done, a chosen model needs a name', () => {
+    const m = openReviewers()
+    rvClick(m, 'add-reviewer')
+    let tree = m.render()
+    expect(findAll(get(rvDrawer(tree), hasCls('fc2-rv-form')), n => n.type === 'label').map(h => normText(h.node))).toEqual(['ID', 'Name', 'Role', 'Model', 'Brief'])
+    expect(findAll(rvField(tree, 'selection'), n => n.type === 'option').map(h => normText(h.node))).toEqual(['Inherit (Code Check: claude-sonnet-4-5)', 'Choose a model'])
+    expect(m.focusLog.at(-1)).toBe(String(rvField(tree, 'id').props['id']))
+    rvClick(m, 'done-reviewer')
+    tree = m.render()
+    expect(rvErrors(tree)).toEqual(['ID is required.', 'Name is required.', 'Brief is required.'])
+    expect(rvField(tree, 'id').props['aria-invalid']).toBe('true')
+    rvType(m, 'selection', 'chosen')
+    tree = m.render()
+    expect(findAll(get(rvDrawer(tree), hasCls('fc2-rv-form')), n => n.type === 'label').map(h => normText(h.node))).toEqual(['ID', 'Name', 'Role', 'Model', 'Provider (optional)', 'Model name', 'Reasoning effort (optional)', 'Brief'])
+    expect(findAll(rvField(tree, 'effort'), n => n.type === 'option').map(h => h.node.props['value'])).toEqual(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+    for (const [k, v] of [['id', 'license-audit'], ['name', 'Licence audit'], ['brief', 'Licences.']] as const) rvType(m, k, v)
+    rvClick(m, 'done-reviewer')
+    expect(rvErrors(m.render())).toEqual(['Model name is required.'])
+    rvType(m, 'model', 'gpt-5')
+    rvClick(m, 'done-reviewer')
+    tree = m.render()
+    expect(rvRows(tree).at(-1)).toEqual(['new:1', 'new', 'Licence audit · new license-audit advisory gpt-5 Edit Remove'])
+    expect([savebar(tree), m.rests]).toEqual(['1 unsaved change Cancel Save reviewers', []])
+    rvClick(m, 'remove-reviewer', t => rvRow(t, 'new:1'))
+    expect([rvRows(m.render()).length, savebar(m.render())]).toEqual([2, 'No changes yet Close Save reviewers'])
+  })
+
+  test('Edit keeps the ID fixed and marks changed fields; Remove strikes a row until Undo; editing back drops the change', () => {
+    const m = openReviewers()
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'maintainability'))
+    let tree = m.render()
+    expect(find(rvDrawer(tree), n => n.type === 'input' && n.props['name'] === 'id')).toBeNull()
+    expect(normText(get(rvDrawer(tree), hasCls('fc2-rv-id')))).toBe('maintainability')
+    expect(normText(rvDrawer(tree))).toContain('An ID cannot be changed.')
+    rvType(m, 'brief', 'Flag duplicated helpers. Ignore generated files.')
+    tree = m.render()
+    expect(findAll(rvDrawer(tree), byAttr('data-dirty', 'true')).map(h => normText(get(h.node, n => n.type === 'label')))).toEqual(['Brief · changed'])
+    rvClick(m, 'done-reviewer')
+    rvClick(m, 'remove-reviewer', t => rvRow(t, 'sdk-compat'))
+    tree = m.render()
+    expect(rvRows(tree).map(r => [r[0], r[1]])).toEqual([['sdk-compat', 'removed'], ['maintainability', 'changed']])
+    expect(normText(rvRow(tree, 'sdk-compat'))).toBe('SDK compatibility sdk-compat Removed when you save Undo')
+    expect(rvBtn(tree, 'undo-remove').props['aria-label']).toBe('Undo removing SDK compatibility')
+    expect(m.focusLog.at(-1)).toBe('Edit Maintainability')
+    rvClick(m, 'undo-remove')
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'maintainability'))
+    rvType(m, 'brief', MAINT_R.brief)
+    expect(savebar(m.render())).toBe('No changes yet Close Save reviewers')
+  })
+
+  test('Save asks first, then sends one PATCH with the full list and the read digest; the drawer stays and says the revision changed', async () => {
+    const gate = deferred<unknown>()
+    const m = openReviewers(() => gate.promise)
+    addLicence(m)
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'sdk-compat'))
+    rvType(m, 'brief', 'Reject a removed public method.')
+    rvClick(m, 'done-reviewer')
+    rvClick(m, 'remove-reviewer', t => rvRow(t, 'maintainability'))
+    let tree = await rvSubmit(m)
+    const confirm = get(rvDrawer(tree), byAttr('role', 'alertdialog'))
+    expect(confirm.props['aria-label']).toBe('Save reviewers?')
+    expect(findAll(confirm, n => n.type === 'li').map(h => normText(h.node))).toEqual(['Add Licence audit · required', 'Edit SDK compatibility · required', 'Remove Maintainability · advisory'])
+    expect(normText(confirm)).toContain('changes the required revision. Changes verified before that then need a full Verify')
+    expect([m.rests, m.focusLog.at(-1)]).toEqual([[], 'Keep editing'])
+    rvClick(m, 'keep-editing')
+    expect(find(rvDrawer(m.render()), byAttr('role', 'alertdialog'))).toBeNull()
+    await rvSubmit(m)
+    tree = await rvSubmit(m)
+    await rvSubmit(m)
+    expect(restLog(m)).toEqual([{ path: '/repos/acme-api', method: 'PATCH', body: {
+      specialist_reviewers: [{ ...SDK_BODY, brief: 'Reject a removed public method.' }, { id: 'license-audit', name: 'Licence audit', role: 'required', brief: 'Reject a dependency outside docs/licences.md.', model: null }],
+      expected_specialist_policy_digest: 'pd-1', confirmed: true,
+    } }])
+    expect(rvForm(tree).props['aria-busy']).toBe('true')
+    gate.resolve({ ok: true, changed: true, old_required_policy_revision: REV_1, required_policy_revision: REV_2 })
+    await tick()
+    await tick()
+    tree = m.render()
+    expect(normText(get(rvDrawer(tree), byAttr('data-saved', 'changed')))).toBe('Saved. The required revision changed from 3fa94c18e7b2 to 9b1e07a4c2d1: Changes verified before now need a full Verify before they can publish or land.')
+    expect([rvRows(tree).map(r => r[1]), savebar(tree), m.client.invalidated, env.notifications]).toEqual([[null, null], 'No changes yet Close Save reviewers', ['factonio/v2'], [{ kind: 'success', message: 'Saved the reviewers of acme/api' }]])
+  })
+
+  test('an advisory-only save reads the unchanged served revision back', async () => {
+    const m = openReviewers(() => ({ ok: true, changed: true, old_required_policy_revision: REV_1, required_policy_revision: REV_1 }))
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'maintainability'))
+    rvType(m, 'name', 'Maintainability and duplication')
+    await rvSubmit(m)
+    const tree = await rvSubmit(m)
+    expect(restLog(m).map(r => (r.body as Record<string, unknown>)['specialist_reviewers'])).toEqual([[SDK_BODY, { ...MAINT_BODY, name: 'Maintainability and duplication' }]])
+    expect(normText(get(rvDrawer(tree), byAttr('data-saved', 'same')))).toBe('Saved. The required revision is unchanged, so verified Changes keep their results.')
+  })
+
+  test('a 409 keeps the draft and shows the server message; a 422 opens the field it names with the message beside it', async () => {
+    let reply: unknown = { status: 409, body: { detail: { code: 'conflict', message: 'The specialist policy changed since it was read: reload it and edit again' } } }
+    const m = openReviewers(() => Promise.reject(reply))
+    addLicence(m)
+    await rvSubmit(m)
+    let tree = await rvSubmit(m)
+    expect(normText(get(rvDrawer(tree), byAttr('role', 'alert')))).toBe('The specialist policy changed since it was read: reload it and edit again')
+    expect([rvRows(tree).at(-1)?.[1], m.client.invalidated, env.notifications]).toEqual(['new', ['factonio/v2'], [{ kind: 'error', message: 'The specialist policy changed since it was read: reload it and edit again' }]])
+    // The 409 holds the draft until the owner chooses; applying it to the (unchanged) list lets it save again.
+    expect(conflictText(tree)).toContain('changed elsewhere while you edited')
+    rvClick(m, 'apply-current')
+    reply = { status: 422, body: { detail: 'specialist_reviewers[2].id duplicates an earlier reviewer id' } }
+    await rvSubmit(m)
+    tree = await rvSubmit(m)
+    expect(get(rvRow(tree, 'new:1'), hasCls('fc2-rv-form')).props['data-form']).toBe('add')
+    expect([rvErrors(tree), rvField(tree, 'id').props['aria-invalid'], rvField(tree, 'id').props['value']]).toEqual([['specialist_reviewers[2].id duplicates an earlier reviewer id'], 'true', 'license-audit'])
+  })
+
+  test('a background refresh keeps edited rows and moves untouched ones', () => {
+    const m = openReviewers()
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'sdk-compat'))
+    rvType(m, 'brief', 'Edited brief.')
+    rvClick(m, 'done-reviewer')
+    answerReviewers({ policy_digest: 'pd-2', reviewers: [SDK_R, { ...MAINT_R, name: 'Duplication' }] })
+    const tree = m.render()
+    expect(rvRows(tree).map(r => [r[0], r[1]])).toEqual([['sdk-compat', 'changed'], ['maintainability', null]])
+    expect([normText(get(rvRow(tree, 'sdk-compat'), hasCls('fc2-rv-brief'))), normText(get(rvRow(tree, 'maintainability'), hasCls('fc2-rv-name')))]).toEqual(['Edited brief.', 'Duplication'])
+    // The served list moved under the draft: the draft stays bound to pd-1 and asks for an explicit choice.
+    expect(conflictText(tree)).toContain('These reviewers were changed elsewhere while you edited.')
+  })
+
+  test('a clean background refresh shows the served list with no conflict; a refresh at the same digest keeps the draft saveable', async () => {
+    const m = openReviewers(() => ({ ok: true }))
+    answerReviewers({ policy_digest: 'pd-2', reviewers: [SDK_R, { ...MAINT_R, name: 'Duplication' }] })
+    let tree = m.render()
+    expect([rvRows(tree).map(r => r[2]).at(-1), find(rvDrawer(tree), byAttr('data-conflict', 'true'))]).toEqual(['Duplication maintainability advisory openai · gpt-5.1-codex · effort medium Edit Remove', null])
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'maintainability'))
+    rvType(m, 'name', 'Duplicates')
+    m.render()
+    await rvSubmit(m)
+    tree = await rvSubmit(m)
+    expect(restLog(m).map(r => (r.body as Record<string, unknown>)['expected_specialist_policy_digest'])).toEqual(['pd-2'])
+    expect(find(rvDrawer(tree), byAttr('data-conflict', 'true'))).toBeNull()
+  })
+
+  test('a concurrent promotion of an edited reviewer is never overwritten: no PATCH until the owner applies the draft to the current list', async () => {
+    const m = openReviewers(() => ({ ok: true }), { reviewers: [{ ...SDK_R, role: 'advisory' }, MAINT_R] })
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'sdk-compat'))
+    rvType(m, 'name', 'SDK renamed')
+    rvClick(m, 'done-reviewer')
+    answerReviewers({ policy_digest: 'pd-2', reviewers: [SDK_R, MAINT_R] })
+    let tree = m.render()
+    expect(conflictText(tree)).toBe('These reviewers were changed elsewhere while you edited. Your draft is kept and still shows your version. Apply your changes to the current list, or discard them, before you save. Apply my changes to the current list Discard my changes')
+    expect(rvRows(tree)[0]).toEqual(['sdk-compat', 'changed', 'SDK renamed · changed · changed elsewhere sdk-compat advisory Code Check model · claude-sonnet-4-5 Edit Remove'])
+    expect([rvBtn(tree, 'save-reviewers').props['disabled'], get(rvDrawer(tree), hasCls('fc2-rv-set')).props['disabled']]).toEqual([true, true])
+    await rvSubmit(m)
+    await rvSubmit(m)
+    expect(m.rests).toEqual([])
+    rvClick(m, 'apply-current')
+    tree = m.render()
+    expect([rvRows(tree)[0], find(rvDrawer(tree), byAttr('data-conflict', 'true'))]).toEqual([['sdk-compat', 'changed', 'SDK renamed · changed sdk-compat required Code Check model · claude-sonnet-4-5 Edit Remove'], null])
+    await rvSubmit(m)
+    await rvSubmit(m)
+    expect(restLog(m)).toEqual([{ path: '/repos/acme-api', method: 'PATCH', body: {
+      specialist_reviewers: [{ ...SDK_BODY, name: 'SDK renamed' }, MAINT_BODY], expected_specialist_policy_digest: 'pd-2', confirmed: true,
+    } }])
+  })
+
+  test('a refresh that deletes an edited reviewer keeps its unsaved work visible; apply keeps it as a new reviewer, discard drops it', () => {
+    const m = openReviewers()
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'sdk-compat'))
+    rvType(m, 'brief', 'Owner unsaved brief')
+    rvClick(m, 'done-reviewer')
+    answerReviewers({ policy_digest: 'pd-2', reviewers: [MAINT_R] })
+    let tree = m.render()
+    expect(rvRows(tree).map(r => [r[0], r[1]])).toEqual([['maintainability', null], ['sdk-compat', 'changed']])
+    expect([normText(get(rvRow(tree, 'sdk-compat'), hasCls('fc2-rv-name'))), normText(get(rvRow(tree, 'sdk-compat'), hasCls('fc2-rv-brief')))]).toEqual(['SDK compatibility · changed · removed elsewhere', 'Owner unsaved brief'])
+    expect([savebar(tree), rvBtn(tree, 'save-reviewers').props['disabled']]).toEqual(['1 unsaved change Cancel Save reviewers', true])
+    rvClick(m, 'apply-current')
+    tree = m.render()
+    expect(rvRows(tree).map(r => [r[0], r[1]])).toEqual([['maintainability', null], ['new:1', 'new']])
+    expect([normText(get(rvRow(tree, 'new:1'), hasCls('fc2-rv-brief'))), savebar(tree)]).toEqual(['Owner unsaved brief', '1 unsaved change Cancel Save reviewers'])
+    const m2 = openReviewers()
+    rvClick(m2, 'edit-reviewer', t => rvRow(t, 'sdk-compat'))
+    rvType(m2, 'brief', 'Owner unsaved brief')
+    rvClick(m2, 'done-reviewer')
+    answerReviewers({ policy_digest: 'pd-2', reviewers: [MAINT_R] })
+    rvClick(m2, 'discard-draft')
+    tree = m2.render()
+    expect([rvRows(tree).map(r => r[0]), savebar(tree), find(rvDrawer(tree), byAttr('data-conflict', 'true'))]).toEqual([['maintainability'], 'No changes yet Close Save reviewers', null])
+  })
+
+  test('an edited then removed reviewer that another owner also removed stays removed on apply; other edits survive, a no-op sends nothing', async () => {
+    const editRemove = (m: ReturnType<typeof openReviewers>) => {
+      rvClick(m, 'edit-reviewer', t => rvRow(t, 'sdk-compat'))
+      rvType(m, 'brief', 'Owner unsaved brief')
+      rvClick(m, 'done-reviewer')
+      rvClick(m, 'remove-reviewer', t => rvRow(t, 'sdk-compat'))
+    }
+    const m = openReviewers(() => ({ ok: true }))
+    editRemove(m)
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'maintainability'))
+    rvType(m, 'name', 'Duplicates')
+    rvClick(m, 'done-reviewer')
+    answerReviewers({ policy_digest: 'pd-2', reviewers: [MAINT_R] })
+    expect(rvRows(m.render()).map(r => [r[0], r[1]])).toEqual([['maintainability', 'changed'], ['sdk-compat', 'removed']])
+    rvClick(m, 'apply-current')
+    let tree = m.render()
+    expect([rvRows(tree).map(r => [r[0], r[1]]), savebar(tree)]).toEqual([[['maintainability', 'changed']], '1 unsaved change Cancel Save reviewers'])
+    tree = await rvSubmit(m)
+    expect(findAll(get(rvDrawer(tree), byAttr('role', 'alertdialog')), n => n.type === 'li').map(h => normText(h.node))).toEqual(['Edit Duplicates · advisory'])
+    await rvSubmit(m)
+    expect(restLog(m)).toEqual([{ path: '/repos/acme-api', method: 'PATCH', body: {
+      specialist_reviewers: [{ ...MAINT_BODY, name: 'Duplicates' }], expected_specialist_policy_digest: 'pd-2', confirmed: true,
+    } }])
+    const m2 = openReviewers(() => ({ ok: true }))
+    editRemove(m2)
+    answerReviewers({ policy_digest: 'pd-2', reviewers: [MAINT_R] })
+    rvClick(m2, 'apply-current')
+    tree = m2.render()
+    expect([rvRows(tree).map(r => [r[0], r[1]]), savebar(tree), find(rvDrawer(tree), byAttr('data-conflict', 'true'))]).toEqual([[['maintainability', null]], 'No changes yet Close Save reviewers', null])
+    await rvSubmit(m2)
+    await rvSubmit(m2)
+    expect(m2.rests).toEqual([])
+  })
+
+  test('Undo of an edited then removed reviewer restores the edit before any refresh', () => {
+    const m = openReviewers()
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'sdk-compat'))
+    rvType(m, 'brief', 'Owner unsaved brief')
+    rvClick(m, 'done-reviewer')
+    rvClick(m, 'remove-reviewer', t => rvRow(t, 'sdk-compat'))
+    rvClick(m, 'undo-remove')
+    const tree = m.render()
+    expect([rvRows(tree)[0]?.[1], normText(get(rvRow(tree, 'sdk-compat'), hasCls('fc2-rv-brief')))]).toEqual(['changed', 'Owner unsaved brief'])
+  })
+
+  test('after a 409 the draft is held in conflict: no further PATCH until the owner resolves it', async () => {
+    const m = openReviewers(() => Promise.reject({ status: 409, body: { detail: { code: 'conflict', message: 'The specialist policy changed since it was read.' } } }))
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'maintainability'))
+    rvType(m, 'name', 'Duplicates')
+    await rvSubmit(m)
+    let tree = await rvSubmit(m)
+    expect([m.rests.length, conflictText(tree)]).toEqual([1, expect.stringContaining('changed elsewhere while you edited')])
+    expect(rvBtn(tree, 'save-reviewers').props['disabled']).toBe(true)
+    await rvSubmit(m)
+    await rvSubmit(m)
+    expect(m.rests.length).toBe(1)
+    answerReviewers({ policy_digest: 'pd-2', reviewers: [{ ...SDK_R, role: 'advisory' }, MAINT_R] })
+    rvClick(m, 'apply-current')
+    tree = m.render()
+    expect([find(rvDrawer(tree), byAttr('data-conflict', 'true')), find(rvDrawer(tree), byAttr('role', 'alert')), rvRows(tree).map(r => r[1])]).toEqual([null, null, [null, 'changed']])
+    await rvSubmit(m)
+    await rvSubmit(m)
+    expect(restLog(m).map(r => (r.body as Record<string, unknown>)['expected_specialist_policy_digest'])).toEqual(['pd-1', 'pd-2'])
+  })
+
+  test('the drawer shows the served current required revision on open, apart from the draft and any save feedback', () => {
+    let m = openReviewers()
+    let tree = m.render()
+    const rev = (t: unknown) => get(rvDrawer(t), byAttr('data-field', 'required-revision'))
+    expect([normText(rev(tree)), get(rev(tree), n => n.type === 'code').props['title'], m.rests]).toEqual(['Required revision 3fa94c18e7b2', REV_1, []])
+    rvClick(m, 'edit-reviewer', t => rvRow(t, 'sdk-compat'))
+    rvType(m, 'brief', 'Edited.')
+    answerReviewers({ policy_digest: 'pd-2', required_policy_revision: REV_2 })
+    expect(normText(rev(m.render()))).toBe('Required revision 9b1e07a4c2d1')
+    m = openReviewers(undefined, { required_policy_revision: null, reviewers: [MAINT_R] })
+    expect(normText(rev(m.render()))).toBe('Required revision None: no reviewer is required')
+    tree = openReviewers(undefined, { editable: false, edit_disabled_reason: 'Owner only.' }).render()
+    expect(normText(rev(tree))).toBe('Required revision 3fa94c18e7b2')
+  })
+
+  test('a draft is never dropped silently: Cancel, Escape and the card button ask; Discard closes, Keep editing stays', () => {
+    const m = openReviewers()
+    addLicence(m)
+    const asked = () => normText(get(rvDrawer(m.render()), byAttr('aria-label', 'Discard changes?')))
+    rvClick(m, 'close-editor')
+    expect(asked()).toBe('Discard 1 unsaved change? Keep editing Discard')
+    rvClick(m, 'keep-editing')
+    keydown(rvForm(m.render()), 'Escape')
+    expect(asked()).toBe('Discard 1 unsaved change? Keep editing Discard')
+    rvClick(m, 'keep-editing')
+    let tree = m.render()
+    click(tree, btn(card(tree, 'acme-api'), 'reviewers-open'))
+    expect(asked()).toBe('Discard 1 unsaved change? Keep editing Discard')
+    rvClick(m, 'discard')
+    tree = m.render()
+    expect([find(tree, byAttr('data-drawer', 'reviewers')), m.rests]).toEqual([null, []])
+  })
+
+  test('Edit policy and the reviewers drawer never show together; switching asks first when the open one holds a draft', () => {
+    const m = openReviewers()
+    let tree = m.render()
+    click(tree, btn(card(tree, 'acme-api'), 'edit-policy'))
+    tree = m.render()
+    expect([find(tree, byAttr('data-drawer', 'reviewers')), editor(tree).props['data-editor']]).toEqual([null, 'acme-api'])
+    choose(tree, 'merge_policy', 'auto')
+    tree = m.render()
+    click(tree, btn(card(tree, 'acme-api'), 'reviewers-open'))
+    tree = m.render()
+    expect([normText(get(editor(tree), byAttr('role', 'alertdialog'))), find(tree, byAttr('data-drawer', 'reviewers'))]).toEqual(['Discard 1 unsaved change? Keep editing Discard', null])
+    click(tree, btn(tree, 'discard'))
+    tree = m.render()
+    expect([find(tree, n => n.props['data-editor'] === 'acme-api'), rvDrawer(tree).props['aria-label']]).toEqual([null, 'Specialist reviewers of acme/api'])
+    // The harness drawer may stay open beside it.
+    click(tree, btn(card(tree, 'acme-api'), 'harness-open'))
+    tree = m.render()
+    expect([drawerOf(tree) !== null, find(tree, byAttr('data-drawer', 'reviewers')) !== null]).toEqual([true, true])
+  })
+
+  test('read-only: the served reason, every brief in full, no edit control and no bar', () => {
+    const reason = 'Only the Repository owner can change specialist reviewers.'
+    const tree = openReviewers(undefined, { editable: false, edit_disabled_reason: reason }).render()
+    expect(normText(get(rvDrawer(tree), byAttr('data-readonly', 'true')))).toBe(reason)
+    expect(findAll(rvDrawer(tree), n => n.type === 'button')).toEqual([])
+    expect(findAll(rvDrawer(tree), hasCls('fc2-rv-brief')).map(h => h.node.props['data-clamp'])).toEqual([undefined, undefined])
+  })
+
+  test('an invalid stored policy shows the served error, never an empty list; eight reviewers disable Add with the reason', () => {
+    let tree = openReviewers(undefined, { valid: false, error: 'specialist_reviewers[0].brief must not be empty', reviewers: [] }).render()
+    expect(normText(get(rvDrawer(tree), byAttr('data-tone', 'warn')))).toBe('The stored reviewers are invalid: specialist_reviewers[0].brief must not be empty Verify, publish and landing stay blocked for this repository until they are fixed.')
+    const eight = Array.from({ length: 8 }, (_, i) => ({ ...MAINT_R, id: `r${i}`, name: `Reviewer ${i}` }))
+    tree = openReviewers(undefined, { reviewers: eight }).render()
+    expect([rvBtn(tree, 'add-reviewer').props['disabled'], normText(get(rvDrawer(tree), hasCls('fc2-act-reason')))]).toEqual([true, 'A repository can have 8 reviewers. Remove one to add another.'])
+    tree = openReviewers(undefined, { reviewers: [] }).render()
+    expect(normText(get(rvDrawer(tree), byAttr('data-empty', 'reviewers')))).toBe('No specialist reviewers yet. Code Check, Behavior Check and the Verification Panel run as usual.')
+  })
+
+  test('loading and error states; an older backend shows the notice, reads nothing and sends nothing', () => {
+    answerReviewers({}, { 'repos/acme-api': LOADING })
+    const open = () => { const m = mountRepos(); const t = m.tree(); click(t, btn(card(t, 'acme-api'), 'reviewers-open')); return m }
+    expect(get(rvDrawer(open().render()), byAttr('data-state', 'loading'))).toBeTruthy()
+    answerReviewers({}, { 'repos/acme-api': { data: undefined, isError: true, error: { status: 503, body: { detail: { code: 'store_unavailable', message: 'repos.json is unreadable.' } } } } as QueryResult })
+    expect(normText(get(rvDrawer(open().render()), byAttr('data-state', 'error')))).toBe('repos.json is unreadable.')
+    answerReviewers({}, {}, CAPS)
+    const m = open()
+    const tree = m.render()
+    expect(normText(get(rvDrawer(tree), byAttr('data-state', 'unsupported')))).toContain('Editing specialist reviewers needs a newer Factonio backend.')
+    expect([env.queries.some(q => q.key.length > 3 && q.key[2] === 'repos'), find(rvDrawer(tree), n => n.type === 'form'), m.rests]).toEqual([false, null, []])
   })
 })

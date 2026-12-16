@@ -80,6 +80,19 @@ describe('v1 read-route cutover', () => {
     expect(refs.filter(r => !allowed(r))).toEqual([])
   })
 
+  test('the specialist policy write is sent only from the Specialist reviewers drawer, behind the specialist_reviewers capability', async () => {
+    const callers: string[] = []
+    for (const rel of new Bun.Glob('**/*.{ts,tsx}').scanSync({ cwd: SRC })) {
+      if (!isProduction(rel) || rel === 'api/repos.ts') continue
+      if ((await Bun.file(`${SRC}/${rel}`).text()).includes('patchSpecialistReviewers')) callers.push(rel)
+    }
+    expect(callers).toEqual(['views/repos/ReviewersDrawer.tsx'])
+    const drawer = await Bun.file(`${SRC}/views/repos/ReviewersDrawer.tsx`).text()
+    expect([drawer.includes("export const CAPABILITY = 'specialist_reviewers'"), drawer.includes('requires={[CAPABILITY]}')]).toEqual([true, true])
+    const api = await Bun.file(`${SRC}/api/repos.ts`).text()
+    expect(api.match(/specialist_reviewers|expected_specialist_policy_digest/g)?.length).toBe(2)
+  })
+
   test('the retired pure/ mirror modules are gone; the harness sensitivity-probe targets remain', async () => {
     const present = await Promise.all(RETIRED_PURE.map(async m => [m, await Bun.file(`${SRC}/pure/${m}.ts`).exists()] as const))
     expect(present.filter(([, exists]) => exists).map(([m]) => m)).toEqual([])

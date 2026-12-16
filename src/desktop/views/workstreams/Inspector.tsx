@@ -6,8 +6,8 @@ import type { KeyboardEvent, ReactNode } from 'react'
 import { actionId } from '../../api/actions'
 import { openExternalUrl } from '../../api/host'
 import { useStatusQuery, useV2Query } from '../../api/live'
-import { useEffect } from '../../api/runtime'
-import { getReport, parseV2Error, refreshWorkstream, v2Key } from '../../api/v2'
+import { useEffect, useState } from '../../api/runtime'
+import { getReport, hasCapability, parseV2Error, refreshWorkstream, v2Key } from '../../api/v2'
 import type { ReportResponse } from '../../api/v2'
 import { Badge } from '../../components/Badge'
 import { CapabilityGate } from '../../components/Capability'
@@ -25,6 +25,7 @@ import { WorkstreamMenu, noUnitsCopy } from '../rail/WorkstreamMenu'
 import { useTaxonomy, useWorkstreamDetail } from './data'
 import type { Go, WsRoute } from './route'
 import { RoundsHistory } from './Rounds'
+import { SpecialistReviews } from './SpecialistReviews'
 import { Actions, STAGE_ACTION_KINDS, StagePanel, stageSub } from './StagePanels'
 import { UnitRow, unitStageLabels } from './UnitRow'
 
@@ -162,7 +163,7 @@ const laneReason = (item: InboxItemV2 | undefined): string | null => {
   return typeof reason === 'string' && reason.trim() !== '' ? reason : null
 }
 
-interface ActProps { ctx: PluginContext; actions: readonly ActionV2[]; item: InboxItemV2 | undefined; tone: string | null }
+interface ActProps { ctx: PluginContext; actions: readonly ActionV2[]; item: InboxItemV2 | undefined; tone: string | null; onReviews: () => void }
 
 /** Not needed from you: a maintenance item's reason, then its served actions without emphasis (a disabled one shows its
  * served reason), else a being-handled item's sentence. */
@@ -180,8 +181,9 @@ function QuietAct({ ctx, item, acts }: { ctx: PluginContext; item: InboxItemV2 |
  * `QuietAct`; with neither item nor action, "Nothing needed from you" unless the served tone is `bad`/`warn` (a
  * rejected unit without an action is not settled).
  */
-function ActionBlock({ ctx, actions, item, tone }: ActProps) {
+function ActionBlock({ ctx, actions, item, tone, onReviews }: ActProps) {
   const acts = actions.filter(a => !IN_STAGE_PANEL.has(a.kind))
+  if (item?.needs_you === true && item.kind === SPECIALIST_KIND) return <ReviewsPointer ctx={ctx} item={item} acts={acts} onReviews={onReviews} />
   if (item?.needs_you === true) {
     // A blocked card's own served action (`Check again`) is the shown item's, not the unit's.
     const own = (it: InboxItemV2) => (it.kind === 'reply_blocked' ? it.actions.filter(a => !acts.some(b => actionId(b) === actionId(a))) : [])
@@ -193,9 +195,25 @@ function ActionBlock({ ctx, actions, item, tone }: ActProps) {
   return UNSETTLED.has(tone) ? null : <p className="fc2-insp-calm">{'Nothing needed from you'}</p>
 }
 
+const SPECIALIST_KIND = 'specialist_rejection'
+
+/**
+ * A failing specialist review needs you: its countersign lives in `Specialist reviews`, so the block shows the served
+ * sentence and leads there (never a second filled button), then any other served unit action.
+ */
+function ReviewsPointer({ ctx, item, acts, onReviews }: { ctx: PluginContext; item: InboxItemV2; acts: readonly ActionV2[]; onReviews: () => void }) {
+  return <div className="fc2-insp-act" data-lane="needs_you" role="region" aria-label="Owner action">
+    <p key="t">{item.sentence}</p>
+    <button key="g" type="button" className="fc2-link" data-action="open-specialist-reviews" onClick={onReviews}>{'Go to Specialist reviews'}</button>
+    {acts.length > 0 ? <Actions key="a" ctx={ctx} actions={acts} /> : null}
+  </div>
+}
+
+interface UnitActionProps { ctx: PluginContext; detail: WorkstreamDetailResponse; unit: UnitDetailV2 | null; item: InboxItemV2 | undefined; onReviews: () => void }
+
 /** The action block of a unit (its served actions) or of a workstream (whose served actions live in the Design step). */
-const UnitAction = ({ ctx, detail, unit, item }: { ctx: PluginContext; detail: WorkstreamDetailResponse; unit: UnitDetailV2 | null; item: InboxItemV2 | undefined }) =>
-  <ActionBlock ctx={ctx} actions={unit === null ? [] : unit.actions} item={item} tone={unit === null ? detail.tone : unit.tone} />
+const UnitAction = ({ ctx, detail, unit, item, onReviews }: UnitActionProps) =>
+  <ActionBlock ctx={ctx} actions={unit === null ? [] : unit.actions} item={item} tone={unit === null ? detail.tone : unit.tone} onReviews={onReviews} />
 
 /** A design awaiting approval: its decision lives in the Design step; elsewhere the block points there. */
 function DesignPointer({ item, stage, go }: { item: InboxItemV2 | undefined; stage: string; go: Go }) {
@@ -280,8 +298,12 @@ function Stages({ ctx, detail, unit, go, steps, stage, framing, designItem }: St
   </>
 }
 
-function UnitSections({ ctx, detail, unit }: { ctx: PluginContext; detail: WorkstreamDetailResponse; unit: UnitDetailV2 }) {
+/** `Specialist reviews` (when the backend serves the capability and the unit a review), History, then decisions. */
+function UnitSections({ ctx, detail, unit, jump }: { ctx: PluginContext; detail: WorkstreamDetailResponse; unit: UnitDetailV2; jump: number }) {
+  const served = hasCapability(useStatusQuery(ctx).status.data, 'specialist_reviewers')
+  const review = served ? unit.specialist_review ?? null : null
   return <>
+    {review === null ? null : <SpecialistReviews key="sr" ctx={ctx} review={review} focus={jump} />}
     <RoundsHistory key="hist" rounds={unit.rounds} />
     <UnitDecisions key="dec" ctx={ctx} ws={detail.workstream} unit={unit} />
   </>
@@ -303,20 +325,23 @@ function designOf(detail: WorkstreamDetailResponse, unit: UnitDetailV2 | null, i
 function InspectorContent({ ctx, detail, route, go }: ContentProps) {
   const unit = detail.units.find(u => u.key === route.unit) ?? null
   const taxonomy = useTaxonomy(ctx)
+  // Counts `Go to Specialist reviews` presses: each one scrolls to and focuses the section.
+  const [jump, setJump] = useState(0)
   const items = useGlobalInbox(ctx).inbox.data?.items ?? []
   if (route.unit !== null && unit === null) return <NotHere title="That unit is not in this workstream" go={go} />
   const item = items.find(i => i.workstream === detail.workstream && i.unit_key === (unit === null ? null : unit.key))
   const { framing, awaiting, designItem } = designOf(detail, unit, items, item)
   const steps = stepsOf(framing, unit)
   const stage = selectedStage(steps, route.stage, unit === null ? undefined : unit.featured_stage)
+  const onReviews = () => setJump(n => n + 1)
   return <>
     <Breadcrumb key="bc" detail={detail} unit={unit} go={go} />
     <Header key="h" ctx={ctx} detail={detail} unit={unit} />
-    {awaiting ? <DesignPointer key="act" item={designItem} stage={stage} go={go} /> : <UnitAction key="act" ctx={ctx} detail={detail} unit={unit} item={item} />}
+    {awaiting ? <DesignPointer key="act" item={designItem} stage={stage} go={go} /> : <UnitAction key="act" ctx={ctx} detail={detail} unit={unit} item={item} onReviews={onReviews} />}
     <Stages key="stages" ctx={ctx} detail={detail} unit={unit} go={go} steps={steps} stage={stage} framing={framing} designItem={designItem} />
     {unit === null
       ? <WorkstreamSections key="ws" ctx={ctx} detail={detail} go={go} labels={unitStageLabels(taxonomy)} />
-      : <UnitSections key="unit" ctx={ctx} detail={detail} unit={unit} />}
+      : <UnitSections key="unit" ctx={ctx} detail={detail} unit={unit} jump={jump} />}
   </>
 }
 

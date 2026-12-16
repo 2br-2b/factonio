@@ -308,7 +308,23 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 /* The hold help sits tight under its button, and Type SHA instead beside the hold button, at every density. */
 .fc2-act > .fc2-help { margin: 0; }
 .fc2-act > .fc2-act-row { align-items: center; gap: 4px 12px; }
+/* A unit's Specialist reviews: a compact state badge beside its sentence, toned reviewer rows, earlier rounds. */
+.fc2-sr-state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 8px; }
+.fc2-sr-why { flex: 1 1 240px; min-width: 0; text-wrap: pretty; }
+.fc2-sr-list { display: flex; flex-direction: column; gap: 14px; margin: 8px 0 0; padding: 0; list-style: none; }
+.fc2-sr { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fc2-sr .fc2-card-status.fc2-tone { gap: 6px; min-width: 96px; color: color-mix(in srgb, var(--fc2-tone) 82%, var(--fc2-fg-0)); }
+.fc2-sr-body { display: flex; flex-direction: column; gap: 4px; padding-left: 10px; }
+.fc2-sr-body > p { margin: 0; text-wrap: pretty; }
+.fc2-sr-reason { color: var(--fc2-fg-1); }
+.fc2-sr-findings { display: flex; flex-direction: column; gap: 2px; margin: 0; padding-left: 18px; color: var(--fc2-fg-0); overflow-wrap: anywhere; }
+.fc2-sr-round { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
+.fc2-sr-acts { margin-top: 12px; }
+.fc2-sr .fc2-chip, .fc2-sr-acts .fc2-btn { max-width: 100%; }
+.fc2-sr .fc2-chip { overflow: hidden; text-overflow: ellipsis; }
+.fc2-sr-acts .fc2-btn { white-space: normal; text-align: left; }
 @container (max-width: 640px) {
+  .fc2-sr .fc2-card-status.fc2-tone { min-width: 0; }
   .fc2-stepper { grid-auto-flow: row; }
   .fc2-step { border-left: 0; border-top: 1px solid var(--fc2-line); min-height: 44px; }
   .fc2-step:first-child { border-top: 0; }
@@ -534,6 +550,28 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-repos-tab .fc2-vp-members li, .fc2-repos-tab .fc2-doc li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .fc2-repos-tab .fc2-doc-tally { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
 .fc2-repos-tab .fc2-doc li { min-height: 24px; }
+/* A card's Specialist reviewers drawer: reviewer rows, the inline form, the save confirmation. */
+.fc2-rv-editor, .fc2-rv-set { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.fc2-repos-tab .fc2-drawer :is(.fc2-help, .fc2-err) { margin: 0; }
+.fc2-rv-list { display: flex; flex-direction: column; gap: 16px; margin: 0; padding: 0; list-style: none; }
+.fc2-rv { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fc2-rv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-height: 24px; }
+.fc2-rv-name { font-weight: 600; overflow-wrap: anywhere; }
+.fc2-rv-role { color: var(--fc2-fg-1); }
+.fc2-rv-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.fc2-rv-brief { margin: 0; color: var(--fc2-fg-1); white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+.fc2-rv-brief[data-clamp="true"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.fc2-rv[data-draft="removed"] .fc2-rv-name { color: var(--fc2-fg-2); text-decoration: line-through; }
+.fc2-rv-form { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.fc2-rv-form .fc2-in { box-sizing: border-box; width: 100%; }
+.fc2-rv-form textarea.fc2-in { min-height: 132px; }
+.fc2-rv-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px 16px; }
+.fc2-rv-id { min-height: 30px; display: flex; align-items: center; }
+.fc2-repos-tab .fc2-drawer .fc2-rv-conflict { flex-wrap: wrap; gap: 6px 8px; padding: 8px 12px; }
+.fc2-rv-conflict > p { flex: 1 1 100%; margin: 0; text-wrap: pretty; overflow-wrap: anywhere; }
+.fc2-rv-remote { font-weight: 600; white-space: nowrap; color: color-mix(in srgb, var(--fc2-warn) 60%, var(--fc2-fg-0)); }
+.fc2-rv-changes { display: flex; flex-direction: column; gap: 2px; flex: 1 1 100%; margin: 0; padding: 0; list-style: none; color: var(--fc2-fg-0); }
+.fc2-repos-tab .fc2-savebar[data-guard="true"] > p { flex: 1 1 100%; margin: 0; text-wrap: pretty; }
 @container (max-width: 640px) { .fc2-repo-head, .fc2-pol, .fc2-repos-tab .fc2-drawer { padding-left: 12px; padding-right: 12px; } }
 
 /* == fc2:settings == */
