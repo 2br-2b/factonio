@@ -1,137 +1,185 @@
-import type { ChangeEvent, FormEvent } from 'react'
+import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react'
+import { useEffect, useRef, useState } from '../../api/runtime'
 import { Glyph } from '../../components/Glyph'
 import { Seg } from '../../components/Seg'
+import type { ResourcesPolicyV2, SharedResourceV2 } from '../../types/api.generated'
 
-export type Naming = 'numbered' | 'start' | 'custom'
+export type Naming = 'numbered' | 'named'
 
-/** The resource being created (`original` null) or edited; `undo` holds the custom names from before the last Autofill. */
+/**
+ * The resource being created (`original` null) or edited. `named` keeps every name typed, even past `count`, so
+ * fewer-then-more slots gives them back; a blank named slot takes the number shown in it (`slotNumbers`).
+ */
 export interface ResourceDraft {
   readonly original: string | null
   readonly name: string
   readonly count: number
   readonly naming: Naming
   readonly start: string
-  readonly custom: readonly string[]
-  readonly undo: readonly string[] | null
+  readonly named: readonly string[]
 }
 
+/** Which field the section's error belongs to: the name it found taken, else the whole form. */
+export type ErrorField = 'name' | 'form'
+
 const WHOLE = /^\d+$/
-const NAMINGS = [{ value: 'numbered', label: '0, 1, 2…' }, { value: 'start', label: 'Start at…' }, { value: 'custom', label: 'Custom names' }] as const
+const NAMINGS = [{ value: 'numbered', label: 'Numbered' }, { value: 'named', label: 'Named' }] as const
 
 /** `n` slot names counting up from a whole number (BigInt keeps very large numbers exact). */
 const countUp = (first: string, n: number): string[] => Array.from({ length: n }, (_, i) => String(BigInt(first) + BigInt(i)))
 
-/** The slot names the draft saves; a blank name means the form is not finished. */
-export function draftSlots(d: ResourceDraft): readonly string[] {
-  if (d.naming === 'numbered') return countUp('0', d.count)
-  if (d.naming === 'start') return WHOLE.test(d.start.trim()) ? countUp(d.start.trim(), d.count) : Array<string>(d.count).fill('')
-  return d.custom
+/** The number each named slot shows while blank: counting up from the first slot when it is a whole number, else
+ * from where the numbering starts (0 when that is not a whole number either). */
+export function slotNumbers(d: ResourceDraft): string[] {
+  const first = (d.named[0] ?? '').trim()
+  const start = d.start.trim()
+  return countUp(WHOLE.test(first) ? first : WHOLE.test(start) ? start : '0', d.count)
 }
 
-export const newDraft = (): ResourceDraft => ({ original: null, name: '', count: 1, naming: 'numbered', start: '', custom: [''], undo: null })
+/** The slot names the draft saves; a blank numbered start leaves them blank, so the form is not finished. */
+export function draftSlots(d: ResourceDraft): readonly string[] {
+  if (d.naming === 'named') return slotNumbers(d).map((n, i) => (d.named[i] ?? '').trim() || n)
+  return WHOLE.test(d.start.trim()) ? countUp(d.start.trim(), d.count) : Array<string>(d.count).fill('')
+}
 
-/** A saved resource reopens in the naming that reproduces its slots: 0, 1, 2…, a run counting up, else custom names. */
-export function draftOf(name: string, slots: readonly string[]): ResourceDraft {
-  const base = { original: name, name, count: slots.length, start: '', custom: slots, undo: null }
+export const newDraft = (): ResourceDraft => ({ original: null, name: '', count: 1, naming: 'numbered', start: '0', named: [] })
+
+/** True when the slots count up by one from a whole number (`0, 1, 2`, `10001, 10002`). */
+export function isNumbered(slots: readonly string[]): boolean {
   const first = slots[0] ?? ''
   const run = WHOLE.test(first) ? countUp(first, slots.length) : []
-  if (!slots.every((s, i) => s === run[i])) return { ...base, naming: 'custom' }
-  return first === '0' ? { ...base, naming: 'numbered' } : { ...base, naming: 'start', start: first }
+  return slots.every((s, i) => s === run[i])
 }
 
-/** Custom names after Autofill: each blank slot gets the first slot's number plus its position; null when the first
- * slot is not a whole number or no later slot is blank. */
-export function autofill(custom: readonly string[]): string[] | null {
-  const first = (custom[0] ?? '').trim()
-  if (!WHOLE.test(first) || !custom.slice(1).some(s => s.trim() === '')) return null
-  const run = countUp(first, custom.length)
-  return custom.map((s, i) => (s.trim() === '' ? run[i] ?? s : s))
+/** A saved resource reopens numbered when its slots count up from a whole number, else with its names. */
+export function draftOf(name: string, slots: readonly string[]): ResourceDraft {
+  const first = slots[0] ?? ''
+  const numbered = isNumbered(slots)
+  return { original: name, name, count: slots.length, naming: numbered ? 'numbered' : 'named', start: numbered ? first : '0', named: numbered ? [] : slots }
 }
 
-function resize(d: ResourceDraft, count: number): ResourceDraft {
-  const n = Math.max(1, count)
-  return { ...d, count: n, custom: Array.from({ length: n }, (_, i) => d.custom[i] ?? ''), undo: null }
-}
-
-/** Switching to custom names starts from the slots the draft would save now, so nothing typed is lost. */
-function setNaming(d: ResourceDraft, naming: Naming): ResourceDraft {
-  const shown = draftSlots(d)
-  const custom = naming === 'custom' && d.naming !== 'custom' && shown.every(s => s !== '') ? shown : d.custom
-  return { ...d, naming, custom, undo: null }
+/** Why Create or Save is off, or null when the draft can be sent. */
+export function missingPart(d: ResourceDraft): string | null {
+  if (d.name.trim() === '') return 'Name the resource to continue.'
+  return d.naming === 'numbered' && !WHOLE.test(d.start.trim()) ? 'Numbering starts from a whole number.' : null
 }
 
 const text = (e: ChangeEvent<HTMLInputElement>) => String(e.target.value)
+type Edit = (d: ResourceDraft) => void
 
-function SlotCount({ d, onChange }: { d: ResourceDraft; onChange: (d: ResourceDraft) => void }) {
-  return <span className="fc2-res-step" role="group" aria-label="Slots">
-    <button key="d" type="button" className="fc2-btn fc2-btn--sm" data-action="fewer-slots" aria-label="Fewer slots" disabled={d.count <= 1} onClick={() => onChange(resize(d, d.count - 1))}>{'−'}</button>
-    <input key="n" name="count" className="fc2-in fc2-mono" type="text" inputMode="numeric" aria-label="How many slots" value={String(d.count)}
-      onChange={(e: ChangeEvent<HTMLInputElement>) => { const n = Number.parseInt(text(e), 10); if (Number.isInteger(n)) onChange(resize(d, n)) }} />
-    <button key="u" type="button" className="fc2-btn fc2-btn--sm" data-action="more-slots" aria-label="More slots" onClick={() => onChange(resize(d, d.count + 1))}>{'+'}</button>
+function SlotCount({ d, onChange }: { d: ResourceDraft; onChange: Edit }) {
+  const set = (n: number) => onChange({ ...d, count: Math.max(1, n) })
+  return <span className="fc2-res-step" role="group" aria-label="Number of slots">
+    <button key="d" type="button" className="fc2-btn fc2-btn--sm" data-action="fewer-slots" aria-label="Fewer slots" disabled={d.count <= 1} onClick={() => set(d.count - 1)}><Glyph kind="dash" /></button>
+    <input key="n" name="count" className="fc2-in" type="number" min={1} step={1} aria-label="Number of slots" value={String(d.count)}
+      onChange={(e: ChangeEvent<HTMLInputElement>) => { const n = Number.parseInt(text(e), 10); if (Number.isInteger(n)) set(n) }} />
+    <button key="u" type="button" className="fc2-btn fc2-btn--sm" data-action="more-slots" aria-label="More slots" onClick={() => set(d.count + 1)}><Glyph kind="plus" /></button>
   </span>
 }
 
-function CustomNames({ d, onChange }: { d: ResourceDraft; onChange: (d: ResourceDraft) => void }) {
-  const filled = autofill(d.custom)
-  const undo = d.undo
-  return <div className="fc2-res-custom">
-    <div key="g" className="fc2-res-grid">
-      {d.custom.map((s, j) => <input key={`s${j}`} name={`slot-${j}`} aria-label={`Slot ${j + 1}`} className="fc2-in fc2-mono" type="text" spellCheck={false} autoComplete="off"
-        placeholder={`slot ${j + 1}`} value={s} onChange={(e: ChangeEvent<HTMLInputElement>) => onChange({ ...d, custom: d.custom.map((v, k) => (k === j ? text(e) : v)), undo: null })} />)}
-    </div>
-    <div key="a" className="fc2-res-actions">
-      {filled === null ? null : <button key="f" type="button" className="fc2-btn fc2-btn--sm" data-action="autofill-slots" onClick={() => onChange({ ...d, custom: filled, undo: d.custom })}>{`Autofill from ${d.custom[0]?.trim() ?? ''}`}</button>}
-      {undo === null ? null : <button key="u" type="button" className="fc2-btn fc2-btn--sm" data-action="undo-autofill" onClick={() => onChange({ ...d, custom: undo, undo: null })}>{'Undo autofill'}</button>}
-    </div>
+// A long numbered run shows its first few and last slot so it never fills the page; named slots always show in full.
+const SHOWN_HEAD = 3
+const MAX_SHOWN = 6
+
+/** Slot chips; a numbered run longer than `MAX_SHOWN` collapses to `first … last` with the count in the gap. */
+export function SlotChips({ slots, numbered }: { slots: readonly string[]; numbered: boolean }) {
+  const chip = (s: string, j: number) => <code key={`p${j}`} className="fc2-chip fc2-mono">{s === '' ? '—' : s}</code>
+  if (!numbered || slots.length <= MAX_SHOWN) return <span className="fc2-res-chips" aria-label="Slot names">{slots.map(chip)}</span>
+  const hidden = slots.length - SHOWN_HEAD - 1
+  return <span className="fc2-res-chips" aria-label={`Slot names, ${slots[0] ?? ''} to ${slots[slots.length - 1] ?? ''}`}>
+    {slots.slice(0, SHOWN_HEAD).map(chip)}
+    <span key="gap" className="fc2-help fc2-res-gap">{`… ${hidden} more …`}</span>
+    {chip(slots[slots.length - 1] ?? '', slots.length - 1)}
+  </span>
+}
+
+function NamedSlots({ d, onChange }: { d: ResourceDraft; onChange: Edit }) {
+  const setName = (j: number, v: string) => onChange({ ...d, named: Array.from({ length: Math.max(d.named.length, d.count) }, (_, k) => (k === j ? v : d.named[k] ?? '')) })
+  return <div className="fc2-res-grid">
+    {slotNumbers(d).map((n, j) => <input key={`s${j}`} name={`slot-${j}`} aria-label={`Slot ${j + 1}`} className="fc2-in fc2-mono" type="text" spellCheck={false} autoComplete="off"
+      placeholder={n} value={d.named[j] ?? ''} onChange={(e: ChangeEvent<HTMLInputElement>) => setName(j, text(e))} />)}
   </div>
 }
 
-function SlotNames({ d, onChange }: { d: ResourceDraft; onChange: (d: ResourceDraft) => void }) {
-  if (d.naming === 'custom') return <CustomNames d={d} onChange={onChange} />
-  const slots = draftSlots(d)
-  return <div className="fc2-res-custom">
-    {d.naming === 'start' ? <label key="s" className="fc2-field fc2-field--inline">
-      <span key="l" className="fc2-label">{'First slot'}</span>
-      <input key="i" name="start" className="fc2-in fc2-mono fc2-res-start" type="text" inputMode="numeric" placeholder="10001" value={d.start}
-        onChange={(e: ChangeEvent<HTMLInputElement>) => onChange({ ...d, start: text(e) })} />
-    </label> : null}
-    <div key="p" className="fc2-res-chips" aria-label="Slot names">{slots.map((s, j) => <code key={`p${j}`} className="fc2-chip fc2-mono">{s === '' ? '?' : s}</code>)}</div>
+function Slots({ d, onChange, hint }: { d: ResourceDraft; onChange: Edit; hint: string }) {
+  return <div className="fc2-field">
+    <span key="l" className="fc2-label">{'Slots'}</span>
+    <div key="c" className="fc2-res-actions">
+      <SlotCount key="n" d={d} onChange={onChange} />
+      <Seg key="m" label="Slot naming" options={NAMINGS} value={d.naming} onChange={v => onChange({ ...d, naming: v as Naming })} />
+      {d.naming === 'numbered' ? <label key="s" className="fc2-res-actions">
+        <span key="t" className="fc2-help">{'from'}</span>
+        <input key="i" name="start" className="fc2-in fc2-mono fc2-res-start" type="text" inputMode="numeric" aria-label="First slot number" value={d.start}
+          onChange={(e: ChangeEvent<HTMLInputElement>) => onChange({ ...d, start: text(e) })} />
+      </label> : null}
+    </div>
+    {d.naming === 'numbered' ? <SlotChips key="p" slots={draftSlots(d)} numbered /> : <NamedSlots key="p" d={d} onChange={onChange} />}
+    {d.naming === 'named' ? <p key="h" className="fc2-help">{`A blank slot takes the number shown in it. ${hint}`}</p> : null}
   </div>
 }
 
 function EnvLine({ d }: { d: ResourceDraft }) {
-  const env = `FACTONIO_RESOURCE_${(d.name.trim() || 'name').toUpperCase()}`
-  const first = draftSlots(d)[0] || '…'
-  return <p className="fc2-help fc2-res-env">{`Each hook that claims it gets ${env}=${first}${d.count > 1 ? ' (one free slot each).' : '.'}`}</p>
+  const name = d.name.trim()
+  const first = draftSlots(d)[0]
+  if (name === '' || !first) return null
+  return <p className="fc2-help">{'Each hook that claims '}<code className="fc2-mono">{name}</code>{' gets '}
+    <code className="fc2-mono">{`FACTONIO_RESOURCE_${name.toUpperCase()}`}</code>{' set to the slot it holds, for example '}<code className="fc2-mono">{first}</code>{'.'}</p>
 }
 
-function FormBar({ d, saving, onCancel, onRemove }: { d: ResourceDraft; saving: boolean; onCancel: () => void; onRemove: () => void }) {
-  const isNew = d.original === null
-  const ready = d.name.trim() !== '' && draftSlots(d).every(s => s.trim() !== '')
-  const busy = saving ? 'true' : 'false'
-  return <div className="fc2-res-actions fc2-res-formbar">
-    {isNew ? null : <button key="rm" type="button" className="fc2-btn fc2-btn--sm" data-action="remove-resource" disabled={saving} onClick={onRemove}><Glyph kind="x" />{' Remove resource'}</button>}
-    <button key="c" type="button" className="fc2-btn fc2-btn--sm" data-action="cancel-resources" disabled={saving} onClick={onCancel}>{'Cancel'}</button>
-    <button key="s" type="submit" className="fc2-btn fc2-btn--sm fc2-btn--pri" data-action="save-resources" disabled={saving || !ready} aria-busy={busy}>{saving ? 'Saving…' : isNew ? 'Create' : 'Save'}</button>
+function ConfirmRemove({ name, usage, saving, onKeep, onRemove }: { name: string; usage: SharedResourceV2 | undefined; saving: boolean; onKeep: () => void; onRemove: () => void }) {
+  const busy = usage === undefined || usage.in_use + usage.queued === 0 ? '' : ` ${usage.in_use} in use and ${usage.queued} waiting.`
+  return <div className="fc2-res-actions fc2-res-formbar" role="group" aria-label="Confirm removal">
+    <span key="q" className="fc2-res-grow">{`Remove ${name}?${busy} Hooks that claim it will wait until it is added back.`}</span>
+    <button key="k" type="button" className="fc2-btn fc2-btn--sm" data-action="keep-resource" onClick={onKeep}>{'Keep'}</button>
+    <button key="r" type="button" className="fc2-btn fc2-btn--sm fc2-res-remove" data-action="confirm-remove" disabled={saving} onClick={onRemove}>{'Remove'}</button>
   </div>
 }
 
-/** The create/edit form: name, how many slots and how they are named. The server validates names on save. */
-export function ResourceForm({ d, onChange, error, saving, onSubmit, onCancel, onRemove }: {
-  d: ResourceDraft; onChange: (d: ResourceDraft) => void; error: string | null; saving: boolean
+function FormBar({ d, usage, saving, onCancel, onRemove }: { d: ResourceDraft; usage: SharedResourceV2 | undefined; saving: boolean; onCancel: () => void; onRemove: () => void }) {
+  const [confirming, setConfirming] = useState(false)
+  const missing = missingPart(d)
+  if (confirming) return <ConfirmRemove name={d.original ?? ''} usage={usage} saving={saving} onKeep={() => setConfirming(false)} onRemove={onRemove} />
+  return <div className="fc2-res-actions fc2-res-formbar">
+    {d.original === null ? null : <button key="rm" type="button" className="fc2-btn fc2-btn--sm fc2-res-remove" data-action="remove-resource" disabled={saving} onClick={() => setConfirming(true)}>{'Remove…'}</button>}
+    <span key="h" className="fc2-help fc2-res-grow" aria-live="polite">{missing ?? ''}</span>
+    <button key="c" type="button" className="fc2-btn fc2-btn--sm" data-action="cancel-resources" disabled={saving} onClick={onCancel}>{'Cancel'}</button>
+    <button key="s" type="submit" className="fc2-btn fc2-btn--sm fc2-btn--pri" data-action="save-resources" disabled={saving || missing !== null} aria-busy={saving ? 'true' : 'false'}>{saving ? 'Saving…' : d.original === null ? 'Create' : 'Save'}</button>
+  </div>
+}
+
+function FormHead({ d, usage }: { d: ResourceDraft; usage: SharedResourceV2 | undefined }) {
+  if (d.original === null) return <h4 id="fc2-res-form-h" className="fc2-res-head">{'New resource'}</h4>
+  return <h4 id="fc2-res-form-h" className="fc2-res-head">{`Edit ${d.original}`}{usage === undefined ? null
+    : <span key="u" className="fc2-help">{` · ${usage.in_use} of ${usage.slots.length} in use`}{usage.queued > 0 ? <span key="q" className="fc2-tone" data-tone="warn">{`\u00a0· ${usage.queued} waiting`}</span> : null}</span>}</h4>
+}
+
+function NameField({ d, hint, error, onChange }: { d: ResourceDraft; hint: string; error: string | null; onChange: Edit }) {
+  const ref = useRef<HTMLInputElement | null>(null)
+  useEffect(() => { try { ref.current?.focus() } catch { /* focus is best-effort */ } }, [])
+  return <div className="fc2-field">
+    <label key="l" className="fc2-label" htmlFor="fc2-res-name">{'Name'}</label>
+    <input key="i" ref={ref} id="fc2-res-name" name="name" className="fc2-in fc2-mono fc2-res-name-in" type="text" spellCheck={false} autoComplete="off" placeholder="browser"
+      aria-invalid={error === null ? undefined : 'true'} aria-describedby={error === null ? 'fc2-res-name-hint' : 'fc2-res-name-err'} value={d.name}
+      onChange={(e: ChangeEvent<HTMLInputElement>) => onChange({ ...d, name: text(e) })} />
+    {error === null
+      ? <p key="h" id="fc2-res-name-hint" className="fc2-help">{hint}</p>
+      : <p key="e" id="fc2-res-name-err" className="fc2-err" role="alert">{error}</p>}
+  </div>
+}
+
+/** The create/edit form: name, how many slots and how they are named. The server validates the name on save. */
+export function ResourceForm({ d, usage, hints, onChange, error, saving, onSubmit, onCancel, onRemove }: {
+  d: ResourceDraft; usage: SharedResourceV2 | undefined; hints: Pick<ResourcesPolicyV2, 'name_hint' | 'slot_hint'>; onChange: Edit
+  error: { field: ErrorField; message: string } | null; saving: boolean
   onSubmit: (e: FormEvent<HTMLFormElement>) => void; onCancel: () => void; onRemove: () => void
 }) {
-  const label = d.original === null ? 'New shared resource' : `Edit ${d.original}`
-  return <form className="fc2-res-form" data-resources-editor="true" aria-label={label} aria-busy={saving ? 'true' : 'false'} noValidate onSubmit={onSubmit}>
-    <label key="nl" className="fc2-label" htmlFor="fc2-res-name">{'Name'}</label>
-    <input key="n" id="fc2-res-name" name="name" className="fc2-in fc2-mono" type="text" spellCheck={false} autoComplete="off" placeholder="browser, port, gpu…" value={d.name}
-      onChange={(e: ChangeEvent<HTMLInputElement>) => onChange({ ...d, name: text(e) })} />
-    <span key="sl" className="fc2-label">{'Slots'}</span>
-    <div key="s" className="fc2-res-actions"><SlotCount key="c" d={d} onChange={onChange} /><Seg key="m" label="Slot naming" options={NAMINGS} value={d.naming} onChange={v => onChange(setNaming(d, v as Naming))} /></div>
-    <span key="ll" className="fc2-label">{d.naming === 'custom' ? 'Names' : 'Preview'}</span>
-    <SlotNames key="names" d={d} onChange={onChange} />
+  const onKeyDown = (e: KeyboardEvent<HTMLFormElement>) => { if (e.key === 'Escape' && !saving) { e.preventDefault(); onCancel() } }
+  return <form className="fc2-res-form" data-resources-editor="true" aria-labelledby="fc2-res-form-h" aria-busy={saving ? 'true' : 'false'} noValidate onSubmit={onSubmit} onKeyDown={onKeyDown}>
+    <FormHead key="h" d={d} usage={usage} />
+    <NameField key="n" d={d} hint={hints.name_hint} error={error?.field === 'name' ? error.message : null} onChange={onChange} />
+    <Slots key="s" d={d} onChange={onChange} hint={hints.slot_hint} />
     <EnvLine key="env" d={d} />
-    {error === null ? null : <p key="e" className="fc2-err" role="alert">{error}</p>}
-    <FormBar key="bar" d={d} saving={saving} onCancel={onCancel} onRemove={onRemove} />
+    {error?.field === 'form' ? <p key="e" className="fc2-err" role="alert">{error.message}</p> : null}
+    <FormBar key="bar" d={d} usage={usage} saving={saving} onCancel={onCancel} onRemove={onRemove} />
   </form>
 }

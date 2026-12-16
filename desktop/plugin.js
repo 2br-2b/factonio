@@ -883,28 +883,40 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 @container (max-width: 640px) { .fc2-repo-head, .fc2-pol, .fc2-repos-tab .fc2-drawer { padding-left: 12px; padding-right: 12px; } }
 
 /* == fc2:resources == Settings → Shared resources (rows and the create/edit form) and the Resources tab board. */
+.fc2-res-body { container-type: inline-size; display: flex; flex-direction: column; }
 .fc2-res-rows { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.fc2-res-row { display: grid; grid-template-columns: minmax(96px, 160px) 1fr auto auto; align-items: center; gap: 8px 12px; padding: 8px 0; border-top: 1px solid var(--fc2-line); }
+.fc2-res-row { display: grid; grid-template-columns: minmax(96px, 160px) minmax(0, 1fr) auto auto; grid-template-areas: "name chips use edit"; align-items: center; gap: 6px 12px; padding: 8px 0; border-top: 1px solid var(--fc2-line); }
 .fc2-res-row:first-child { border-top: 0; }
-.fc2-res-row--edit { display: block; }
+.fc2-res-row > .fc2-res-name { grid-area: name; }
+.fc2-res-row > .fc2-res-chips { grid-area: chips; }
+.fc2-res-row > .fc2-help { grid-area: use; white-space: nowrap; }
+.fc2-res-row > .fc2-btn { grid-area: edit; }
+.fc2-res-row--edit { display: block; padding: 0; }
 .fc2-res-name { font-weight: 600; color: var(--fc2-fg-0); }
-.fc2-res-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.fc2-res-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.fc2-res-gap { white-space: nowrap; }
 .fc2-res-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .fc2-res-switch { font-size: var(--fc2-t12); color: var(--fc2-fg-1); }
-.fc2-res-add { align-self: flex-start; }
-.fc2-res-form > .fc2-label { align-self: start; padding-top: 6px; }
-.fc2-res-form { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; gap: 10px 14px; padding: 12px 14px; border: 1px solid var(--ui-accent); border-radius: var(--fc2-r2); background: color-mix(in srgb, var(--ui-accent) 5%, transparent); }
-.fc2-res-form > .fc2-in { max-width: 280px; }
+.fc2-res-add { align-self: flex-start; gap: 4px; }
+.fc2-in.fc2-mono { font-family: var(--dt-font-mono, ui-monospace, monospace); font-variant-ligatures: none; }
+.fc2-res-form { display: flex; flex-direction: column; gap: 14px; margin: 4px 0; padding: 12px 14px 12px; border-radius: var(--fc2-r2); background: var(--fc2-bg-2); }
+.fc2-res-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; margin: 0; font-size: var(--fc2-t13); font-weight: 600; line-height: 20px; color: var(--fc2-fg-0); }
+.fc2-res-form .fc2-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.fc2-res-form .fc2-help { margin: 0; }
+.fc2-res-name-in { width: 100%; max-width: 280px; }
+.fc2-res-form .fc2-in::placeholder { color: var(--fc2-fg-2); opacity: 1; }
 .fc2-res-step { display: inline-flex; align-items: center; gap: 4px; }
-.fc2-res-step .fc2-in { width: 52px; text-align: center; }
-.fc2-res-custom { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.fc2-res-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
-.fc2-res-grid .fc2-in, .fc2-res-start { width: 100%; max-width: 160px; }
-.fc2-res-env, .fc2-res-form > .fc2-err, .fc2-res-formbar { grid-column: 1 / -1; }
-.fc2-res-env { font-family: var(--dt-font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
-.fc2-res-formbar { justify-content: flex-end; }
-.fc2-res-formbar [data-action="remove-resource"] { margin-right: auto; color: var(--fc2-bad); }
-.fc2-res-board { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; border: 1px solid var(--fc2-line); border-radius: var(--fc2-r3); background: var(--fc2-bg-1); color: var(--fc2-fg-0); font-size: var(--fc2-t13); }
+.fc2-res-step .fc2-in { width: 56px; text-align: center; font-variant-numeric: tabular-nums; }
+.fc2-res-start { width: 96px; }
+.fc2-res-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.fc2-res-grid .fc2-in { width: 104px; }
+.fc2-res-formbar { padding-top: 10px; border-top: 1px solid var(--fc2-line); }
+.fc2-res-grow { flex: 1 1 160px; min-width: 0; }
+.fc2-res-remove { color: color-mix(in srgb, var(--fc2-bad) 72%, var(--fc2-fg-0)); }
+@container (max-width: 520px) {
+  .fc2-res-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name edit" "chips chips" "use use"; }
+}
+.fc2-res-board { container-type: inline-size; display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; border: 1px solid var(--fc2-line); border-radius: var(--fc2-r3); background: var(--fc2-bg-1); color: var(--fc2-fg-0); font-size: var(--fc2-t13); }
 .fc2-res-split { display: grid; grid-template-columns: minmax(160px, 220px) minmax(0, 1fr); gap: 16px; }
 .fc2-res-list { display: flex; flex-direction: column; gap: 4px; padding-right: 12px; border-right: 1px solid var(--fc2-line); }
 .fc2-res-li { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--fc2-r2); background: none; color: var(--fc2-fg-0); text-align: left; cursor: pointer; font: inherit; }
@@ -921,7 +933,7 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-res-user { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fc2-res-queue { display: flex; flex-direction: column; gap: 6px; margin: 0; padding-left: 20px; }
 .fc2-res-queue li::marker { color: var(--fc2-warn); }
-@container (max-width: 520px) { .fc2-res-split, .fc2-res-form, .fc2-res-row { grid-template-columns: minmax(0, 1fr); } .fc2-res-list { padding-right: 0; border-right: 0; } }
+@container (max-width: 520px) { .fc2-res-split { grid-template-columns: minmax(0, 1fr); } .fc2-res-list { padding-right: 0; border-right: 0; } }
 
 /* == fc2:settings == */
 .fc2-settings { max-width: 640px; color: var(--fc2-fg-0); font-size: var(--fc2-t13); }
@@ -1557,6 +1569,10 @@ var SHAPES = {
   dash: /* @__PURE__ */ jsx("path", {
     className: "fc2-g-s",
     d: "M2.5 5.5h6"
+  }),
+  plus: /* @__PURE__ */ jsx("path", {
+    className: "fc2-g-s",
+    d: "M5.5 2.5v6M2.5 5.5h6"
   })
 };
 var SPIN_PERIOD_MS = 1200;
@@ -5532,46 +5548,41 @@ function Section({ id, title, aside, children }) {
 // src/desktop/views/repos/ResourceForm.tsx
 import { jsx as jsx25, jsxs as jsxs20 } from "react/jsx-runtime";
 var WHOLE = /^\d+$/;
-var NAMINGS = [{ value: "numbered", label: "0, 1, 2…" }, { value: "start", label: "Start at…" }, { value: "custom", label: "Custom names" }];
+var NAMINGS = [{ value: "numbered", label: "Numbered" }, { value: "named", label: "Named" }];
 var countUp = (first, n) => Array.from({ length: n }, (_, i) => String(BigInt(first) + BigInt(i)));
-function draftSlots(d) {
-  if (d.naming === "numbered")
-    return countUp("0", d.count);
-  if (d.naming === "start")
-    return WHOLE.test(d.start.trim()) ? countUp(d.start.trim(), d.count) : Array(d.count).fill("");
-  return d.custom;
+function slotNumbers(d) {
+  const first = (d.named[0] ?? "").trim();
+  const start = d.start.trim();
+  return countUp(WHOLE.test(first) ? first : WHOLE.test(start) ? start : "0", d.count);
 }
-var newDraft2 = () => ({ original: null, name: "", count: 1, naming: "numbered", start: "", custom: [""], undo: null });
-function draftOf(name, slots) {
-  const base = { original: name, name, count: slots.length, start: "", custom: slots, undo: null };
+function draftSlots(d) {
+  if (d.naming === "named")
+    return slotNumbers(d).map((n, i) => (d.named[i] ?? "").trim() || n);
+  return WHOLE.test(d.start.trim()) ? countUp(d.start.trim(), d.count) : Array(d.count).fill("");
+}
+var newDraft2 = () => ({ original: null, name: "", count: 1, naming: "numbered", start: "0", named: [] });
+function isNumbered(slots) {
   const first = slots[0] ?? "";
   const run = WHOLE.test(first) ? countUp(first, slots.length) : [];
-  if (!slots.every((s, i) => s === run[i]))
-    return { ...base, naming: "custom" };
-  return first === "0" ? { ...base, naming: "numbered" } : { ...base, naming: "start", start: first };
+  return slots.every((s, i) => s === run[i]);
 }
-function autofill(custom) {
-  const first = (custom[0] ?? "").trim();
-  if (!WHOLE.test(first) || !custom.slice(1).some((s) => s.trim() === ""))
-    return null;
-  const run = countUp(first, custom.length);
-  return custom.map((s, i) => s.trim() === "" ? run[i] ?? s : s);
+function draftOf(name, slots) {
+  const first = slots[0] ?? "";
+  const numbered = isNumbered(slots);
+  return { original: name, name, count: slots.length, naming: numbered ? "numbered" : "named", start: numbered ? first : "0", named: numbered ? [] : slots };
 }
-function resize(d, count) {
-  const n = Math.max(1, count);
-  return { ...d, count: n, custom: Array.from({ length: n }, (_, i) => d.custom[i] ?? ""), undo: null };
-}
-function setNaming(d, naming) {
-  const shown = draftSlots(d);
-  const custom = naming === "custom" && d.naming !== "custom" && shown.every((s) => s !== "") ? shown : d.custom;
-  return { ...d, naming, custom, undo: null };
+function missingPart(d) {
+  if (d.name.trim() === "")
+    return "Name the resource to continue.";
+  return d.naming === "numbered" && !WHOLE.test(d.start.trim()) ? "Numbering starts from a whole number." : null;
 }
 var text = (e) => String(e.target.value);
 function SlotCount({ d, onChange }) {
+  const set = (n) => onChange({ ...d, count: Math.max(1, n) });
   return /* @__PURE__ */ jsxs20("span", {
     className: "fc2-res-step",
     role: "group",
-    "aria-label": "Slots",
+    "aria-label": "Number of slots",
     children: [
       /* @__PURE__ */ jsx25("button", {
         type: "button",
@@ -5579,20 +5590,23 @@ function SlotCount({ d, onChange }) {
         "data-action": "fewer-slots",
         "aria-label": "Fewer slots",
         disabled: d.count <= 1,
-        onClick: () => onChange(resize(d, d.count - 1)),
-        children: "−"
+        onClick: () => set(d.count - 1),
+        children: /* @__PURE__ */ jsx25(Glyph, {
+          kind: "dash"
+        })
       }, "d"),
       /* @__PURE__ */ jsx25("input", {
         name: "count",
-        className: "fc2-in fc2-mono",
-        type: "text",
-        inputMode: "numeric",
-        "aria-label": "How many slots",
+        className: "fc2-in",
+        type: "number",
+        min: 1,
+        step: 1,
+        "aria-label": "Number of slots",
         value: String(d.count),
         onChange: (e) => {
           const n = Number.parseInt(text(e), 10);
           if (Number.isInteger(n))
-            onChange(resize(d, n));
+            set(n);
         }
       }, "n"),
       /* @__PURE__ */ jsx25("button", {
@@ -5600,121 +5614,196 @@ function SlotCount({ d, onChange }) {
         className: "fc2-btn fc2-btn--sm",
         "data-action": "more-slots",
         "aria-label": "More slots",
-        onClick: () => onChange(resize(d, d.count + 1)),
-        children: "+"
+        onClick: () => set(d.count + 1),
+        children: /* @__PURE__ */ jsx25(Glyph, {
+          kind: "plus"
+        })
       }, "u")
     ]
   });
 }
-function CustomNames({ d, onChange }) {
-  const filled = autofill(d.custom);
-  const undo = d.undo;
-  return /* @__PURE__ */ jsxs20("div", {
-    className: "fc2-res-custom",
+var SHOWN_HEAD = 3;
+var MAX_SHOWN = 6;
+function SlotChips({ slots, numbered }) {
+  const chip = (s, j) => /* @__PURE__ */ jsx25("code", {
+    className: "fc2-chip fc2-mono",
+    children: s === "" ? "—" : s
+  }, `p${j}`);
+  if (!numbered || slots.length <= MAX_SHOWN)
+    return /* @__PURE__ */ jsx25("span", {
+      className: "fc2-res-chips",
+      "aria-label": "Slot names",
+      children: slots.map(chip)
+    });
+  const hidden = slots.length - SHOWN_HEAD - 1;
+  return /* @__PURE__ */ jsxs20("span", {
+    className: "fc2-res-chips",
+    "aria-label": `Slot names, ${slots[0] ?? ""} to ${slots[slots.length - 1] ?? ""}`,
     children: [
-      /* @__PURE__ */ jsx25("div", {
-        className: "fc2-res-grid",
-        children: d.custom.map((s, j) => /* @__PURE__ */ jsx25("input", {
-          name: `slot-${j}`,
-          "aria-label": `Slot ${j + 1}`,
-          className: "fc2-in fc2-mono",
-          type: "text",
-          spellCheck: false,
-          autoComplete: "off",
-          placeholder: `slot ${j + 1}`,
-          value: s,
-          onChange: (e) => onChange({ ...d, custom: d.custom.map((v, k) => k === j ? text(e) : v), undo: null })
-        }, `s${j}`))
-      }, "g"),
-      /* @__PURE__ */ jsxs20("div", {
-        className: "fc2-res-actions",
-        children: [
-          filled === null ? null : /* @__PURE__ */ jsx25("button", {
-            type: "button",
-            className: "fc2-btn fc2-btn--sm",
-            "data-action": "autofill-slots",
-            onClick: () => onChange({ ...d, custom: filled, undo: d.custom }),
-            children: `Autofill from ${d.custom[0]?.trim() ?? ""}`
-          }, "f"),
-          undo === null ? null : /* @__PURE__ */ jsx25("button", {
-            type: "button",
-            className: "fc2-btn fc2-btn--sm",
-            "data-action": "undo-autofill",
-            onClick: () => onChange({ ...d, custom: undo, undo: null }),
-            children: "Undo autofill"
-          }, "u")
-        ]
-      }, "a")
+      slots.slice(0, SHOWN_HEAD).map(chip),
+      /* @__PURE__ */ jsx25("span", {
+        className: "fc2-help fc2-res-gap",
+        children: `… ${hidden} more …`
+      }, "gap"),
+      chip(slots[slots.length - 1] ?? "", slots.length - 1)
     ]
   });
 }
-function SlotNames({ d, onChange }) {
-  if (d.naming === "custom")
-    return /* @__PURE__ */ jsx25(CustomNames, {
-      d,
-      onChange
-    });
-  const slots = draftSlots(d);
+function NamedSlots({ d, onChange }) {
+  const setName = (j, v) => onChange({ ...d, named: Array.from({ length: Math.max(d.named.length, d.count) }, (_, k) => k === j ? v : d.named[k] ?? "") });
+  return /* @__PURE__ */ jsx25("div", {
+    className: "fc2-res-grid",
+    children: slotNumbers(d).map((n, j) => /* @__PURE__ */ jsx25("input", {
+      name: `slot-${j}`,
+      "aria-label": `Slot ${j + 1}`,
+      className: "fc2-in fc2-mono",
+      type: "text",
+      spellCheck: false,
+      autoComplete: "off",
+      placeholder: n,
+      value: d.named[j] ?? "",
+      onChange: (e) => setName(j, text(e))
+    }, `s${j}`))
+  });
+}
+function Slots({ d, onChange, hint }) {
   return /* @__PURE__ */ jsxs20("div", {
-    className: "fc2-res-custom",
+    className: "fc2-field",
     children: [
-      d.naming === "start" ? /* @__PURE__ */ jsxs20("label", {
-        className: "fc2-field fc2-field--inline",
+      /* @__PURE__ */ jsx25("span", {
+        className: "fc2-label",
+        children: "Slots"
+      }, "l"),
+      /* @__PURE__ */ jsxs20("div", {
+        className: "fc2-res-actions",
         children: [
-          /* @__PURE__ */ jsx25("span", {
-            className: "fc2-label",
-            children: "First slot"
-          }, "l"),
-          /* @__PURE__ */ jsx25("input", {
-            name: "start",
-            className: "fc2-in fc2-mono fc2-res-start",
-            type: "text",
-            inputMode: "numeric",
-            placeholder: "10001",
-            value: d.start,
-            onChange: (e) => onChange({ ...d, start: text(e) })
-          }, "i")
+          /* @__PURE__ */ jsx25(SlotCount, {
+            d,
+            onChange
+          }, "n"),
+          /* @__PURE__ */ jsx25(Seg, {
+            label: "Slot naming",
+            options: NAMINGS,
+            value: d.naming,
+            onChange: (v) => onChange({ ...d, naming: v })
+          }, "m"),
+          d.naming === "numbered" ? /* @__PURE__ */ jsxs20("label", {
+            className: "fc2-res-actions",
+            children: [
+              /* @__PURE__ */ jsx25("span", {
+                className: "fc2-help",
+                children: "from"
+              }, "t"),
+              /* @__PURE__ */ jsx25("input", {
+                name: "start",
+                className: "fc2-in fc2-mono fc2-res-start",
+                type: "text",
+                inputMode: "numeric",
+                "aria-label": "First slot number",
+                value: d.start,
+                onChange: (e) => onChange({ ...d, start: text(e) })
+              }, "i")
+            ]
+          }, "s") : null
         ]
-      }, "s") : null,
-      /* @__PURE__ */ jsx25("div", {
-        className: "fc2-res-chips",
-        "aria-label": "Slot names",
-        children: slots.map((s, j) => /* @__PURE__ */ jsx25("code", {
-          className: "fc2-chip fc2-mono",
-          children: s === "" ? "?" : s
-        }, `p${j}`))
-      }, "p")
+      }, "c"),
+      d.naming === "numbered" ? /* @__PURE__ */ jsx25(SlotChips, {
+        slots: draftSlots(d),
+        numbered: true
+      }, "p") : /* @__PURE__ */ jsx25(NamedSlots, {
+        d,
+        onChange
+      }, "p"),
+      d.naming === "named" ? /* @__PURE__ */ jsx25("p", {
+        className: "fc2-help",
+        children: `A blank slot takes the number shown in it. ${hint}`
+      }, "h") : null
     ]
   });
 }
 function EnvLine({ d }) {
-  const env = `FACTONIO_RESOURCE_${(d.name.trim() || "name").toUpperCase()}`;
-  const first = draftSlots(d)[0] || "…";
-  return /* @__PURE__ */ jsx25("p", {
-    className: "fc2-help fc2-res-env",
-    children: `Each hook that claims it gets ${env}=${first}${d.count > 1 ? " (one free slot each)." : "."}`
+  const name = d.name.trim();
+  const first = draftSlots(d)[0];
+  if (name === "" || !first)
+    return null;
+  return /* @__PURE__ */ jsxs20("p", {
+    className: "fc2-help",
+    children: [
+      "Each hook that claims ",
+      /* @__PURE__ */ jsx25("code", {
+        className: "fc2-mono",
+        children: name
+      }),
+      " gets ",
+      /* @__PURE__ */ jsx25("code", {
+        className: "fc2-mono",
+        children: `FACTONIO_RESOURCE_${name.toUpperCase()}`
+      }),
+      " set to the slot it holds, for example ",
+      /* @__PURE__ */ jsx25("code", {
+        className: "fc2-mono",
+        children: first
+      }),
+      "."
+    ]
   });
 }
-function FormBar({ d, saving, onCancel, onRemove }) {
-  const isNew = d.original === null;
-  const ready = d.name.trim() !== "" && draftSlots(d).every((s) => s.trim() !== "");
-  const busy = saving ? "true" : "false";
+function ConfirmRemove({ name, usage, saving, onKeep, onRemove }) {
+  const busy = usage === undefined || usage.in_use + usage.queued === 0 ? "" : ` ${usage.in_use} in use and ${usage.queued} waiting.`;
+  return /* @__PURE__ */ jsxs20("div", {
+    className: "fc2-res-actions fc2-res-formbar",
+    role: "group",
+    "aria-label": "Confirm removal",
+    children: [
+      /* @__PURE__ */ jsx25("span", {
+        className: "fc2-res-grow",
+        children: `Remove ${name}?${busy} Hooks that claim it will wait until it is added back.`
+      }, "q"),
+      /* @__PURE__ */ jsx25("button", {
+        type: "button",
+        className: "fc2-btn fc2-btn--sm",
+        "data-action": "keep-resource",
+        onClick: onKeep,
+        children: "Keep"
+      }, "k"),
+      /* @__PURE__ */ jsx25("button", {
+        type: "button",
+        className: "fc2-btn fc2-btn--sm fc2-res-remove",
+        "data-action": "confirm-remove",
+        disabled: saving,
+        onClick: onRemove,
+        children: "Remove"
+      }, "r")
+    ]
+  });
+}
+function FormBar({ d, usage, saving, onCancel, onRemove }) {
+  const [confirming, setConfirming] = useState(false);
+  const missing = missingPart(d);
+  if (confirming)
+    return /* @__PURE__ */ jsx25(ConfirmRemove, {
+      name: d.original ?? "",
+      usage,
+      saving,
+      onKeep: () => setConfirming(false),
+      onRemove
+    });
   return /* @__PURE__ */ jsxs20("div", {
     className: "fc2-res-actions fc2-res-formbar",
     children: [
-      isNew ? null : /* @__PURE__ */ jsxs20("button", {
+      d.original === null ? null : /* @__PURE__ */ jsx25("button", {
         type: "button",
-        className: "fc2-btn fc2-btn--sm",
+        className: "fc2-btn fc2-btn--sm fc2-res-remove",
         "data-action": "remove-resource",
         disabled: saving,
-        onClick: onRemove,
-        children: [
-          /* @__PURE__ */ jsx25(Glyph, {
-            kind: "x"
-          }),
-          " Remove resource"
-        ]
+        onClick: () => setConfirming(true),
+        children: "Remove…"
       }, "rm"),
+      /* @__PURE__ */ jsx25("span", {
+        className: "fc2-help fc2-res-grow",
+        "aria-live": "polite",
+        children: missing ?? ""
+      }, "h"),
       /* @__PURE__ */ jsx25("button", {
         type: "button",
         className: "fc2-btn fc2-btn--sm",
@@ -5727,76 +5816,123 @@ function FormBar({ d, saving, onCancel, onRemove }) {
         type: "submit",
         className: "fc2-btn fc2-btn--sm fc2-btn--pri",
         "data-action": "save-resources",
-        disabled: saving || !ready,
-        "aria-busy": busy,
-        children: saving ? "Saving…" : isNew ? "Create" : "Save"
+        disabled: saving || missing !== null,
+        "aria-busy": saving ? "true" : "false",
+        children: saving ? "Saving…" : d.original === null ? "Create" : "Save"
       }, "s")
     ]
   });
 }
-function ResourceForm({ d, onChange, error, saving, onSubmit, onCancel, onRemove }) {
-  const label = d.original === null ? "New shared resource" : `Edit ${d.original}`;
-  return /* @__PURE__ */ jsxs20("form", {
-    className: "fc2-res-form",
-    "data-resources-editor": "true",
-    "aria-label": label,
-    "aria-busy": saving ? "true" : "false",
-    noValidate: true,
-    onSubmit,
+function FormHead({ d, usage }) {
+  if (d.original === null)
+    return /* @__PURE__ */ jsx25("h4", {
+      id: "fc2-res-form-h",
+      className: "fc2-res-head",
+      children: "New resource"
+    });
+  return /* @__PURE__ */ jsxs20("h4", {
+    id: "fc2-res-form-h",
+    className: "fc2-res-head",
+    children: [
+      `Edit ${d.original}`,
+      usage === undefined ? null : /* @__PURE__ */ jsxs20("span", {
+        className: "fc2-help",
+        children: [
+          ` · ${usage.in_use} of ${usage.slots.length} in use`,
+          usage.queued > 0 ? /* @__PURE__ */ jsx25("span", {
+            className: "fc2-tone",
+            "data-tone": "warn",
+            children: ` · ${usage.queued} waiting`
+          }, "q") : null
+        ]
+      }, "u")
+    ]
+  });
+}
+function NameField({ d, hint, error, onChange }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    try {
+      ref.current?.focus();
+    } catch {}
+  }, []);
+  return /* @__PURE__ */ jsxs20("div", {
+    className: "fc2-field",
     children: [
       /* @__PURE__ */ jsx25("label", {
         className: "fc2-label",
         htmlFor: "fc2-res-name",
         children: "Name"
-      }, "nl"),
+      }, "l"),
       /* @__PURE__ */ jsx25("input", {
+        ref,
         id: "fc2-res-name",
         name: "name",
-        className: "fc2-in fc2-mono",
+        className: "fc2-in fc2-mono fc2-res-name-in",
         type: "text",
         spellCheck: false,
         autoComplete: "off",
-        placeholder: "browser, port, gpu…",
+        placeholder: "browser",
+        "aria-invalid": error === null ? undefined : "true",
+        "aria-describedby": error === null ? "fc2-res-name-hint" : "fc2-res-name-err",
         value: d.name,
         onChange: (e) => onChange({ ...d, name: text(e) })
-      }, "n"),
-      /* @__PURE__ */ jsx25("span", {
-        className: "fc2-label",
-        children: "Slots"
-      }, "sl"),
-      /* @__PURE__ */ jsxs20("div", {
-        className: "fc2-res-actions",
-        children: [
-          /* @__PURE__ */ jsx25(SlotCount, {
-            d,
-            onChange
-          }, "c"),
-          /* @__PURE__ */ jsx25(Seg, {
-            label: "Slot naming",
-            options: NAMINGS,
-            value: d.naming,
-            onChange: (v) => onChange(setNaming(d, v))
-          }, "m")
-        ]
-      }, "s"),
-      /* @__PURE__ */ jsx25("span", {
-        className: "fc2-label",
-        children: d.naming === "custom" ? "Names" : "Preview"
-      }, "ll"),
-      /* @__PURE__ */ jsx25(SlotNames, {
-        d,
-        onChange
-      }, "names"),
-      /* @__PURE__ */ jsx25(EnvLine, {
-        d
-      }, "env"),
-      error === null ? null : /* @__PURE__ */ jsx25("p", {
+      }, "i"),
+      error === null ? /* @__PURE__ */ jsx25("p", {
+        id: "fc2-res-name-hint",
+        className: "fc2-help",
+        children: hint
+      }, "h") : /* @__PURE__ */ jsx25("p", {
+        id: "fc2-res-name-err",
         className: "fc2-err",
         role: "alert",
         children: error
-      }, "e"),
+      }, "e")
+    ]
+  });
+}
+function ResourceForm({ d, usage, hints, onChange, error, saving, onSubmit, onCancel, onRemove }) {
+  const onKeyDown = (e) => {
+    if (e.key === "Escape" && !saving) {
+      e.preventDefault();
+      onCancel();
+    }
+  };
+  return /* @__PURE__ */ jsxs20("form", {
+    className: "fc2-res-form",
+    "data-resources-editor": "true",
+    "aria-labelledby": "fc2-res-form-h",
+    "aria-busy": saving ? "true" : "false",
+    noValidate: true,
+    onSubmit,
+    onKeyDown,
+    children: [
+      /* @__PURE__ */ jsx25(FormHead, {
+        d,
+        usage
+      }, "h"),
+      /* @__PURE__ */ jsx25(NameField, {
+        d,
+        hint: hints.name_hint,
+        error: error?.field === "name" ? error.message : null,
+        onChange
+      }, "n"),
+      /* @__PURE__ */ jsx25(Slots, {
+        d,
+        onChange,
+        hint: hints.slot_hint
+      }, "s"),
+      /* @__PURE__ */ jsx25(EnvLine, {
+        d
+      }, "env"),
+      error?.field === "form" ? /* @__PURE__ */ jsx25("p", {
+        className: "fc2-err",
+        role: "alert",
+        children: error.message
+      }, "e") : null,
       /* @__PURE__ */ jsx25(FormBar, {
         d,
+        usage,
         saving,
         onCancel,
         onRemove
@@ -5818,12 +5954,9 @@ function ResourceRow({ r, onEdit }) {
         className: "fc2-mono fc2-res-name",
         children: r.name
       }, "n"),
-      /* @__PURE__ */ jsx26("span", {
-        className: "fc2-res-chips",
-        children: r.slots.map((s) => /* @__PURE__ */ jsx26("code", {
-          className: "fc2-chip fc2-mono",
-          children: s
-        }, s))
+      /* @__PURE__ */ jsx26(SlotChips, {
+        slots: r.slots,
+        numbered: isNumbered(r.slots)
       }, "s"),
       /* @__PURE__ */ jsxs21("span", {
         className: "fc2-help",
@@ -5891,7 +6024,7 @@ function useResourcesWrite(ctx) {
     try {
       await putResources(ctx, body);
     } catch (err) {
-      setError(parseV2Error(err).message);
+      setError({ field: "form", message: parseV2Error(err).message });
       return false;
     } finally {
       locks.release(LOCK);
@@ -5925,13 +6058,19 @@ function ResourcesSection({ ctx, resources }) {
     const name = d.name.trim();
     const others = othersOf(resources, d);
     if (Object.hasOwn(others, name))
-      setError(`Another resource is named ${name}.`);
+      setError({ field: "name", message: `Another resource is named ${name}.` });
     else
       finish(write({ resources: { ...others, [name]: draftSlots(d) } }, `Saved ${name}`));
   };
+  const usage = (d) => resources.items.find((r) => r.name === d.original);
   const form = (d) => /* @__PURE__ */ jsx26(ResourceForm, {
     d,
-    onChange: setDraft,
+    usage: usage(d),
+    hints: resources,
+    onChange: (next) => {
+      setDraft(next);
+      setError(null);
+    },
     error,
     saving,
     onSubmit: (e) => save(e, d),
@@ -5950,6 +6089,10 @@ function ResourcesSection({ ctx, resources }) {
       onToggle: toggle
     }),
     children: [
+      /* @__PURE__ */ jsx26("p", {
+        className: "fc2-help",
+        children: "Hooks that claim a resource take turns for its slots across every Workstream on this host. Only the host owner can change them."
+      }, "n"),
       resources.error === null ? null : /* @__PURE__ */ jsxs21("p", {
         className: "fc2-note",
         "data-tone": "warn",
@@ -5964,33 +6107,39 @@ function ResourcesSection({ ctx, resources }) {
         className: "fc2-help",
         children: "No shared resources are configured."
       }, "none") : null,
-      /* @__PURE__ */ jsx26("ul", {
-        className: "fc2-res-rows",
-        children: resources.items.map((r) => draft?.original === r.name ? /* @__PURE__ */ jsx26("li", {
-          className: "fc2-res-row fc2-res-row--edit",
-          children: form(draft)
-        }, r.name) : /* @__PURE__ */ jsx26(ResourceRow, {
-          r,
-          onEdit: () => open(draftOf(r.name, r.slots))
-        }, r.name))
-      }, "rows"),
-      draft !== null && draft.original === null ? form(draft) : null,
+      /* @__PURE__ */ jsxs21("div", {
+        className: "fc2-res-body",
+        children: [
+          /* @__PURE__ */ jsx26("ul", {
+            className: "fc2-res-rows",
+            children: resources.items.map((r) => draft?.original === r.name ? /* @__PURE__ */ jsx26("li", {
+              className: "fc2-res-row fc2-res-row--edit",
+              children: form(draft)
+            }, r.name) : /* @__PURE__ */ jsx26(ResourceRow, {
+              r,
+              onEdit: () => open(draftOf(r.name, r.slots))
+            }, r.name))
+          }, "rows"),
+          draft !== null && draft.original === null ? form(draft) : null
+        ]
+      }, "body"),
       draft === null && error !== null ? /* @__PURE__ */ jsx26("p", {
         className: "fc2-err",
         role: "alert",
-        children: error
+        children: error.message
       }, "e") : null,
-      draft === null ? /* @__PURE__ */ jsx26("button", {
+      draft === null ? /* @__PURE__ */ jsxs21("button", {
         type: "button",
         className: "fc2-btn fc2-btn--sm fc2-res-add",
         "data-action": "add-resource",
         onClick: () => open(newDraft2()),
-        children: "+ Add resource"
-      }, "add") : null,
-      /* @__PURE__ */ jsx26("p", {
-        className: "fc2-help",
-        children: "Hooks that claim a resource take turns for its slots across every Workstream on this host. Removing a resource makes hooks that claim it wait. Owner-only."
-      }, "n")
+        children: [
+          /* @__PURE__ */ jsx26(Glyph, {
+            kind: "plus"
+          }),
+          " Add resource"
+        ]
+      }, "add") : null
     ]
   });
 }

@@ -8,8 +8,8 @@ import { parseV2Error, putResources, v2Key } from '../../api/v2'
 import { Glyph } from '../../components/Glyph'
 import type { ResourcesPolicyV2, SharedResourceV2 } from '../../types/api.generated'
 import { Section } from './policyFields'
-import type { ResourceDraft } from './ResourceForm'
-import { ResourceForm, draftOf, draftSlots, newDraft } from './ResourceForm'
+import type { ErrorField, ResourceDraft } from './ResourceForm'
+import { ResourceForm, SlotChips, draftOf, draftSlots, isNumbered, newDraft } from './ResourceForm'
 
 const LOCK = 'host'
 const RESOURCES_HREF = pageHref({ tab: 'resources' })
@@ -17,7 +17,7 @@ const RESOURCES_HREF = pageHref({ tab: 'resources' })
 function ResourceRow({ r, onEdit }: { r: SharedResourceV2; onEdit: () => void }) {
   return <li className="fc2-res-row" data-resource={r.name}>
     <code key="n" className="fc2-mono fc2-res-name">{r.name}</code>
-    <span key="s" className="fc2-res-chips">{r.slots.map(s => <code key={s} className="fc2-chip fc2-mono">{s}</code>)}</span>
+    <SlotChips key="s" slots={r.slots} numbered={isNumbered(r.slots)} />
     <span key="u" className="fc2-help">{`${r.in_use} of ${r.slots.length} in use`}{r.queued > 0 ? <span key="q" className="fc2-tone" data-tone="warn">{`\u00a0· ${r.queued} waiting`}</span> : null}</span>
     <button key="e" type="button" className="fc2-btn fc2-btn--sm" data-action="edit-resource" aria-label={`Edit ${r.name}`} onClick={onEdit}>{'Edit'}</button>
   </li>
@@ -41,14 +41,14 @@ const othersOf = (resources: ResourcesPolicyV2, d: ResourceDraft): Record<string
 function useResourcesWrite(ctx: PluginContext) {
   const client = useQueryClient()
   const locks = usePendingLocks(ctx, 'resources')
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ field: ErrorField; message: string } | null>(null)
   const write = async (body: ResourcesWrite, done: string): Promise<boolean> => {
     if (!locks.claim(LOCK)) return false
     setError(null)
     try {
       await putResources(ctx, body)
     } catch (err) {
-      setError(parseV2Error(err).message)
+      setError({ field: 'form', message: parseV2Error(err).message })
       return false
     } finally {
       locks.release(LOCK)
@@ -75,21 +75,24 @@ export function ResourcesSection({ ctx, resources }: { ctx: PluginContext; resou
     e.preventDefault()
     const name = d.name.trim()
     const others = othersOf(resources, d)
-    if (Object.hasOwn(others, name)) setError(`Another resource is named ${name}.`)
+    if (Object.hasOwn(others, name)) setError({ field: 'name', message: `Another resource is named ${name}.` })
     else finish(write({ resources: { ...others, [name]: draftSlots(d) } }, `Saved ${name}`))
   }
-  const form = (d: ResourceDraft): ReactNode => <ResourceForm key="form" d={d} onChange={setDraft} error={error} saving={saving}
+  const usage = (d: ResourceDraft) => resources.items.find(r => r.name === d.original)
+  const form = (d: ResourceDraft): ReactNode => <ResourceForm key="form" d={d} usage={usage(d)} hints={resources} onChange={next => { setDraft(next); setError(null) }} error={error} saving={saving}
     onSubmit={e => save(e, d)} onCancel={() => open(null)} onRemove={() => finish(write({ resources: othersOf(resources, d) }, `Removed ${d.original ?? ''}`))} />
   const toggle = () => { void write({ tab: !resources.tab }, resources.tab ? 'Resources tab hidden' : 'Resources tab shown') }
   return <Section id="fc2-pr-h" title="Shared resources" aside={<TabSwitch on={resources.tab} saving={saving} onToggle={toggle} />}>
+    <p key="n" className="fc2-help">{'Hooks that claim a resource take turns for its slots across every Workstream on this host. Only the host owner can change them.'}</p>
     {resources.error === null ? null : <p key="w" className="fc2-note" data-tone="warn"><Glyph kind="dia" />{` ${resources.error}`}</p>}
     {resources.items.length === 0 && draft === null ? <p key="none" className="fc2-help">{'No shared resources are configured.'}</p> : null}
+    <div key="body" className="fc2-res-body">
     <ul key="rows" className="fc2-res-rows">{resources.items.map(r => (draft?.original === r.name
       ? <li key={r.name} className="fc2-res-row fc2-res-row--edit">{form(draft)}</li>
       : <ResourceRow key={r.name} r={r} onEdit={() => open(draftOf(r.name, r.slots))} />))}</ul>
     {draft !== null && draft.original === null ? form(draft) : null}
-    {draft === null && error !== null ? <p key="e" className="fc2-err" role="alert">{error}</p> : null}
-    {draft === null ? <button key="add" type="button" className="fc2-btn fc2-btn--sm fc2-res-add" data-action="add-resource" onClick={() => open(newDraft())}>{'+ Add resource'}</button> : null}
-    <p key="n" className="fc2-help">{'Hooks that claim a resource take turns for its slots across every Workstream on this host. Removing a resource makes hooks that claim it wait. Owner-only.'}</p>
+    </div>
+    {draft === null && error !== null ? <p key="e" className="fc2-err" role="alert">{error.message}</p> : null}
+    {draft === null ? <button key="add" type="button" className="fc2-btn fc2-btn--sm fc2-res-add" data-action="add-resource" onClick={() => open(newDraft())}><Glyph kind="plus" />{' Add resource'}</button> : null}
   </Section>
 }

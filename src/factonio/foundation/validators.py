@@ -55,6 +55,9 @@ TOOLKIT_TOOL_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}", re.ASCII)
 # comma-separated value, so it may hold neither a comma nor whitespace.
 RESOURCE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*", re.ASCII)
 RESOURCE_LABEL_RE = re.compile(r"[^,\s]+")
+# The same two rules in words, for the Desktop form to show next to its fields.
+RESOURCE_NAME_HINT = "Lowercase letters, digits and _, starting with a letter."
+RESOURCE_SLOT_HINT = "Slot names are unique and contain no spaces or commas."
 
 _GITHUB_URL_RE = re.compile(
     r"\A(?:https?://github\.com/|git@github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\Z"

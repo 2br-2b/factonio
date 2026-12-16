@@ -115,9 +115,12 @@ class SharedResourceV2(Wire):
 
 
 class ResourcesPolicyV2(Wire):
-    """`settings.resources` (no items and the validation ``error`` when it is invalid) and ``settings.resources_tab``."""
+    """`settings.resources` (no items and the validation ``error`` when it is invalid), ``settings.resources_tab``, and
+    the name and slot rules in words for the editor."""
 
     tab: bool
+    name_hint: str
+    slot_hint: str
     items: list[SharedResourceV2]
     error: Optional[str]
 

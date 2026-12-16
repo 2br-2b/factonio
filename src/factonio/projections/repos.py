@@ -39,7 +39,7 @@ from ..foundation.vocabulary import (
     is_host_path_value,
 )
 from ..foundation.store_kanban import query_card_heads, resolve_kanban_db_path
-from ..foundation.validators import validate_host_resources
+from ..foundation.validators import RESOURCE_NAME_HINT, RESOURCE_SLOT_HINT, validate_host_resources
 from ..harness import approval
 from ..harness.approval import APPROVALS_FILE
 from ..harness.runtime_parts.resource_slots import resource_status
@@ -661,9 +661,11 @@ def _resource_status(settings: Mapping[str, Any]) -> tuple[dict[str, tuple[str, 
 def resources_policy(settings: Mapping[str, Any]) -> dict[str, Any]:
     """The `/v2/policy` ``resources`` block: each owner-configured shared resource with its slot names and how many
     slots are in use / requests are queued right now (read-only `resource_status`), and whether the owner shows the
-    Resources tab. An invalid ``settings.resources`` serves no items and its validation ``error``."""
+    Resources tab, plus the name and slot rules in words. An invalid ``settings.resources`` serves no items and its
+    validation ``error``."""
     capacities, status, error = _resource_status(settings)
-    return {"tab": settings.get("resources_tab") is True, "error": error, "items": [
+    return {"tab": settings.get("resources_tab") is True, "name_hint": RESOURCE_NAME_HINT, "slot_hint": RESOURCE_SLOT_HINT,
+            "error": error, "items": [
         {"name": name, "slots": list(labels), "in_use": len(status[name]["held"]), "queued": len(status[name]["queued"])}
         for name, labels in sorted(capacities.items())]}
 

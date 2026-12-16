@@ -767,6 +767,9 @@ class TestTelemetryPolicy(unittest.TestCase):
             self.assertFalse((config.repos_store_path().parent / "traces").exists())
 
 
+HINTS = ("Lowercase letters, digits and _, starting with a letter.", "Slot names are unique and contain no spaces or commas.")
+
+
 class TestSharedResources(unittest.TestCase):
     """`GET /v2/policy` ``resources`` (owner capacity plus live use from `resources.db`) and `PUT /v2/resources`."""
 
@@ -778,14 +781,14 @@ class TestSharedResources(unittest.TestCase):
         from factonio.harness.runtime_parts.resource_slots import hold_resources
 
         with _home() as (home, client, _):
-            self.assertEqual(client.get(f"{API}/v2/policy").json()["resources"], {"tab": False, "items": [], "error": None})
+            self.assertEqual(client.get(f"{API}/v2/policy").json()["resources"], {"tab": False, "name_hint": HINTS[0], "slot_hint": HINTS[1], "items": [], "error": None})
             _write_settings(home, {"resources": {"browser": 1, "port": ["10001", "10002"]}})
             client.get(f"{API}/v2/policy")  # warm any lazily created state before the snapshot
             before = _snapshot(home)
             with hold_resources({"port": 1}, {"hook": "e2e", "repo": "svc"},
                                 capacities_fn=lambda: {"port": ("10001", "10002")}):
                 held = client.get(f"{API}/v2/policy").json()["resources"]
-            self.assertEqual(held, {"tab": False, "error": None, "items": [
+            self.assertEqual(held, {"tab": False, "name_hint": HINTS[0], "slot_hint": HINTS[1], "error": None, "items": [
                 {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0},
                 {"name": "port", "slots": ["10001", "10002"], "in_use": 1, "queued": 0}]})
             after = {k: v for k, v in _snapshot(home).items() if "resources.db" not in k}
@@ -799,7 +802,7 @@ class TestSharedResources(unittest.TestCase):
         with _home() as (home, client, _):
             res = self._put(client, {"resources": {"browser": ["0"], "port": ["10001", "10002"]}, "confirmed": True})
             self.assertEqual(res.status_code, 200, res.text)
-            self.assertEqual(res.json(), {"ok": True, "resources": {"tab": False, "error": None, "items": [
+            self.assertEqual(res.json(), {"ok": True, "resources": {"tab": False, "name_hint": HINTS[0], "slot_hint": HINTS[1], "error": None, "items": [
                 {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0},
                 {"name": "port", "slots": ["10001", "10002"], "in_use": 0, "queued": 0}]}})
             self.assertEqual(config.resolve_host_resources(), {"browser": ("0",), "port": ("10001", "10002")})
