@@ -206,6 +206,52 @@ class TestHostHookLock(unittest.TestCase):
         self.assertEqual(stat_mode(lock_file), 0o600)
         self.assertEqual(stat_mode(os.path.dirname(lock_file)), 0o700)
 
+    def test_unscheduled_repository_uses_mechanical_approval_key_and_never_exports_a_lock(self) -> None:
+        from factonio.harness import run_harness_hooks
+        from factonio.harness.runtime_parts.host_lock import host_lock_dir
+
+        key = "repo:omnim-ai-factonio"
+        hook = {"name": "env", "kind": "custom", "command": [
+            sys.executable, "-c", "import os; print(os.getenv('FACTONIO_HOST_HOOK_LOCK'))"]}
+        repo = _hook_repo(self.home, [hook])
+        policy = host_lock_dir().parent / "unscheduled-hooks"
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(key + "\n")
+        with self.subTest(key=key):
+            result = run_harness_hooks(repo, approval_key=key, parallel_hooks=True)
+            self.assertTrue(result["ok"], result)
+            entry = result["results"][0]
+            self.assertEqual(entry["stdout"].strip(), "None")
+            self.assertEqual((entry["host"]["lock"], entry["host"]["lock_wait_s"]), ("none", 0.0))
+            self.assertEqual(len(entry["host"]["load_1m"]), 2)
+            self.assertFalse(host_lock_dir().exists())
+            other = run_harness_hooks(repo, approval_key=key + "-other")
+            self.assertEqual(other["results"][0]["host"]["lock"], "shared")
+            solo = {**hook, "name": "solo", "exclusive": True}
+            mixed = run_harness_hooks(repo, approval_key=key, hooks=[solo, hook])
+            self.assertEqual([x["host"]["lock"] for x in mixed["results"]], ["exclusive", "shared"])
+            declared = _hook_repo(self.home, [solo, hook], name="mixed")
+            filtered = run_harness_hooks(declared, approval_key=key, hooks=[hook])
+            self.assertEqual(filtered["results"][0]["host"]["lock"], "shared")
+
+    def test_mechanical_checkout_does_not_open_scheduler_for_opted_in_repository(self) -> None:
+        from factonio.harness.runtime_parts.host_lock import host_lock_dir
+        from tests.test_mechanical_verify_setup_command import _mechanical_verify, _setup_repo
+
+        marker = self.home / "probe-result"
+        repo, head = _setup_repo(self.home, hooks=[{"name": "probe", "kind": "custom", "command": [
+            sys.executable, "-c", "import os, pathlib, sys; pathlib.Path(sys.argv[1]).write_text("
+            "str(os.getenv('FACTONIO_HOST_HOOK_LOCK')))", str(marker)]}])
+        key = "repo:omnim-ai-factonio"
+        policy = host_lock_dir().parent / "unscheduled-hooks"
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(key + "\n")
+        with mock.patch("factonio.harness.mechanical_verify.resolve_approval_key", return_value=key):
+            receipt = _mechanical_verify(repo, head)
+        self.assertEqual(receipt["mechanical_checks"]["status"], "pass", receipt)
+        self.assertEqual(marker.read_text(), "None")
+        self.assertFalse(host_lock_dir().exists())
+
     def test_shared_holders_overlap_and_a_waiting_exclusive_holds_off_newcomers(self) -> None:
         from factonio.harness.runtime_parts.host_lock import host_hook_lock, host_lock_dir
 

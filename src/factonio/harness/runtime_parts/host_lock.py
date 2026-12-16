@@ -1,4 +1,4 @@
-"""The host-wide hook lock: an ``exclusive`` hook runs alone among every Factonio hook run sharing one root
+"""The host-wide hook lock: an ``exclusive`` hook runs alone among scheduled hook runs sharing one root
 ``HERMES_HOME``, while other hooks share the host with each other.
 
 A reader/writer `fcntl.flock` on ``hooks.lock`` with a ``hooks.turnstile`` taken first in both modes, so a waiting
@@ -79,6 +79,36 @@ def _close(facts: dict[str, Any]) -> dict[str, Any]:
     facts["ended_at"] = time.time()
     facts["load_1m"].append(_load_1m())
     return facts
+
+
+def requires_host_lock(key: Any, manifest: Any, hooks: list[dict[str, Any]]) -> bool:
+    """Only the host can opt a registered Repository out, never a checkout name or remote.
+
+    Mechanical carries the approval key into throwaway checkouts. Even a filtered-out exclusive
+    hook keeps the whole Repository scheduled; explicit hook overrides cannot bypass this either.
+    """
+    if not isinstance(key, str) or not key.startswith("repo:") or not key[5:]:
+        return True
+    policy = host_lock_dir().parent / "unscheduled-hooks"
+    try:
+        if policy.is_symlink() or not policy.is_file() or key not in policy.read_text(encoding="utf-8").splitlines():
+            return True
+    except (OSError, UnicodeError):
+        return True
+    declared = manifest.get("hooks") if isinstance(manifest, dict) else None
+    return not isinstance(declared, list) or any(
+        not isinstance(h, dict) or h.get("exclusive", False) is not False for h in (*declared, *hooks))
+
+
+@contextlib.contextmanager
+def unscheduled_hook() -> Iterator[dict[str, Any]]:
+    """Record host measurements without touching the scheduler or claiming a lock."""
+    facts = _facts("none", time.monotonic())
+    facts["lock_wait_s"] = 0.0
+    try:
+        yield facts
+    finally:
+        _close(facts)
 
 
 @contextlib.contextmanager

@@ -1119,6 +1119,17 @@ class TestQualityFloor(unittest.TestCase):
                          "tools/mutation_check.py"} <= tools, tools)
         self.assertEqual(sorted(t for t in tools if t not in files and t.split("/")[0] not in files), [])
 
+    def test_full_verification_is_explicit_and_desktop_tests_stay_required(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.full_suite", ci)
+        self.assertIn('suite+=(--full)', ci)
+        self.assertIn('tools/run_tests.py "${suite[@]}"', ci)
+        self.assertIn('cold_sidebar_probe.py --scale proposal', ci)
+        self.assertIn('sidebar_history_probe.py measure --scale contract', ci)
+        hooks = json.loads((ROOT / ".factonio/harness.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertTrue(any(h["command"] == "bun run desktop:test" and not h["optional"] for h in hooks))
+        self.assertNotIn("run: bun run desktop:test", ci)
+
     def test_ci_and_required_harness_hooks_run_the_floor_without_extra_arguments(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         for cmd in ("uvx ruff check .", "uvx mypy"):

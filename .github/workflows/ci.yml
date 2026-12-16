@@ -8,8 +8,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
-      sidebar_history_pilot:
-        description: Run the synthetic contract-scale sidebar history baseline
+      full_suite:
+        description: Run exhaustive tests and both sidebar benchmarks (no publication)
         type: boolean
         default: false
 
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}${{ inputs.sidebar_history_pilot && format('-history-{0}', github.run_id) || '' }}
+  group: ci-${{ github.ref }}${{ inputs.full_suite && format('-full-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -61,8 +61,7 @@ jobs:
         run: bun run desktop:lint
       - name: Desktop architecture (dependency-cruiser DAG, isolated pure core, SDK runtime imports only in api/)
         run: bun run desktop:arch
-      - name: Desktop pure-core property tests (fast-check + bun test)
-        run: bun run desktop:test
+      # The required Harness runs desktop:test; do not repeat it in lint.
       - name: Desktop code health (jscpd clones <= 5%)
         run: bun run desktop:health
       - name: Manifest, skills, and documentation link integrity
@@ -110,14 +109,14 @@ jobs:
           exit 1
 
   tests:
-    name: Test suite on Hermes (shard ${{ matrix.shard }}/4)
+    name: Test suite on Hermes (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.full_suite && 45 || 15 }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -158,10 +157,18 @@ jobs:
           COV_DIR: ${{ runner.temp }}/factonio-coverage
           # tests/test_owner_cli_e2e.py fails instead of skipping its owner-context CLI flows.
           FACTONIO_REQUIRE_OWNER_CLI_TESTS: "1"
+          FULL_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_suite }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           mkdir -p "$COV_DIR"
           py="${{ github.workspace }}/hermes-agent/.venv/bin/python"
-          "$py" tools/run_tests.py --shard "${{ matrix.shard }}/4" \
+          suite=()
+          if [[ "$FULL_SUITE" == true ]]; then
+            suite+=(--full)
+          elif [[ -n "$BASE" ]]; then
+            suite+=(--affected-base "$BASE")
+          fi
+          "$py" tools/run_tests.py "${suite[@]}" --shard "${{ matrix.shard }}/${{ strategy.job-total }}" \
             --coverage-dir "$COV_DIR" --coverage-shard "$COV_DIR/coverage.shard-${{ matrix.shard }}" -v
       - name: Upload coverage shard
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -170,9 +177,9 @@ jobs:
           path: ${{ runner.temp }}/factonio-coverage/coverage.shard-${{ matrix.shard }}
           retention-days: 1
 
-  sidebar-history-pilot:
-    name: Sidebar history contract pilot
-    if: github.event_name == 'workflow_dispatch' && inputs.sidebar_history_pilot == true
+  benchmarks:
+    name: Full sidebar benchmarks
+    if: github.event_name == 'workflow_dispatch' && inputs.full_suite
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -190,33 +197,59 @@ jobs:
       - name: Sync Hermes Agent runtime
         working-directory: hermes-agent
         run: uv sync --locked --python 3.14 --group dev
-      - name: Measure all twelve synthetic history journeys
+      - name: Measure cold and history journeys; require complete evidence, not a latency target
         working-directory: factonio
         env:
           PYTHONPATH: ${{ github.workspace }}/factonio/src:${{ github.workspace }}:${{ github.workspace }}/hermes-agent
           XDG_CACHE_HOME: ${{ runner.temp }}/history-cache
-          HISTORY_OUT: ${{ runner.temp }}/sidebar-history.json
+          REPORTS: ${{ runner.temp }}/sidebar-reports
         run: |
           py="${{ github.workspace }}/hermes-agent/.venv/bin/python"
-          "$py" tools/journeys/sidebar_history_probe.py measure --scale contract --out "$HISTORY_OUT"
+          mkdir -p "$REPORTS"
+          # Keep the probes' contract semantics outside CI. Here only an incomplete run
+          # can time out: per-sample deadlines exceed the enclosing job's lifetime.
+          contracts() {
+            "$py" - "$1" <<'PY'
+          import json, sys
+          from pathlib import Path
+          rows = json.loads(Path(sys.argv[1]).read_text())["report"]["journeys"]
+          for row in rows:
+              row["samples"]["timeout_ms"] = 3600000
+          print(json.dumps(rows))
+          PY
+          }
+          cold=$(contracts docs/examples/journey-contracts/factonio-cold-sidebar.json)
+          history=$(contracts docs/examples/journey-contracts/factonio-sidebar-history.json)
+          FACTONIO_JOURNEY_CONTRACTS="$cold" "$py" tools/journeys/cold_sidebar_probe.py --scale proposal --out "$REPORTS/cold.json"
+          FACTONIO_JOURNEY_CONTRACTS="$history" "$py" tools/journeys/sidebar_history_probe.py measure --scale contract --out "$REPORTS/history.json"
           "$py" - <<'PY'
-          import json, os, pathlib
-          raw = json.loads(pathlib.Path(os.environ["HISTORY_OUT"]).read_text())
-          assert raw["head_sha"] == os.environ["GITHUB_SHA"]
-          assert raw["probe"]["scale"] == "contract" and not raw["probe"]["external_home"]
-          assert len(raw["journeys"]) == 12
-          for j in raw["journeys"]:
-              assert j["warmup"] == 1 and len(j["samples"]) == 10
-              assert all(s["outcome"] == "success" for s in j["samples"]), j["id"]
+          import json, math, os, pathlib
+          kinds = ("first-useful", "complete", "concurrent-batch")
+          cases = ("restart-1x", "restart-2x", "rebuild-1x", "rebuild-2x")
+          expected = {"cold": {f"factonio.sidebar.cold.{k}" for k in kinds},
+                      "history": {f"factonio.sidebar.history.{c}.{k}" for c in cases for k in kinds}}
           with pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:
-              out.write("## Sidebar history baseline\n\n```json\n" + json.dumps(raw, indent=2) + "\n```\n")
+              out.write("## Sidebar maximums (advisory)\n")
+              for name, ids in expected.items():
+                  raw = json.loads((pathlib.Path(os.environ["REPORTS"]) / f"{name}.json").read_text())
+                  assert raw["head_sha"] == os.environ["GITHUB_SHA"]
+                  assert raw["probe"]["scale"] == ("contract" if name == "history" else "proposal")
+                  if name == "history":
+                      assert raw["probe"]["external_home"] is False
+                  assert len(raw["journeys"]) == len(ids) and {j["id"] for j in raw["journeys"]} == ids
+                  for j in raw["journeys"]:
+                      assert j["warmup"] == 1 and len(j["samples"]) == 10
+                      assert all(s["outcome"] == "success" for s in j["samples"]), j["id"]
+                      times = [s["duration_ms"] for s in j["samples"]]
+                      assert all(type(t) in (float, int) and math.isfinite(t) and t >= 0 for t in times)
+                      out.write(f"- {j['id']}: {max(times):.1f} ms\n")
           PY
       - name: Upload raw synthetic pilot results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: sidebar-history-${{ github.run_id }}
-          path: ${{ runner.temp }}/sidebar-history.json
+          name: sidebar-reports-${{ github.run_id }}
+          path: ${{ runner.temp }}/sidebar-reports/*.json
           if-no-files-found: error
           retention-days: 30
 
@@ -323,6 +356,7 @@ jobs:
         env:
           COV_DIR: ${{ runner.temp }}/factonio-coverage
         run: |
+          for shard in {1..6}; do test -s "$COV_DIR/coverage.shard-$shard"; done
           uv run --no-project --with coverage==7.8.0 python tools/run_tests.py \
             --combine-coverage-dir "$COV_DIR" --coverage-json "$COV_DIR/coverage.json"
           # Fail closed unless the report measured production files inside this checkout.
@@ -359,14 +393,17 @@ jobs:
     name: CI passed
     # Single required check for branch protection: passes when every job above succeeded or was cleanly skipped.
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [lint, media, tests, harness, code-health]
+    needs: [lint, media, tests, harness, code-health, benchmarks]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check job results
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          FULL_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_suite }}
+          BENCHMARKS: ${{ needs.benchmarks.result }}
         run: |
+          if [[ "$FULL_SUITE" == true ]]; then test "$BENCHMARKS" = success; fi
           echo "Job outcomes: $RESULTS"
           for r in $RESULTS; do
             case "$r" in
