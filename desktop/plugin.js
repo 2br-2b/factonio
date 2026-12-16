@@ -1538,9 +1538,9 @@ function useStatusQuery(ctx) {
   }, [feed]);
   return { status, health: enabled ? health : OFF };
 }
-function useV2Query(ctx, opts) {
+function useV2Query(ctx, opts, pollMs) {
   const { health } = useStatusQuery(ctx);
-  const query = useQuery({ ...opts, refetchInterval: pollInterval(health) });
+  const query = useQuery({ ...opts, refetchInterval: pollMs ?? pollInterval(health) });
   return { query, paused: health.state === "paused" };
 }
 
@@ -5420,8 +5420,19 @@ function Board({ data }) {
     ]
   });
 }
+var RESOURCES_POLL_MS = 3000;
 function ResourcesBoard({ ctx }) {
-  const { query, paused } = useV2Query(ctx, { queryKey: RESOURCES_KEY, queryFn: () => getResources(ctx) });
+  const client = useQueryClient();
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (openedRef.current)
+      return;
+    openedRef.current = true;
+    client.invalidateQueries({ queryKey: RESOURCES_KEY }).catch(() => {
+      return;
+    });
+  }, [client]);
+  const { query, paused } = useV2Query(ctx, { queryKey: RESOURCES_KEY, queryFn: () => getResources(ctx) }, RESOURCES_POLL_MS);
   return /* @__PURE__ */ jsx21(ScreenState, {
     query,
     paused,

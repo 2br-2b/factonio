@@ -1032,6 +1032,12 @@ describe('Resources tab (GET /v2/resources)', () => {
     expect(normText(get(get(tree, byAttr('data-resource-detail', 'port')), hasCls('fc2-res-slot')))).toBe('10001 Free')
   })
 
+  test('reloads when the tab opens and polls every 3 s while it is open', () => {
+    openTab(BOARD).tree()
+    expect(env.client.invalidated).toEqual(['factonio/v2/resources'])
+    expect(env.queries.filter(q => q.key.join('/') === 'factonio/v2/resources').map(q => q.interval)).toContain(3000)
+  })
+
   test('no resources points to Settings', () => {
     expect(normText(get(openTab({ tab: true, error: null, items: [] }).tree(), hasCls('fc2-res-board')))).toContain('No shared resources are configured. Add one in Settings')
   })

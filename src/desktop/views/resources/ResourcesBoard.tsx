@@ -1,7 +1,7 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import { inspectorHref, pageHref } from '../../api/routes'
 import { useV2Query } from '../../api/live'
-import { useState } from '../../api/runtime'
+import { useEffect, useQueryClient, useRef, useState } from '../../api/runtime'
 import { getResources, v2Key } from '../../api/v2'
 import { Glyph } from '../../components/Glyph'
 import { ScreenState } from '../../components/ScreenState'
@@ -76,8 +76,20 @@ function Board({ data }: { data: ResourcesBoardV2 }) {
   </div>
 }
 
-/** The Resources tab (`GET /v2/resources`): who holds each slot and who waits, refreshed with the live feed. */
+/** Slot use is read live from `resources.db`, outside the change feed, so the open tab polls instead of waiting for an event. */
+export const RESOURCES_POLL_MS = 3_000
+
+/** The Resources tab (`GET /v2/resources`): who holds each slot and who waits, reloaded on open and polled while open. */
 export function ResourcesBoard({ ctx }: { ctx: PluginContext }) {
-  const { query, paused } = useV2Query<ResourcesBoardV2>(ctx, { queryKey: RESOURCES_KEY, queryFn: () => getResources(ctx) })
+  const client = useQueryClient()
+  const openedRef = useRef(false)
+  // The page header keeps this query cached for the tab switch, so opening the tab would otherwise show old holders.
+  // Once per mount: the query client's identity is not stable across renders.
+  useEffect(() => {
+    if (openedRef.current) return
+    openedRef.current = true
+    client.invalidateQueries({ queryKey: RESOURCES_KEY }).catch(() => undefined)
+  }, [client])
+  const { query, paused } = useV2Query<ResourcesBoardV2>(ctx, { queryKey: RESOURCES_KEY, queryFn: () => getResources(ctx) }, RESOURCES_POLL_MS)
   return <ScreenState query={query} paused={paused}>{data => <Board data={data} />}</ScreenState>
 }

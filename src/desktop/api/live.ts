@@ -248,9 +248,12 @@ export function useStatusQuery(ctx: PluginContext): { status: UseQueryResult<Sta
   return { status, health: enabled ? health : OFF }
 }
 
-/** A `/v2` query kept fresh by the feed: `paused` means show cached content with the paused note. */
-export function useV2Query<T>(ctx: PluginContext, opts: Omit<UseQueryOptions<T>, 'refetchInterval'>): { query: UseQueryResult<T>; paused: boolean } {
+/**
+ * A `/v2` query kept fresh by the feed: `paused` means show cached content with the paused note. `pollMs` polls on
+ * top of the feed for data the feed cannot see change (a killed process writes nothing, so no event fires).
+ */
+export function useV2Query<T>(ctx: PluginContext, opts: Omit<UseQueryOptions<T>, 'refetchInterval'>, pollMs?: number): { query: UseQueryResult<T>; paused: boolean } {
   const { health } = useStatusQuery(ctx)
-  const query = useQuery<T>({ ...opts, refetchInterval: pollInterval(health) })
+  const query = useQuery<T>({ ...opts, refetchInterval: pollMs ?? pollInterval(health) })
   return { query, paused: health.state === 'paused' }
 }
