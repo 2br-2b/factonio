@@ -228,6 +228,13 @@ BOOTSTRAP_VERIFY_PARAMETERS: dict[str, Any] = {
                     "command": {"type": "string", "description": "Shell command run in the Repository root."},
                     "optional": {"type": "boolean", "default": False},
                     "timeout": {"type": "integer", "minimum": 1},
+                    "resources": {
+                        "type": "object",
+                        "additionalProperties": {"type": "integer", "minimum": 1},
+                        "description": "Shared host slots the hook holds while it runs, e.g. {\"browser\": 1, \"port\": 1}: "
+                        "hooks with the same claim take turns across Workstreams, and the command reads the slots it got "
+                        "from FACTONIO_RESOURCE_<NAME>. Names must match the owner's settings.resources.",
+                    },
                     "covers": {
                         "type": "array",
                         "items": {"type": "string"},
