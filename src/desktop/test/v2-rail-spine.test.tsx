@@ -224,6 +224,13 @@ describe('unit Signal Spine', () => {
     tree = m.render()
     expect([findAll(tree, hasCls('fc2-sp-peek')).map(h => h.node.props['data-stage']), m.focused()?.startsWith('Build'), env.navigations]).toEqual([['merge_gate'], true, []])
     expect(keydown(get(tree, hasCls('fc2-u-body')), 'Enter').prevented).toBe(false)
+    // Escape on an open stage's own row closes its detail too, focus kept on that row; on a closed row Escape is left
+    // to the host (neither prevented nor stopped), and other keys never close.
+    expect(keydown(stageRow(m.render(), 'merge_gate'), 'Enter')).toEqual({ stopped: false, prevented: false })
+    expect(keydown(stageRow(m.render(), 'merge_gate'), 'Escape')).toEqual({ stopped: true, prevented: true })
+    tree = m.render()
+    expect([stageRow(tree, 'merge_gate').props['aria-expanded'], find(tree, hasCls('fc2-sp-peek')), m.focused()?.startsWith('Merge Gate'), expanded(tree)]).toEqual(['false', null, true, ['pr:1']])
+    expect(keydown(stageRow(tree, 'merge_gate'), 'Escape')).toEqual({ stopped: false, prevented: false })
   })
 
   test('the Merge Gate detail says Not started only for a pending stage; a merged unit reads as settled; Checked only with a snapshot', () => {
@@ -686,6 +693,10 @@ describe('Define and Design rows', () => {
     expect([find(section(m.render(), 'alpha'), byAttr('aria-label', 'Define detail')), normText(open)]).toEqual([null, 'Look open 2 candidates Starts when Define finishes. Design in dashboard ↗'])
     keydown(open, 'Escape')
     expect([stepRow(m.render(), 'design').props['aria-expanded'], find(section(m.render(), 'alpha'), byAttr('role', 'group'))]).toEqual(['false', null])
+    // Escape on the open step's own row closes it as well; on the closed row it is left to the host.
+    toggle(m.render(), 'design')
+    expect(keydown(stepRow(m.render(), 'design'), 'Escape')).toEqual({ stopped: true, prevented: true })
+    expect([stepRow(m.render(), 'design').props['aria-expanded'], keydown(stepRow(m.render(), 'design'), 'Escape').prevented]).toEqual(['false', false])
   })
 
   test('a step need held by the stack has no line in the workstream (it acts there); otherwise Action in dashboard ↗', () => {

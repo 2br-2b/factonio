@@ -1,6 +1,6 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import { inLane } from '../../api/lanes'
-import { RAIL_SCOPES, clearRailFocus, focusedSessionAtom, onRailFocus, readRailFocus, useDisclosure, usePersistedChoice, usePersistedSet } from '../../api/host'
+import { RAIL_SCOPES, clearRailFocus, focusedSessionAtom, onRailFocus, readRailFocus, useDisclosure, usePersistedChoice, usePersistedSet, usePinnedHeight } from '../../api/host'
 import type { Disclosure, RailFocus, RailScope } from '../../api/host'
 import { useStatusQuery } from '../../api/live'
 import { pageHref } from '../../api/routes'
@@ -215,10 +215,11 @@ function ScopedRail({ ctx, focused }: { ctx: PluginContext; focused: string | nu
   const absent = useAbsentReveal(focus, inbox.query)
   const session = useSessionInbox(ctx, focused ?? '', focused !== null)
   const taxonomy = useTaxonomy(ctx)
+  const pinHead = usePinnedHeight('--fc2-head-h')
   const missing = railMissing(status.data, ws.query, inbox.query)
   if (missing.length > 0) return <CapabilityNotice surface="The Factonio rail" missing={missing} />
   return [
-    <header key="head" className="fc2-rail-head">
+    <header key="head" ref={pinHead} className="fc2-rail-head">
       <Seg key="f" label="Workstreams shown" options={filterOptions(ws.query.data)} value={filter} onChange={setFilter} />
       <div key="s" className="fc2-rail-scope"><Seg label="Scope" options={scopeOptions(focused, session.query.data, status.data)} value={scope} onChange={setScope} /></div>
       <NavLink key="a" href={pageHref({})}>{'Dashboard'}</NavLink>
@@ -241,7 +242,8 @@ function ScopedRail({ ctx, focused }: { ctx: PluginContext; focused: string | nu
 export function RailPane({ ctx }: { ctx: PluginContext }) {
   const session = useValue(focusedSessionAtom())
   const focused = typeof session === 'string' && session.trim() !== '' ? session : null
-  return <div className="fc2-root fc2-rail">
+  const pinPane = usePinnedHeight('--fc2-rail-h', 'inner')
+  return <div ref={pinPane} className="fc2-root fc2-rail">
     <ScopedRail ctx={ctx} focused={focused} />
   </div>
 }

@@ -30,15 +30,15 @@ interface SectionProps {
 /** Whether `u` is open: its default from served `activity`, unless an override made at that activity applies. */
 const unitOpen = (open: Disclosure, workstream: string, u: UnitSummaryV2) => open.isOpen(unitId(workstream, u.key), ...unitOpenRule(u))
 
-/** The header's served status and served reason (`Waiting · Between units`; the stock spinner while served
- * `in_progress`) and `x/y` units done (the count is omitted with no units), open or collapsed. */
+/** The row under the title: the served status and served reason (`Waiting · Between units`; the stock spinner while
+ * served `in_progress`) and, at its end, `x/y` units done (omitted with no units), open or collapsed. */
 function Meta({ ws }: { ws: WorkstreamSummaryV2 }) {
   const total = ws.planned_units ?? ws.units.length
   const reason = typeof ws.status_reason === 'string' && ws.status_reason.trim() !== '' ? ws.status_reason : null
-  return <span className="fc2-rws-meta" data-reason={reason === null ? undefined : 'true'}>
+  return <div className="fc2-rws-meta">
     <Badge key="s" tone={ws.tone} glyph={ws.status === 'in_progress' ? 'spin' : undefined}>{reason === null ? ws.status_label : `${ws.status_label} \u00b7 ${reason}`}</Badge>
     {total === 0 ? null : <span key="n" className="fc2-rws-count" aria-label={`${ws.done_units} of ${total} units done`}>{`${ws.done_units}/${total}`}</span>}
-  </span>
+  </div>
 }
 
 type UnitsProps = SectionProps & { detail: ScreenQuery<WorkstreamDetailResponse>; paused: boolean }
@@ -71,8 +71,9 @@ function Body(p: SectionProps) {
   </div>
 }
 
-/** A workstream: a collapsible header (open by default until served `done`; a manual choice, or a `Show unit`, holds
- * while its served status does), its framing and its unit disclosure rows. */
+/** A workstream: an open surface under its upper rule. A title row (the collapsible title, open by default until served
+ * `done`; a manual choice, or a `Show unit`, holds while its served status does; then the menu), the status row, its
+ * framing and its unit cards. */
 export function RailWorkstream(p: SectionProps) {
   const [status, fallback] = workstreamOpenRule(p.ws)
   const open = p.open.isOpen(p.ws.workstream, status, fallback)
@@ -82,12 +83,12 @@ export function RailWorkstream(p: SectionProps) {
       <h3 key="t" className="fc2-rws-title">
         <button type="button" className="fc2-rws-toggle" data-action="toggle-ws" aria-expanded={open ? 'true' : 'false'} onClick={() => setOpen(!open)}>
           {CHEVRON}
-          <span key="t" className="fc2-rws-name" title={p.ws.status === 'in_progress' ? p.ws.title : undefined}>{p.ws.title}</span>
+          <span key="t" className="fc2-rws-name">{p.ws.title}</span>
         </button>
       </h3>
-      <Meta key="s" ws={p.ws} />
       <WorkstreamMenu key="m" ctx={p.ctx} ws={p.ws} />
     </div>
+    <Meta key="s" ws={p.ws} />
     {open ? <Body key="b" {...p} /> : null}
   </section>
 }

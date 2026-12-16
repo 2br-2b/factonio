@@ -87,7 +87,7 @@ function StepRow({ open, id, onToggle, ...p }: RowProps) {
   }
   return <li className="fc2-sp-stage" data-stage={s.phase} data-status={s.status}>
     <button key="r" ref={row} type="button" className="fc2-sp-row" data-action="framing-step" data-stage={s.phase}
-      aria-expanded={open ? 'true' : 'false'} aria-controls={open ? id : undefined} onClick={onToggle}>
+      aria-expanded={open ? 'true' : 'false'} aria-controls={open ? id : undefined} onClick={onToggle} onKeyDown={open ? onKeyDown : undefined}>
       <FramingGlyph key="g" status={s.status} label={s.label} />
       <span key="n" className="fc2-sp-name">
         <span key="l">{s.label}</span>

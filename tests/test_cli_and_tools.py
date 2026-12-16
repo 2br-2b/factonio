@@ -1575,8 +1575,9 @@ def _rail_layout_rows(search: str = "") -> list[dict[str, Any]]:
 
 
 class TestRailHeaderLayoutInChromium(unittest.TestCase):
-    """The rail's Workstream headers, laid out by a real browser: a running header stays one 28px line beside its
-    spinner badge (the title ellipsizes), with the badge, count and menu right-anchored, collapsed and expanded."""
+    """The rail's Workstream headers, laid out by a real browser in the approved Unit cards shape: a title row (chevron,
+    the full title wrapping, never ellipsized, then the menu) over one status row (status · reason under the title text,
+    x/y at the row's end), collapsed and expanded."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1587,29 +1588,29 @@ class TestRailHeaderLayoutInChromium(unittest.TestCase):
         self.assertEqual(seen, {(f, p, e) for f in ("host", "Arial") for p in (260, 280, 320, 344, 480, 560) for e in ("true", "false")})
         self.assertEqual(len(self.rows), 2 * 6 * 2 * 7)
 
-    def test_running_headers_stay_one_line_with_badge_count_and_menu_aligned(self):
-        for r in (r for r in self.rows if r["status"] == "in_progress"):
+    def test_status_row_sits_under_the_title_text_with_the_count_at_its_end(self):
+        for r in self.rows:
             with self.subTest(font=r["font"], pane=r["pane"], ws=r["ws"], expanded=r["expanded"]):
                 head, name, badge, count, menu = r["head"], r["name"], r["badge"], r["count"], r["menu"]
-                self.assertEqual(head["bottom"] - head["top"], 28)  # one line: the toggle's 28px min-height
-                self.assertEqual(name["bottom"] - name["top"], 20)
-                self.assertEqual(badge["top"], name["top"])
-                self.assertLessEqual(name["right"], badge["left"])
+                self.assertLessEqual(head["bottom"], badge["top"])  # its own row under the title row
+                self.assertLessEqual(badge["bottom"] - badge["top"], 18)  # one 11px line, never a 20px pill
+                self.assertEqual(badge["left"], name["left"])
+                self.assertLessEqual(name["right"], menu["left"])
+                self.assertEqual(menu["top"], head["top"])  # the menu ends the title row
                 self.assertLessEqual(menu["right"], r["rail"]["right"])  # never pushed out of the pane
-                for slot in (badge, *([count] if count else [])):
-                    self.assertEqual((slot["top"], slot["bottom"]), (badge["top"], badge["bottom"]))
-                self.assertLessEqual((count or badge)["right"], menu["left"])
                 if count:
-                    self.assertLessEqual(badge["right"], count["left"])
-                self.assertEqual(r["spinners"], [["spinner", "true", True]])
-                self.assertEqual((r["badgeText"], r["nameText"], r["title"]), ("In progress", r["title"], r["toggleText"]))
-                self.assertEqual((r["whiteSpace"], r["textOverflow"]), ("nowrap", "ellipsis"))
+                    self.assertEqual((count["top"], count["bottom"]), (badge["top"], badge["bottom"]))
+                    self.assertLess(badge["right"], count["left"])
+                    self.assertLessEqual(count["right"], menu["right"])
 
-    def test_every_menu_shares_one_right_edge(self):
-        edges: dict[tuple[str, int, str], set[float]] = {}
+    def test_every_menu_and_count_share_one_right_edge(self):
+        edges: dict[tuple[str, str, int, str], set[float]] = {}
         for r in self.rows:
-            edges.setdefault((r["font"], r["pane"], r["expanded"]), set()).add(r["menu"]["right"])
+            for slot in ("menu", "count"):
+                if r[slot]:
+                    edges.setdefault((slot, r["font"], r["pane"], r["expanded"]), set()).add(r[slot]["right"])
         self.assertEqual({k: v for k, v in edges.items() if len(v) != 1}, {})
+        self.assertEqual({k[0] for k in edges}, {"menu", "count"})
 
     def test_the_status_slots_never_move_between_collapsed_and_expanded(self):
         slots = {}
@@ -1618,25 +1619,29 @@ class TestRailHeaderLayoutInChromium(unittest.TestCase):
                                                                                   for b in (r["name"], r["badge"], r["count"], r["menu"])]))
         self.assertEqual({k: len(v) for k, v in slots.items() if len(v) != 1}, {})
 
-    def test_only_titles_that_do_not_fit_ellipsize(self):
-        clipped = {(r["font"], r["pane"], r["ws"]) for r in self.rows if r["status"] == "in_progress" and r["expanded"] == "true"
-                   and r["scrollWidth"] > r["clientWidth"]}
-        self.assertTrue({(f, p, "run-long") for f in ("host", "Arial") for p in (260, 280, 320, 344, 480, 560)} <= clipped, clipped)
-        self.assertIn(("Arial", 320, "run-badge"), clipped)  # the Code Check case: ellipsized, not wrapped to 48px
-        self.assertFalse({c for c in clipped if c[2] == "run-short" or c[1] == 560 and c[2] != "run-long"}, clipped)
+    def test_titles_keep_their_full_name_and_wrap_rather_than_clip(self):
+        for r in self.rows:
+            with self.subTest(font=r["font"], pane=r["pane"], ws=r["ws"], expanded=r["expanded"]):
+                self.assertEqual((r["whiteSpace"], r["textOverflow"], r["title"]), ("normal", "clip", None))
+                self.assertLessEqual(r["scrollWidth"], r["clientWidth"])
+        wrapped = {(r["font"], r["pane"]) for r in self.rows if r["ws"] == "run-long" and r["name"]["bottom"] - r["name"]["top"] > 20}
+        self.assertLessEqual({(f, p) for f in ("host", "Arial") for p in (260, 280, 320, 344)}, wrapped)  # wide panes may fit it
 
-    def test_other_statuses_keep_their_wrapping_title_and_no_spinner(self):
-        others = [r for r in self.rows if r["status"] != "in_progress"]
-        self.assertEqual({r["status"] for r in others}, {"waiting", "attention", "done"})
-        self.assertEqual({(r["whiteSpace"], r["textOverflow"], r["title"], json.dumps(r["spinners"]) if r["spinners"] else None) for r in others},
-                         {("normal", "clip", None, None), ("normal", "clip", None, json.dumps([["x", "true", True]])),
-                          ("normal", "clip", None, json.dumps([["dot", "true", True]]))})
-        self.assertTrue(any(r["head"]["bottom"] - r["head"]["top"] > 28 for r in others if r["ws"] == "attn-long"))
-        self.assertEqual({r["badgeText"] for r in others if r["ws"] == "wait-badge"}, {"Waiting · Between units"})
+    def test_each_status_reads_its_words_after_one_leading_glyph_and_only_in_progress_spins(self):
+        spin, x, dot = ([[g, "true", True]] for g in ("spinner", "x", "dot"))
+        want = {"run-short": spin, "run-badge": spin, "run-nounits": spin, "run-long": spin, "wait-badge": [], "attn-long": x, "done-badge": dot}
+        words = {"in_progress": "In progress", "waiting": "Waiting · Between units", "attention": "Attention", "done": "Done"}
+        self.assertEqual({(r["ws"], json.dumps(r["spinners"]), r["badgeText"], r["nameText"] == r["toggleText"]) for r in self.rows},
+                         {(r["ws"], json.dumps(want[r["ws"]]), words[r["status"]], True) for r in self.rows})
 
-    def test_a_served_reason_wraps_in_its_badge_and_never_squeezes_the_title(self):
-        squeezed = {(r["font"], r["pane"], r["expanded"]) for r in self.rows if r["ws"] == "wait-badge" and r["name"]["right"] - r["name"]["left"] < 64}
-        self.assertEqual(squeezed, set())
+    def test_a_served_status_never_squeezes_the_title(self):
+        # Same title, any status: the title row is identical, so a reason or a spinner never takes width from it.
+        names: dict[tuple[str, int, str], set[str]] = {}
+        for r in self.rows:
+            if r["ws"] in ("run-badge", "wait-badge", "done-badge"):
+                names.setdefault((r["font"], r["pane"], r["expanded"]), set()).add(json.dumps(r["name"] | {"top": 0, "bottom": 0}))
+        self.assertEqual({k: len(v) for k, v in names.items() if len(v) != 1}, {})
+
 
 def _focus_module() -> Any:
     import importlib.util

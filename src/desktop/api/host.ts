@@ -1,7 +1,7 @@
 import type { HostComposer, PluginContext, ReadableAtom } from '@hermes/plugin-sdk'
 import { canonicalParam, safeHttpsUrl } from '../pure/formatters'
 import { PANE_ID, ROUTE_PATH } from '../pure/constants'
-import { host, useEffect, useRef, useState } from './runtime'
+import { host, useEffect, useMemo, useRef, useState } from './runtime'
 
 const NO_FOCUSED_SESSION: ReadableAtom<string | null> = { get: () => null, subscribe: () => () => undefined }
 
@@ -129,6 +129,33 @@ export function useFocusWhen<T extends { focus?: () => void; scrollIntoView?: (o
   useEffect(() => { take(trigger) }, [trigger])
   useEffect(() => { take(also) }, [also])
   return ref
+}
+
+/**
+ * A callback ref that publishes its element's rendered height (`offsetHeight`, or `clientHeight` for `inner`) as the
+ * CSS property `name` on the enclosing `.fc2-rail`, kept current while it resizes and removed when it goes, so the
+ * rail's sticky offsets, caps and scroll margins follow the real wrapped sizes instead of constants.
+ */
+export function usePinnedHeight(name: string, box: 'outer' | 'inner' = 'outer') {
+  const stop = useRef<(() => void) | null>(null)
+  return useMemo(() => (el: HTMLElement | null) => {
+    stop.current?.()
+    stop.current = null
+    if (typeof el?.closest !== 'function' || typeof ResizeObserver !== 'function') return
+    // Resolved on every publish: a renderer may hand over the element before attaching it to the rail.
+    let rail: HTMLElement | null = null
+    const publish = () => {
+      rail = el.closest<HTMLElement>('.fc2-rail') ?? rail
+      rail?.style.setProperty(name, `${box === 'inner' ? el.clientHeight : el.offsetHeight}px`)
+    }
+    const watch = new ResizeObserver(publish)
+    watch.observe(el)
+    publish()
+    stop.current = () => {
+      watch.disconnect()
+      rail?.style.removeProperty(name)
+    }
+  }, [name, box])
 }
 
 // Only a barrier-clean `https:` URL (`safeHttpsUrl`) is ever opened; anything else is dropped silently.

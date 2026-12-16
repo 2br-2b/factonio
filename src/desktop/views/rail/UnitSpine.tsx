@@ -269,33 +269,44 @@ function DetailBody(p: StageProps) {
 
 interface DetailProps extends StageProps { id: string; workstream: string; onClose: () => void }
 
+/** Escape closes an open stage's detail (and stops there); other keys pass through to the host. */
+const closeOnEscape = (onClose: () => void) => (e: KeyboardEvent) => {
+  if (e.key !== 'Escape') return
+  e.preventDefault()
+  e.stopPropagation()
+  onClose()
+}
+
 /** A flat stage detail (its rows never expand); Escape closes it and returns focus to its stage row. */
 function StageDetail({ id, workstream, onClose, ...p }: DetailProps) {
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape') return
-    e.preventDefault()
-    e.stopPropagation()
-    onClose()
-  }
-  return <div className="fc2-sp-peek" id={id} role="group" aria-label={`${p.stage.label} detail`} data-stage={p.stage.stage} onKeyDown={onKeyDown}>
+  return <div className="fc2-sp-peek" id={id} role="group" aria-label={`${p.stage.label} detail`} data-stage={p.stage.stage} onKeyDown={closeOnEscape(onClose)}>
     <DetailBody key="b" {...p} />
     <NavLink key="i" href={inspectorHref(workstream, p.unit.key, p.stage.stage)}>{`${p.stage.label} in dashboard`}</NavLink>
   </div>
 }
 
-interface RowProps extends StageProps { open: boolean; controls: string; detail: ReactNode; rowRef: (el: HTMLButtonElement | null) => void; onToggle: () => void }
+interface RowProps extends StageProps {
+  open: boolean
+  controls: string
+  detail: ReactNode
+  rowRef: (el: HTMLButtonElement | null) => void
+  onToggle: () => void
+  onClose: () => void
+}
 
 /** The Merge Gate's served cells describe its row (never part of its name). */
 const describedBy = (s: StageV2, controls: string, unit: UnitDetailV2) => (s.stage === 'merge_gate' && (unit.merge_gate?.cells.length ?? 0) > 0 ? `${controls}-cells` : undefined)
 
-/** One stage: a disclosure row (glyph, served label, chips, state word, duration, cells), its live strip and detail. */
-function StageRow({ open, controls, detail, rowRef, onToggle, ...p }: RowProps) {
+/** One stage: a disclosure row (glyph, served label, chips, state word, duration, cells), its live strip and detail.
+ * Escape on an open stage's row closes its detail; on a closed row it is left to the host. */
+function StageRow({ open, controls, detail, rowRef, onToggle, onClose, ...p }: RowProps) {
   const s = p.stage
   const view = stateView(p.unit, s, p.taxonomy)
   return <li className="fc2-sp-stage" data-stage={s.stage} data-status={s.status} data-tone={view.tone}>
     <button key="r" ref={rowRef} type="button" className="fc2-sp-row" data-action="stage" data-stage={s.stage}
       aria-label={[s.label, view.word].filter(Boolean).join(' ')} aria-describedby={describedBy(s, controls, p.unit)}
-      aria-expanded={open ? 'true' : 'false'} aria-controls={open ? controls : undefined} onClick={onToggle}>
+      aria-expanded={open ? 'true' : 'false'} aria-controls={open ? controls : undefined} onClick={onToggle}
+      onKeyDown={open ? closeOnEscape(onClose) : undefined}>
       {view.glyph}
       <span key="n" className="fc2-sp-name">
         <span key="l">{s.label}</span>
@@ -379,7 +390,7 @@ export function UnitSpine(p: SpineProps) {
     {p.unit.stage_flow.map(s => {
       const open = p.stages.isOpen(s)
       return <StageRow key={s.stage} {...common} stage={s} open={open} controls={peekId(s)} detail={open ? detail(s) : null}
-        rowRef={el => { rows.current[s.stage] = el }} onToggle={() => p.stages.set(s, !open)} />
+        rowRef={el => { rows.current[s.stage] = el }} onToggle={() => p.stages.set(s, !open)} onClose={() => close(s)} />
     })}
   </ol>
   return <div className="fc2-u-body" id={p.bodyId}>

@@ -308,14 +308,14 @@ describe('session watch rail', () => {
       const v = must(rule(sel).match(new RegExp(`(?:^|[ ;{])${side}: ([^;]+);`))?.[1], sel).split(' ')
       return Number.parseInt(must(side === 'padding-left' ? v[0] : v[v.length === 4 ? 3 : v.length === 1 ? 0 : 1], sel), 10)
     }
-    // The Signal Spine's `.fc2-urow` grid rule (the later of two) puts a unit row's chevron 6px in.
-    expect(STYLES).toContain('.fc2-urow { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 0 6px; padding: 4px 8px 0 6px; min-height: 28px; }')
-    const unitChevron = left('.fc2-rws-units', 'padding') + 6
+    // The Signal Spine's `.fc2-urow` grid rule (the later of two) puts a unit row's chevron 6px inside its card's 1px outline.
+    expect(STYLES).toContain('.fc2-urow { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: start; gap: 0 5px; padding: 2px 6px; min-height: 24px; font-weight: 600; }')
+    expect(rule('.fc2-u')).toContain('border: 1px solid var(--fc2-edge);')
+    const unitChevron = left('.fc2-rws-units', 'padding') + 1 + 6
     const decChevron = left('.fc2-rws-dec', 'padding') + left('.fc2-disc-btn', 'padding')
     expect(Math.abs(decChevron - unitChevron)).toBeLessThanOrEqual(2)
     expect(left('.fc2-rws-dec', 'padding') + left('.fc2-rws-dec .fc2-disc-body', 'padding-left')).toBeLessThanOrEqual(24)
     expect(STYLES).not.toContain('fc2-rws-fold')
-    expect(rule('.fc2-rws-meta')).toContain('flex: none;')
   })
 
   test('merged units render inline in served order at any count; the header shows the served status and x/y, open or collapsed', () => {
@@ -354,34 +354,37 @@ describe('session watch rail', () => {
     fire(find(section(tree, 'beta'), byAttr('data-action', 'toggle-ws')))
     tree = m.render()
     const head = (w: string) => get(section(tree, w), hasCls('fc2-rws-head'))
-    const badge = (w: string) => get(head(w), hasCls('fc2-badge'))
+    const metaRow = (w: string) => get(section(tree, w), hasCls('fc2-rws-meta'))
+    const badge = (w: string) => get(metaRow(w), hasCls('fc2-badge'))
     expect(['alpha', 'beta'].map(w => get(section(tree, w), byAttr('data-action', 'toggle-ws')).props['aria-expanded'])).toEqual(['true', 'false'])
     // Exactly one spinner, first in the badge (before the text); decorative, so the header reads only the label and count.
-    expect(['alpha', 'beta'].map(w => [findAll(head(w), byAttr('data-glyph', 'spinner')).length, normText(get(head(w), hasCls('fc2-rws-meta')))])).toEqual([[1, 'In progress 0/1'], [1, 'In progress 0/1']])
+    expect(['alpha', 'beta'].map(w => [findAll(metaRow(w), byAttr('data-glyph', 'spinner')).length, normText(metaRow(w))])).toEqual([[1, 'In progress 0/1'], [1, 'In progress 0/1']])
     const spin = get(badge('alpha'), byAttr('data-glyph', 'spinner'))
     expect([badge('alpha').props['data-tone'], spin.type, spin.props['className'], spin.props['role'], spin.props['aria-label'], spin.props['aria-hidden'], spin.props['style']])
       .toEqual(['info', 'svg', 'fc2-g fc2-spin', undefined, undefined, 'true', { animationDelay: '-100ms' }])
-    expect(findAll(head('alpha'), byAttr('role', 'img'))).toEqual([])
-    // Badge order: spinner, then text; count and menu stay after the badge.
-    const meta = get(head('alpha'), hasCls('fc2-rws-meta'))
+    expect(findAll(metaRow('alpha'), byAttr('role', 'img'))).toEqual([])
+    // The title row holds the toggle then the menu; the status row under it: spinner, text, then the count.
+    expect(find(head('alpha'), hasCls('fc2-rws-meta'))).toBeNull()
+    const meta = metaRow('alpha')
     expect(normText(badge('alpha'))).toBe('In progress')
     expect(findAll(meta, n => n.props['className'] === 'fc2-badge fc2-badge--sm' || n.props['className'] === 'fc2-rws-count').map(h => h.node.props['className'])).toEqual(['fc2-badge fc2-badge--sm', 'fc2-rws-count'])
     expect(find(head('alpha'), byAttr('data-action', 'ws-menu'))).not.toBeNull()
     // Every other served status keeps its badge as before: no spinner (gamma's running unit row keeps its own).
     expect(['gamma', 'delta', 'eps', 'zeta'].map(w => find(badge(w), byAttr('data-glyph', 'spinner')))).toEqual([null, null, null, null])
     expect(['gamma', 'delta', 'eps', 'zeta'].map(w => find(badge(w), n => n.type === 'svg')?.node.props['data-glyph'] ?? null)).toEqual([null, 'x', 'dia', 'dot'])
-    // Only a running title ellipsizes (real-browser geometry: tests/test_cli_and_tools.py), so only it carries the full title on hover.
-    expect(['alpha', 'gamma', 'zeta'].map(w => get(head(w), hasCls('fc2-rws-name')).props['title'])).toEqual(['WS alpha', undefined, undefined])
+    // No title ellipsizes now that the status sits under it (real-browser geometry: tests/test_cli_and_tools.py): no hover title.
+    expect(['alpha', 'gamma', 'zeta'].map(w => get(head(w), hasCls('fc2-rws-name')).props['title'])).toEqual([undefined, undefined, undefined])
     // Synchronized: a later render keeps the mount phase; the shared .fc2-spin rule owns pause and reduced motion.
     now.mockReturnValue(5_000)
     tree = m.render()
     expect(get(badge('alpha'), byAttr('data-glyph', 'spinner')).props['style']).toEqual({ animationDelay: '-100ms' })
     now.mockRestore()
     const rule = (sel: string) => must(STYLES.split('\n').find(l => l.startsWith(`${sel} {`)), sel)
-    // Layout (rule shape only; the geometry runs in Chromium): the badge keeps its 20px height with its 4px glyph gap; the
-    // title shrinks while meta never does.
-    expect([rule('.fc2-badge'), rule('.fc2-g'), rule('.fc2-rws-title'), rule('.fc2-rws-meta')].map(r => [r.includes('height: 20px;'), r.includes('gap: 4px;'), r.includes('min-width: 0;'), r.includes('flex: none;')]))
-      .toEqual([[true, true, false, true], [false, false, false, true], [false, false, true, false], [false, false, false, true]])
+    // Layout (rule shape only; the geometry runs in Chromium): the shared badge keeps its 20px pill; in the status row it is
+    // a flat word that may wrap, and x/y sits at the row's end.
+    expect([rule('.fc2-badge'), rule('.fc2-g'), rule('.fc2-rws-title'), rule('.fc2-rws-meta > .fc2-badge')].map(r => [r.includes('height: 20px;'), r.includes('gap: 4px;'), r.includes('min-width: 0;'), r.includes('flex: none;')]))
+      .toEqual([[true, true, false, true], [false, false, false, true], [false, false, true, false], [false, false, true, false]])
+    expect([rule('.fc2-rws-meta > .fc2-badge'), rule('.fc2-rws-count')]).toEqual([expect.stringContaining('border: 0; background: none;'), expect.stringContaining('margin-left: auto;')])
   })
 
   test('x/y reads done_units over planned_units (else the served unit count) and is omitted when y is 0', () => {

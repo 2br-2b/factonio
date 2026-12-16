@@ -24,6 +24,8 @@ let memoStore = new Map();
 let activePath = 'root';
 let hookIdx = 0;
 let pendingEffects = [];
+// Refs attach after the rebuilt tree is in the document (React's commit), children first.
+let pendingRefs = [];
 let rerenderQueued = false;
 // Host node identity, like React's: render path, tag and key. `built` maps each identity of the latest render to its
 // node (null when two nodes share one, so neither is guessed); `identity` reads a node's back.
@@ -145,6 +147,9 @@ function applyProps(el, props, isSvg) {
     } else if (k === 'onChange') {
       const tag = el.tagName.toLowerCase();
       el.addEventListener(tag === 'select' ? 'change' : 'input', v);
+    } else if ((k === 'onFocus' || k === 'onBlur') && typeof v === 'function') {
+      // React's onFocus / onBlur bubble (focusin / focusout), so a container sees its descendants' focus.
+      el.addEventListener(k === 'onFocus' ? 'focusin' : 'focusout', v);
     } else if (k.startsWith('on') && typeof v === 'function') {
       el.addEventListener(k.slice(2).toLowerCase(), v);
     } else if (k === 'disabled' || k === 'checked' || k === 'selected' || k === 'readOnly') {
@@ -206,7 +211,7 @@ function buildDom(vnode, path, inSvg = false) {
   if (tag === 'select' && props.value !== undefined && props.value !== null) {
     el.value = String(props.value);
   }
-  if (props.ref) setRef(props.ref, el);
+  if (props.ref) pendingRefs.push([props.ref, el]);
   return el;
 }
 
@@ -223,13 +228,38 @@ function keepFocus(prev, id) {
   if (next && next.isConnected && !next.disabled) next.focus({ preventScroll: true });
 }
 
+/**
+ * React keeps a surviving node, so its scroll offsets and the CSS custom properties effects set on it (the rail's
+ * measured heights) survive a render; carry both from each old node to the new node of the same identity.
+ */
+function scrolledNodes(nodes) {
+  return [...nodes].filter(([, el]) => el && (el.scrollTop || el.scrollLeft)).map(([id, el]) => [id, el.scrollLeft, el.scrollTop]);
+}
+
+function keepCustomProperties(prev) {
+  for (const [id, el] of built) {
+    const old = prev.get(id);
+    if (!old || !el) continue;
+    for (const name of Array.from(old.style ?? [])) {
+      if (name.startsWith('--') && !el.style.getPropertyValue(name)) el.style.setProperty(name, old.style.getPropertyValue(name));
+    }
+  }
+}
+
 function renderNow() {
   if (!roots.length) return;
   pendingEffects = [];
   const focused = document.activeElement;
   const focusedId = focused ? identity.get(focused) : undefined;
+  const prev = built;
+  const scrolled = scrolledNodes(prev);
   built = new Map();
+  pendingRefs = [];
   roots.forEach((r, i) => r.container.replaceChildren(buildDom(r.component(), i ? `root:${i}` : 'root', false)));
+  keepCustomProperties(prev);
+  for (const [ref, el] of pendingRefs) setRef(ref, el);
+  pendingRefs = [];
+  for (const [id, left, top] of scrolled) built.get(id)?.scrollTo(left, top);
   keepFocus(focused, focusedId);
   const effects = pendingEffects;
   pendingEffects = [];

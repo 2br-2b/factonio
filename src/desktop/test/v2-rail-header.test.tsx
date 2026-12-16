@@ -1,6 +1,6 @@
 // The rail unit header and copy (sidebar clarity pass 3): line 2 on every unit (spine, served badge word, `#N ↗` to the
 // forge, the served merge date), the Needs you card's served reason beside its action, the renamed dashboard links and
-// neutral link / timer colours. No JSX: views load after ./harness mocks the jsx-runtime.
+// neutral link / timer colours; and pass 4's level shapes (workstream rule and status row, unit cards, stage trays). No JSX: views load after ./harness mocks the jsx-runtime.
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { QueryKey, UseQueryOptions } from '@hermes/plugin-sdk'
 import type { Mounted, QueryResult } from './harness'
@@ -122,5 +122,33 @@ describe('rail unit header and copy', () => {
     expect(STYLES).toContain('.fc2-urow-pr { flex: 0 1 auto; min-width: 0; color: var(--fc2-fg-1); overflow-wrap: anywhere; }')
     // Green (--fc2-ok) on a line-2 word only for a served ok tone (Merged).
     expect(STYLES.match(/^\.fc2-urow-badge[^\n]*--fc2-ok[^\n]*$/gm)).toEqual(['.fc2-urow-badge[data-tone="ok"] { color: color-mix(in srgb, var(--fc2-ok) 53%, var(--fc2-fg-0)); }'])
+  })
+
+  test('level shapes: a workstream is a title row (toggle, then menu) over its status row; every unit, open or shut, is one card', () => {
+    const list = LIST([unit('pr:1', 'Merged', { activity: 'merged' }), unit('pr:2', 'Rejected', { activity: 'attention', tone: 'bad' })])
+    const tree = mountRail({ list: { ...list, workstreams: [{ ...ws(list.workstreams[0]?.units ?? []), status: 'waiting', status_label: 'Waiting', status_reason: 'Between units', tone: 'muted' }] } }).render()
+    const head = get(alpha(tree), hasCls('fc2-rws-head'))
+    const kids = (n: { props: Record<string, unknown> }) => (Array.isArray(n.props['children']) ? n.props['children'] : [n.props['children']]).filter(Boolean) as { props: Record<string, unknown> }[]
+    // Section order: the title row, then the status row (served words, x/y), then the body; the title row has no status.
+    expect(kids(alpha(tree)).map(k => k.props['className'])).toEqual(['fc2-rws-head', 'fc2-rws-meta', 'fc2-rws-body'])
+    expect([find(head, hasCls('fc2-rws-meta')), find(head, byAttr('data-action', 'ws-menu')) !== null]).toEqual([null, true])
+    expect(normText(get(alpha(tree), hasCls('fc2-rws-meta')))).toBe('Waiting · Between units 0/2')
+    // Units: shut (merged) and open (attention) are the same card (`.fc2-u`, one rule for both: no open-state surface).
+    expect(findAll(get(alpha(tree), hasCls('fc2-rws-units')), n => n.type === 'li').map(h => [h.node.props['className'], h.node.props['data-unit'], h.node.props['data-open']]))
+      .toEqual([['fc2-u', 'pr:1', 'false'], ['fc2-u', 'pr:2', 'true']])
+  })
+
+  test('level shapes (styles): the rule, card and tray tints are constant accent mixes over the sidebar, never keyed to a status', () => {
+    const rule = (sel: string) => must(STYLES.split('\n').find(l => l.startsWith(`${sel} {`)), sel)
+    expect(rule('.fc2-rws')).toContain('border-top: 2px solid color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 36%, transparent);')
+    expect(rule('.fc2-u')).toContain('border: 1px solid var(--fc2-edge); border-radius: var(--fc2-r2); background: color-mix(in srgb, var(--ui-accent, transparent) 2%, var(--fc2-rail-bg));')
+    expect(rule('.fc2-u-body')).toContain('border-top: 1px solid var(--fc2-edge); border-radius: 0 0 5px 5px; background: color-mix(in srgb, var(--ui-accent, transparent) 4%, var(--fc2-rail-bg));')
+    expect(rule('.fc2-rail')).toBe('.fc2-rail { height: 100%; overflow: auto; scrollbar-gutter: stable; color: var(--fc2-fg-0); font-size: var(--fc2-t13); line-height: 20px; }')
+    expect(STYLES).toContain('--fc2-edge: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 23%, transparent); --fc2-rail-bg: var(--ui-bg-sidebar, var(--ui-chat-surface-background));')
+    // No status, tone or open state ever re-tints a card or tray (the tint is not a success signal), and stage rows are
+    // flat 24px lines: an open row is no nested card.
+    expect(STYLES.split('\n').filter(l => /^\.fc2-u(-body)?\[|^\.fc2-u(-body)? [^{]*\[data-(status|tone|open)[^{]*\{[^}]*background/.test(l))).toEqual([])
+    expect([rule('.fc2-u-body .fc2-sp-row'), rule('.fc2-u-body .fc2-sp-row[aria-expanded="true"]')])
+      .toEqual([expect.stringContaining('min-height: 24px; padding: 2px 0;'), '.fc2-u-body .fc2-sp-row[aria-expanded="true"] { background: none; box-shadow: none; }'])
   })
 })
