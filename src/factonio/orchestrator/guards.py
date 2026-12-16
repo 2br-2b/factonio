@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from ..config.config import PLUGIN_ID, get_root_hermes_home_path, list_repos, resolve_repo_max_retries
-from ..metrics import define_planned_units, merged_prs_from_trail, workstream_modes_from_trail
-from ..foundation.store_kanban import query_workstream_cards, resolve_kanban_db_path
-from ..trail import contains_holdout_reference, workstream_closure_marks_from_trail
+from ..metrics import define_planned_units, load_card_parents, merged_prs_from_trail, workstream_modes_from_trail
+from ..foundation.store_kanban import open_kanban_ro, query_workstream_cards, resolve_kanban_db_path
+from ..foundation.vocabulary import MECHANICAL_VERIFY_DECISIONS
+from ..trail import (
+    contains_holdout_reference, query_decisions_in_append_order, workstream_closure_marks_from_trail,
+)
 from ..foundation.validators import safe_workstream_dirname
+from ..harness import resolve_holdout_scope, walk_scenarios
 from ..metrics.workstream_closure import workstream_closure
 from ..verification.panel import (
     card_targets,
     check_unit_retry_budget,
     parse_workstream_mode,
     summarize_unit_retries,
+)
+from ..verification.findings_ledger import (
+    build_findings_ledger, has_build_card, render_findings_ledger, unfinished_verify_cards,
 )
 from .common import facade
 
@@ -63,11 +73,14 @@ def workstream_mode(workstream: str, cards: list[dict[str, Any]], runs_by_task: 
     return trail_mode or stamped.get("mode"), stamped.get("report_path")
 
 
+def _run_dir(workstream: str) -> Path:
+    """The Workstream's run directory, never created (unlike `run_data_dir`)."""
+    return get_root_hermes_home_path() / "plugin-data" / PLUGIN_ID / "runs" / safe_workstream_dirname(workstream)
+
+
 def report_file_exists(workstream: str, stamped_path: Optional[str]) -> bool:
     """Read-only: is the investigation report a regular file? (never creates the run directory)"""
-    path = stamped_path or str(
-        get_root_hermes_home_path() / "plugin-data" / PLUGIN_ID / "runs" / safe_workstream_dirname(workstream) / "investigation.md"
-    )
+    path = stamped_path or str(_run_dir(workstream) / "investigation.md")
     if contains_holdout_reference(path):
         return False
     try:
@@ -132,19 +145,81 @@ def guard_closed_workstream(workstream: str, board: Optional[str], allow: bool
 
 
 def guard_unit_retry_budget(unit: Optional[str], repo: Mapping[str, Any], tasks: list[dict[str, Any]],
-                            runs: Mapping[str, Any], allow: bool) -> bool:
-    """Unified `Retry` budget for another Build card on ``unit``; returns whether the override was used."""
-    if unit is None:
-        return False
+                            runs: Mapping[str, Any], allow: bool) -> tuple[bool, Optional[dict[str, Any]]]:
+    """Unified `Retry` budget for another Build card on ``unit`` (``None``: the Workstream's implicit Unit).
+
+    Returns ``(override used, the Unit's retry entry or None before its first Build)``.
+    """
     limit = resolve_repo_max_retries(repo)
-    entry = summarize_unit_retries(tasks, runs, max_retries=limit)["by_unit"].get(unit)
+    entry = summarize_unit_retries(tasks, runs, max_retries=limit, implicit_unit=True)["by_unit"].get(unit)
     allowed, reason = check_unit_retry_budget(entry, limit)
     if allowed:
-        return False
+        return False, entry
     if not allow:
         used = (entry or {}).get("retries")
         raise ValueError(
-            f"Unit {unit!r}: {reason} (retries used: {used}, max_retries: {limit}). Escalate, or pass "
+            f"{unit_label(unit)}: {reason} (retries used: {used}, max_retries: {limit}). Escalate, or pass "
             "allow_retry_overflow=True to spawn another Build card (recorded in trail.db)."
         )
-    return True
+    return True, entry
+
+
+def unit_label(unit: Optional[str]) -> str:
+    return f"Unit {unit!r}" if unit is not None else "The implicit Unit (no `- Unit:` stamp)"
+
+
+def mechanical_receipts(workstream: str) -> list[dict[str, Any]]:
+    """The Workstream's Mechanical Verification receipts in Decision Trail append order (oldest first, whatever their
+    ``ts``); ``ValueError`` when `trail.db` is unreadable."""
+    try:
+        return query_decisions_in_append_order(MECHANICAL_VERIFY_DECISIONS, workstream=workstream)
+    except (sqlite3.Error, OSError, ValueError):
+        raise ValueError("trail.db is unreadable; the Retry's findings ledger cannot be assembled.") from None
+
+
+def linked_cards(board: Optional[str], tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``tasks`` with their Kanban ``parents``, so a Verify Card keeps the round of the Build it was linked to."""
+    try:
+        conn = open_kanban_ro(resolve_kanban_db_path(board), strict=True)
+        if conn is None:
+            raise sqlite3.OperationalError("the database is missing")
+        with closing(conn):
+            parents = load_card_parents(conn, [t["id"] for t in tasks], strict=True)
+    except sqlite3.Error as exc:
+        raise ValueError(f"kanban.db is unreadable ({exc}); the Retry's findings ledger cannot be assembled.") from None
+    return [{**t, "parents": parents.get(str(t["id"]), [])} for t in tasks]
+
+
+def restricted_scenario_names(workstream: str) -> Optional[list[str]]:
+    """Basenames of the Workstream's hidden scenario files, from a read-only listing (`walk_scenarios`; no scenario
+    is read or executed): ``[]`` without the directory, ``None`` when it cannot be listed completely."""
+    root = _run_dir(workstream) / "holdout"
+    if not os.path.lexists(root):
+        return []
+    try:
+        top = resolve_holdout_scope(root)["scoped_dir"]
+        files, errors = walk_scenarios(top) if top is not None else ([], ["unlisted"])
+    except (OSError, ValueError):
+        return None
+    return None if errors else sorted({f.rsplit("/", 1)[-1] for f in files})
+
+
+def retry_findings_ledger(workstream: str, board: Optional[str], unit: Optional[str], tasks: list[dict[str, Any]],
+                          runs: Mapping[str, Any], *, retry_number: int, max_retries: Optional[int]) -> str:
+    """The generated ``## Findings Ledger`` of a Retry Build Card, read-only; ``""`` for the Unit's first Build.
+
+    A Retry is any Build after an earlier Build Card of the Unit (archived or not), whatever Retry budget that Card's runs
+    spent. Refuses (``ValueError``) while any Verify Card of the Unit is unfinished, so a Retry starts from complete
+    rounds.
+    """
+    if not has_build_card(tasks, unit):
+        return ""
+    unfinished = unfinished_verify_cards(tasks, unit)
+    if unfinished:
+        raise ValueError(
+            f"{unit_label(unit)}: a Retry needs every Verify Card of the Unit finished; still unfinished: "
+            f"{', '.join(unfinished)}."
+        )
+    ledger = build_findings_ledger(linked_cards(board, tasks), runs, mechanical_receipts(workstream), unit=unit,
+                                   restricted_names=restricted_scenario_names(workstream))
+    return render_findings_ledger(ledger, retry_number=retry_number, max_retries=max_retries)

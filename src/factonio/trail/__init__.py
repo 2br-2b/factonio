@@ -89,6 +89,7 @@ from .decisions import (
     query_decisions as query_decisions,
     query_decisions_by_name as query_decisions_by_name,
     query_decisions_by_name_safe as query_decisions_by_name_safe,
+    query_decisions_in_append_order as query_decisions_in_append_order,
     query_decisions_safe as query_decisions_safe,
     record_transition as record_transition,
     summarize_trail as summarize_trail,

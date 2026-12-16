@@ -1960,7 +1960,7 @@ PUBLIC = (
     "VISUAL_META_KEYS", "audit_harness", "audit_stateful_core", "gap_report", "bootstrap_verify_harness", "check_formal_specs_at_commit", "check_harness",
     "classify_harness_drift", "detect_harness_gate_loosening", "detect_repo_profile", "discover_harness",
     "effective_hooks_and_phases", "glob_matches", "prove_probe_sensitivity", "prove_red_before_green",
-    "render_verify_md", "resolve_holdout_scope", "resolve_parallel_hooks", "run_mechanical_checks", "run_read_only_probes",
+    "render_verify_md", "resolve_holdout_scope", "resolve_parallel_hooks", "run_mechanical_checks", "walk_scenarios", "run_read_only_probes",
     "run_harness_hooks", "run_mechanical_verify_local", "show_harness", "split_sections", "summarize_harness_readonly",
     "summarize_hook_results", "validate_hooks", "validate_sensitivity_probes",
     "verify_formal_trace", "verify_formal_model", "DEFAULT_SETUP_TIMEOUT", "MAX_SETUP_TIMEOUT", "normalize_setup_receipt",

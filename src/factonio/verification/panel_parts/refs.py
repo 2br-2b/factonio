@@ -140,7 +140,7 @@ def task_budgeted_runs(runs_by_task: Mapping[Any, Any], task_id: Any) -> int:
     return sum(1 for run in runs if run_spends_retry(run))
 
 
-def retry_entry(workstream: str, unit: str, card_ids: list[Any], runs: Mapping[Any, Any], limit: Optional[int]) -> dict[str, Any]:
+def retry_entry(workstream: str, unit: Optional[str], card_ids: list[Any], runs: Mapping[Any, Any], limit: Optional[int]) -> dict[str, Any]:
     run_count = sum(task_run_count(runs, tid) for tid in card_ids)
     executions = sum(task_budgeted_runs(runs, tid) for tid in card_ids)
     retries = max(0, executions - 1)

@@ -11,7 +11,7 @@
     {"path": "src/factonio/foundation/registries.py", "tests": ["tests.test_mutation_hardening_reports", "tests.test_mutation_hardening", "tests.test_mutation_hardening_dep_cache"]},
     {"path": "src/factonio/foundation/validators.py", "tests": ["tests.test_mutation_hardening", "tests.test_mutation_hardening_dep_cache"]},
     {"path": "src/factonio/foundation/vocabulary.py", "tests": ["tests.test_mutation_hardening"]},
-    {"path": "src/factonio/verification/panel.py", "tests": ["tests.test_mutation_hardening"]},
+    {"path": "src/factonio/verification/panel.py", "tests": ["tests.test_mutation_hardening", "tests.test_findings_ledger"]},
     {"path": "src/factonio/verification/formal.py", "tests": ["tests.test_mutation_hardening_core"]},
     {"path": "src/factonio/verification/formal_parts/contracts.py", "tests": ["tests.test_mutation_hardening_core"]},
     {"path": "src/factonio/verification/panel_parts/stamps.py", "tests": ["tests.test_mutation_hardening"]},
@@ -47,6 +47,8 @@
     {"path": "src/factonio/metrics/otlp.py", "tests": ["tests.test_otlp_core"]},
     {"path": "src/factonio/verification/land_gate.py", "tests": ["tests.test_mutation_hardening_land_gate"]},
     {"path": "src/factonio/verification/deferred_criteria.py", "tests": ["tests.test_deferred_criteria"]},
-    {"path": "src/factonio/metrics/build_progress.py", "tests": ["tests.test_build_progress.TestBuildProgressCore"]}
+    {"path": "src/factonio/metrics/build_progress.py", "tests": ["tests.test_build_progress.TestBuildProgressCore"]},
+    {"path": "src/factonio/verification/findings_ledger.py", "tests": ["tests.test_findings_ledger"]},
+    {"path": "src/factonio/verification/rounds.py", "tests": ["tests.test_findings_ledger"]}
   ]
 }

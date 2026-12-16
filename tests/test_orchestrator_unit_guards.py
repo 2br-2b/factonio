@@ -233,7 +233,7 @@ class TestSpawnImplementationGuards(unittest.TestCase):
                 res = spawn_build_card(REPO, WS, "Unit A", "Do A")
             self.assertIn("- Max retries: `5`\n", _tasks()[res["task_id"]]["body"])
             with mock.patch("factonio.orchestrator.get_repo", return_value={**repo, "max_retries": None}):
-                res = spawn_build_card(REPO, WS, "Unit B", "Do B")
+                res = spawn_build_card(REPO, f"{WS}-b", "Unit B", "Do B")  # a first Build: no Retry budget needed
             self.assertIn("- Max retries: `3`\n", _tasks()[res["task_id"]]["body"])
 
     def test_invalid_inputs_fail_closed_before_side_effects(self):

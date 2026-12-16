@@ -423,9 +423,9 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
     def test_implement_skill_rigor_sections_and_barrier(self):
         text = self._read("skills/build/SKILL.md")
         self._assert_all_in(text, (
-            "### 3c. Attack the Premise (Retry Circuit Breaker)",
-            "**2 failed Retries against the same gate**",
-            "**2 consecutive rejections in the same module/subsystem**",
+            "### 3c. Retry Outcome (Findings Ledger)",
+            "`Open: fix in this Change`",
+            "`Fixed in earlier rounds (keep fixed)`",
             "### 3b. Triage PR Review Threads Skeptically",
             "**`fix`:**",
             "**`dismiss`:**",
@@ -471,8 +471,8 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         self.assertLess(contract.index("- **Executable guards over prose:**"), contract.index("**5-point fail-closed diff"))
         boundary = re.search(r"^1\. \*\*Boundary inputs:\*\*.*$", contract, re.M).group(0)
         self._assert_all_in(boundary, ("validation errors unscrubbed", "nullish-coalescing (`??`)"), "build 2a item 1")
-        premise = text.split("### 3c. Attack the Premise (Retry Circuit Breaker)", 1)[1].split("\n### ", 1)[0]
-        self.assertIn("**Fix the defect class, not the reproducer:**", premise)
+        retry = text.split("### 3c. Retry Outcome (Findings Ledger)", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("each with a test or a stated proof", retry)
 
     def test_reversed_executable_over_prose_directives_fail_only_their_contract(self):
         from factonio.evals.eval_skills import score_skill_contract
@@ -1151,7 +1151,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
                                        "`factonio_restack_change`")),
             ("### 2d. Local-Only Delivery", ("never rewrite history verifiers saw unless asked",)),
             ("### 3. Publish or Update the Pull Request", ("**Never sleep-poll pending CI:**",)),
-            ("### 3c. Attack the Premise", ("**Fix the defect class, not the reproducer:**",)),
+            ("### 3c. Retry Outcome", ("`## Findings Ledger`", "The method is yours.")),
         ):
             with self.subTest(step=heading):
                 self._assert_all_in(step(heading), needles, heading)
@@ -1168,7 +1168,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         self.assertIn('--title "<concise title>" --body-file <briefing.md>', ref)
         errors = text.split("\n## Error Handling", 1)[1]
         self.assertIn('`kanban_block(kind="needs_input", ...)` with the exact blocker', errors)
-        self.assertIn("**same gate fails twice:**", errors)
+        self.assertIn("**Retry Card:** deliver the §3c outcome", errors)
 
     def test_build_reference_expands_ponytail_rules_in_long_form_sections(self):
         ref = self._read("skills/build/references/workflow-reference.md")

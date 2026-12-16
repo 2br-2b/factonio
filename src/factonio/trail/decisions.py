@@ -632,6 +632,27 @@ def query_decisions_by_name_safe(
         return None
 
 
+def query_decisions_in_append_order(decisions: tuple[str, ...], *, workstream: str,
+                                    db_path: Optional[Path] = None) -> list[dict[str, Any]]:
+    """Every ``workstream`` row named in ``decisions`` (superseded too, never windowed) in Decision Trail append order
+    (``rowid``, oldest first, whatever its ``ts``), read-only like `query_decisions_by_name`; ``ValueError`` for an
+    empty ``decisions`` or a blank / non-string name."""
+    if not decisions or not all(isinstance(d, str) and d.strip() for d in decisions):
+        raise ValueError("decisions must be non-empty strings")
+    path = resolve_db_path(db_path)
+    if not trail_db_exists(path):
+        return []
+    with closing(query_trail_ro(path)) as conn, read_trail_snapshot(conn):
+        where_sql, params = filter_sql(
+            workstream=workstream, repo=None, phase=None, card_id=None, since=None, include_superseded=True,
+            workstream_col=workstream_column(conn, "decisions"),
+        )
+        names = f"decision IN ({','.join('?' for _ in decisions)})"
+        clause = f"{where_sql} AND {names}" if where_sql else f" WHERE {names}"
+        rows = conn.execute(f"SELECT * FROM decisions{clause} ORDER BY rowid", [*params, *decisions]).fetchall()
+        return enrich(conn, rows)
+
+
 def get_decision(decision_id: str, *, db_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
     """One decision by id (enriched like `query_decisions`), or ``None`` when absent. Read-only."""
     key = str(decision_id or "").strip()

@@ -113,6 +113,7 @@ from .mechanical_checks import (
     remove_temp_dir as remove_temp_dir,
     resolve_holdout_scope as resolve_holdout_scope,
     run_mechanical_checks as run_mechanical_checks,
+    walk_scenarios as walk_scenarios,
 )
 from .mechanical_verify import (
     run_mechanical_verify_local as run_mechanical_verify_local,
@@ -305,6 +306,7 @@ __all__ = [
     "resolve_holdout_scope",
     "resolve_parallel_hooks",
     "run_mechanical_checks",
+    "walk_scenarios",
     "run_read_only_probes",
     "run_mechanical_verify_local",
     "run_harness_hooks",

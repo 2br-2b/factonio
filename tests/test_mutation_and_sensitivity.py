@@ -74,7 +74,8 @@ PURE_CORE_TARGETS = [f"src/factonio/{p}" for p in (
     "harness/markdown.py", "summaries/core.py", "harness/dep_policy.py", "harness/reports.py", "harness/gaps.py",
     "harness/flags.py", "harness/o11y_starter.py", "harness/arch_starter.py",
     "harness/structure_starter.py", "metrics/otlp.py", "verification/land_gate.py",
-    "verification/deferred_criteria.py", "metrics/build_progress.py")]
+    "verification/deferred_criteria.py", "metrics/build_progress.py", "verification/findings_ledger.py",
+    "verification/rounds.py")]
 _HARDENING_TARGETS = [*PURE_CORE_TARGETS[1:6], *(p for p in PURE_CORE_TARGETS if "/panel_parts/" in p)]
 # Dependency-rule suite (`architecture_linters` rows, Rust workspace hint), mutated against `harness/profiles*` only.
 _ARCH_RULES = "tests.test_mutation_hardening_arch_rules"
@@ -1035,9 +1036,12 @@ class TestMutationManifestWiring(unittest.TestCase):
                           ["tests.test_otlp_core"] if p.endswith("metrics/otlp.py") else
                           ["tests.test_mutation_hardening_land_gate"] if p.endswith("verification/land_gate.py") else
                           ["tests.test_deferred_criteria"] if p.endswith("verification/deferred_criteria.py") else
-                          ["tests.test_build_progress.TestBuildProgressCore"] if p.endswith("metrics/build_progress.py") else [
+                          ["tests.test_build_progress.TestBuildProgressCore"] if p.endswith("metrics/build_progress.py") else
+                          ["tests.test_findings_ledger"] if p.endswith(("/findings_ledger.py", "/rounds.py")) else [
                              *(reports if p in _REPORT_PORT_TARGETS else []),
-                             *(["tests.test_mutation_hardening"] if p in _HARDENING_TARGETS
+                             *(["tests.test_mutation_hardening", *(["tests.test_findings_ledger"]
+                                                                       if p.endswith("/panel.py") else [])]
+                               if p in _HARDENING_TARGETS
                                else ["tests.test_mutation_hardening_core", *(["tests.test_mutation_hardening_profiles"]
                                                                               if p in polyglot else [])]),
                              *(dep if p in _DEP_CACHE_TARGETS else []),

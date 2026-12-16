@@ -1542,6 +1542,31 @@ PR_CARD = st.tuples(ARCHIVE_TASK, st.integers(20, 22)).map(lambda tn: (
 ))
 
 
+findings_ledger = _load("verification.findings_ledger")
+_SYMPTOM_TEXT = st.one_of(st.none(), st.integers(), st.text(alphabet="abc /:#\n", max_size=12))
+_SECRET_VALUE = st.one_of(st.text(alphabet="XYZ", min_size=1, max_size=6), st.lists(st.just("XYZ"), max_size=2),
+                          st.dictionaries(st.just("k"), st.just("XYZ"), max_size=1))
+
+
+class TestFindingsLedgerBarrierProperties(unittest.TestCase):
+    @BOUNDED
+    @given(symptoms=st.dictionaries(st.sampled_from(["rule", "kind", "input", "observed", "expected"]), _SYMPTOM_TEXT),
+           extra=st.dictionaries(st.text(alphabet="abcdefgh_", min_size=1, max_size=8).filter(
+               lambda k: k not in ("rule", "kind", "input", "observed", "expected")), _SECRET_VALUE, max_size=4),
+           as_string=st.booleans())
+    def test_no_field_outside_the_symptoms_reaches_a_behavior_entry(self, symptoms: dict[str, Any],
+                                                                     extra: dict[str, Any], as_string: bool) -> None:
+        item: Any = json.dumps({**extra, **symptoms}) if as_string else {**extra, **symptoms}
+        task = {"id": "t_b", "status": "done", "created_at": 1, "skills": '["factonio:verify-behavior"]',
+                "body": "## Card\n- Unit: `u1`\n\n## Unit\nx\n"}
+        meta = json.dumps({"verdict": "reject", "findings": [item]})
+        ledger = findings_ledger.build_findings_ledger([task], {"t_b": [{"metadata": meta}]}, [], unit="u1")
+        (entry,) = ledger["entries"]
+        self.assertLessEqual(set(entry["details"]), {"input", "observed", "expected", "finding"})
+        self.assertNotIn("XYZ", json.dumps(entry))
+        self.assertNotIn("XYZ", findings_ledger.render_entry(entry))
+
+
 class TestCloseArchiveProperties(unittest.TestCase):
     @BOUNDED
     @given(tasks=st.lists(ARCHIVE_TASK, max_size=10))

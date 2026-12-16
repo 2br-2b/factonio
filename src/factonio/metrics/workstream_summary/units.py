@@ -10,6 +10,7 @@ from typing import Any, Container, Optional
 from ...foundation.validators import FULL_SHA_RE
 from ...foundation.vocabulary import canonical_or_legacy
 from ...trail.countersign import COUNTERSIGN_DECISION, countersign_covers
+from ...verification.rounds import unit_rounds as unit_rounds
 from .core import (
     ATTENTION_STATUSES,
     Card,
@@ -195,32 +196,6 @@ class Scope:
 
 
 # --- One delivery unit (desktop `buildUnit`) ------------------------------------------------------------------
-
-
-def _round_index(card: Card, round_of: Mapping[str, int], builds: Sequence[Card]) -> int:
-    linked = [round_of[str(p)] for p in card.get("parents") or () if str(p) in round_of]
-    if linked:
-        return max(linked)
-    index = 0
-    for j, build in enumerate(builds):
-        if num_or_zero(build.get("created_at")) <= num_or_zero(card.get("created_at")):
-            index = j
-    return index
-
-
-def unit_rounds(cards: Sequence[Card]) -> list[list[Card]]:
-    """A unit's rounds oldest first (desktop `computeUnitRounds`): each Build card then the verify cards linked to
-    it (else created after it), chronological; a unit without a Build is one round of all its cards."""
-    ordered = sorted(cards, key=chrono_key)
-    builds = [c for c in ordered if norm_phase(c) == "build"]
-    if not builds:
-        return [ordered] if ordered else []
-    round_of = {str(c.get("id")): i for i, c in enumerate(builds)}
-    rounds: list[list[Card]] = [[b] for b in builds]
-    for card in ordered:
-        if norm_phase(card) != "build":
-            rounds[_round_index(card, round_of, builds)].append(card)
-    return rounds
 
 
 def _last_round_verify(cards: Sequence[Card]) -> list[Card]:

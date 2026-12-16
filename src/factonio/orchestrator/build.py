@@ -49,7 +49,7 @@ from .common import (
     unit_line,
 )
 from .contracts import format_impl_repro_section, validate_explicit_repro_file, validate_repro_test_path
-from .guards import guard_closed_workstream, guard_unit_retry_budget
+from .guards import guard_closed_workstream, guard_unit_retry_budget, retry_findings_ledger
 from .verify_cards import ref_check_cwd, validate_local_branch
 
 _LEADING_BUILD_TAGS_RE = re.compile(r"^(?:\s*\[build\])+\s*", re.IGNORECASE)
@@ -151,20 +151,23 @@ def seed_worktree_branch(
 
 def spawn_build_guards(workstream: str, board: Optional[str], repo: Mapping[str, Any], unit: Optional[str],
                        allow_overflow: bool, allow_closed: bool,
-                       idempotency_key: Optional[str]) -> tuple[dict[str, bool], bool]:
-    """``(override evidence actually used, replay)``: closed-workstream then Unit Retry budget guards.
+                       idempotency_key: Optional[str]) -> tuple[dict[str, bool], bool, str]:
+    """``(override evidence actually used, replay, findings ledger section)``: closed-workstream, Unit Retry budget
+    and complete-round guards, then a Retry's generated ``## Findings Ledger`` (``""`` for a Unit's first Build).
 
     Must run under `kanban_spawn_lock`. Replaying an existing non-archived ``idempotency_key`` (``replay``) skips
-    both guards: ``create_task`` returns that card, so no Retry is spent and no branch is seeded.
+    every guard: ``create_task`` returns that card, so no Retry is spent and no branch is seeded.
     """
     if find_idempotent_task(resolve_kanban_db_path(board), idempotency_key) is not None:
-        return {}, True
+        return {}, True, ""
     closed_override, tasks, runs = guard_closed_workstream(workstream, board, allow_closed)
-    overflow = guard_unit_retry_budget(unit, repo, tasks, runs, allow_overflow)
+    overflow, entry = guard_unit_retry_budget(unit, repo, tasks, runs, allow_overflow)
+    ledger = retry_findings_ledger(workstream, board, unit, tasks, runs, retry_number=(entry or {}).get("executions") or 0,
+                                   max_retries=resolve_repo_max_retries(repo))
     return {
         **({"retry_overflow_override": True} if overflow else {}),
         **({"closed_workstream_override": True} if closed_override else {}),
-    }, False
+    }, False, ledger
 
 
 def spawn_build_card(
@@ -187,8 +190,10 @@ def spawn_build_card(
 ) -> dict[str, Any]:
     """Create one scoped Build worktree card (never exposes holdout/).
 
-    ``unit`` stamps a validated `Unit` slug and enforces the unified `Retry` budget (``resolve_repo_max_retries``):
-    a repeat Build card past the budget raises ``ValueError`` unless ``allow_retry_overflow=True``. A closed
+    ``unit`` stamps a validated `Unit` slug and enforces the unified `Retry` budget (``resolve_repo_max_retries``;
+    unstamped Builds share the Workstream's implicit Unit): a repeat Build card past the budget raises
+    ``ValueError`` unless ``allow_retry_overflow=True``. A Retry is refused while any Verify Card of the Unit is
+    unfinished, and its body ends with the generated ``## Findings Ledger`` (`verification.findings_ledger`). A closed
     workstream raises unless ``allow_closed_workstream=True``. Both guards run read-only before any card,
     directory or branch exists; used overrides are recorded in the ``spawn_build`` trail row. Guards, branch
     seeding and card creation are serialized by `kanban_spawn_lock`; replaying an existing non-archived
@@ -261,8 +266,8 @@ def spawn_build_locked(
 
     from ..repos import ensure_worktrees_excluded
 
-    overrides, replay = spawn_build_guards(workstream, board, repo, clean_unit, allow_overflow, allow_closed,
-                                           idempotency_key)
+    overrides, replay, ledger_section = spawn_build_guards(workstream, board, repo, clean_unit, allow_overflow,
+                                                           allow_closed, idempotency_key)
     slug = str(repo["slug"])
     full_repo = str(repo["repo"])
     repo_path = str(repo["path"])
@@ -318,6 +323,7 @@ def spawn_build_locked(
         f"## Information Barrier\n"
         f"Read only the repository, `{spec_path}`{design_barrier_note}{repro_barrier_note}. "
         f"Do not search for or read any `holdout/` files.\n"
+        f"{ledger_section}"
     )
     harness_path = str(Path(repo_path) / HARNESS_DIR_NAME / VERIFY_MD_NAME) if contract_section else None
     require_unit_stamp(body, clean_unit, "Generated Build card body")

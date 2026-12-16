@@ -677,6 +677,7 @@ def summarize_unit_retries(
     runs_by_task: Any,
     *,
     max_retries: Optional[int] = None,
+    implicit_unit: bool = False,
 ) -> dict[str, Any]:
     """Unified `Retry` accounting: ``task_runs`` attempts plus repeat Build cards on one ``(workstream, unit)``.
 
@@ -685,16 +686,20 @@ def summarize_unit_retries(
     interruptions spend nothing; ``run_count`` stays raw) and ``retries = max(0, executions - 1)``, budgeted against a
     positive-int ``max_retries`` (else ``None``). ``by_unit`` is keyed by slug when every Unit shares one
     workstream, else by ``(workstream, unit)``. ``by_card`` holds every counted card's own ``max(0, runs - 1)``.
-    Cancelled cards that never ran are excluded; ``tasks`` are expected in chronological order.
+    Cancelled cards that never ran are excluded; ``tasks`` are expected in chronological order. ``implicit_unit``
+    also groups unstamped Build cards into their workstream's implicit Unit (``unit: None``); stamped Units are
+    unchanged either way.
     """
     runs = runs_by_task if isinstance(runs_by_task, Mapping) else {}
     limit = _positive_int(max_retries)
-    groups: dict[tuple[str, str], list[Any]] = {}
+    groups: dict[tuple[str, Optional[str]], list[Any]] = {}
     by_card: dict[str, int] = {}
     for task in _counted_cards(tasks, runs):
         by_card[str(task["id"])] = max(0, _run_count(runs, task["id"]) - 1)
-        unit = _card_unit(task) if classify_phase_from_card(task) == "build" else None
-        if unit is not None:
+        if classify_phase_from_card(task) != "build":
+            continue
+        unit = _card_unit(task)
+        if unit is not None or implicit_unit is True:
             groups.setdefault((str(task.get("workstream") or ""), unit), []).append(task["id"])
     single_workstream = len({workstream for workstream, _ in groups}) <= 1
     by_unit: dict[Any, dict[str, Any]] = {
