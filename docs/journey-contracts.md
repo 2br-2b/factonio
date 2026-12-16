@@ -128,12 +128,12 @@ The probe streams from a simulated provider with a fixed token schedule, which k
 
 ## Example: Factonio cold sidebar
 
-Factonio dogfoods journey contracts. The required, exclusive `journeys-cold-sidebar` hook in this Repository's `.factonio/harness.json` is active and merge-blocking. [The example README](examples/journey-contracts/README.md) records its measurements and reproduction command, and [`factonio-cold-sidebar.json`](examples/journey-contracts/factonio-cold-sidebar.json) holds the live hook without its scheduling keys:
+The [sidebar benchmark](examples/journey-contracts/README.md) runs in Factonio’s manual full CI suite. It reports timings without blocking on latency. The following [example contract](examples/journey-contracts/factonio-cold-sidebar.json) shows how a Repository could instead enforce the original strict target:
 
 ```json
 {"name": "journeys-cold-sidebar", "kind": "custom", "optional": false,
  "command": "python3 tools/journeys/cold_sidebar_probe.py --scale proposal --out build/factonio/journeys/cold-sidebar.json",
- "description": "Active, merge-blocking Factonio cold sidebar journeys: a synthetic proxy of the dashboard API reads the Desktop sidebar cold open mounts with (177 x 6 cards, 2,000 trail rows), neither a real-history nor an Electron render guarantee, every sample strictly under 2 s max per decisions d_27e321e9ff39 and d_0947798e1a78.",
+ "description": "Example Factonio cold sidebar journeys: a synthetic proxy of the dashboard API reads the Desktop sidebar cold open mounts with (177 x 6 cards, 2,000 trail rows), neither a real-history nor an Electron render guarantee, every sample strictly under 2 s max per decisions d_27e321e9ff39 and d_0947798e1a78.",
  "report": {"parser": "journey_perf", "path": "build/factonio/journeys/cold-sidebar.json", "journeys": [
   {"id": "factonio.sidebar.cold.first-useful", "phase": "first_useful_result", "concurrency": 1,
    "trigger": "the owner opens the Factonio Desktop sidebar on a freshly started dashboard API",
@@ -168,14 +168,13 @@ What the bound means:
 
 - **Strictly under 2,000 ms, every sample.** `statistic: max` with `target_comparison: lt` fails a journey when any one of its 10 measured samples reaches 2,000 ms. It is never an average, a percentile or a first-result-only figure.
 - **The whole batch counts.** One `concurrent-batch` sample is the wall time of 8 clients released together, from the first request start to the last parsed response. Any failed response fails that sample, and no failure is allowed.
-- **The owner's choice for this sidebar.** The bound comes from the Factonio sidebar owner's decision `d_27e321e9ff39`, with activation in `d_0947798e1a78`. It is not a factory-wide default, and other Repositories inherit nothing from it.
+- **Historical target.** The original bound is not an everyday gate in this Repository or a factory-wide default.
 - **A synthetic proxy.** The probe times the dashboard API reads on a seeded home of 177 Workstreams, 6 cards each and 2,000 Decision Trail rows. It is a regression tripwire, neither a guarantee on a real board's history nor on Desktop rendering.
 
 Reproduce it from a checkout whose Python imports Hermes and FastAPI:
 
 ```sh
 python3 tools/journeys/cold_sidebar_probe.py --scale proposal --out "$TMPDIR/cold-sidebar.json"
-hermes factonio harness journeys . --evidence "$TMPDIR/cold-sidebar.json" --json
 ```
 
 `tests/test_journey_contracts.py` validates every JSON example on this page against the contract schema, and pins this sidebar example to `factonio-cold-sidebar.json`.

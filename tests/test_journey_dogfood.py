@@ -1,5 +1,4 @@
-"""Factonio cold sidebar dogfood: the live Harness's required `journeys-cold-sidebar` hook is the documented example
-(`docs/examples/journey-contracts/factonio-cold-sidebar.json`) verbatim, runs alone with a 600 s budget and any raised
+"""Factonio cold sidebar dogfood: the standalone example is not a live Harness hook. Any raised
 target is journey loosening; `tools/journeys/cold_sidebar_probe.py` seeds an isolated synthetic home, measures every journey in fresh
 processes and writes evidence Factonio evaluates: a smoke run is the positive control; a wrong workload, a wrong head,
 an unmeetable target, an unseeded home (the boundary never observed), reads slowed past 2 s by an injected
@@ -114,15 +113,13 @@ class TestColdSidebarProposal(unittest.TestCase):
                           "factonio.sidebar.cold.concurrent-batch": ("completion", 8)})
         self.assertEqual(journey_probe_errors(PLUGIN_ROOT, [hook]), [])
 
-    def test_the_live_harness_runs_the_example_hook_required_exclusive_within_600_s(self) -> None:
+    def test_the_example_is_standalone_not_a_live_harness_hook(self) -> None:
         live = json.loads((PLUGIN_ROOT / ".factonio" / "harness.json").read_text(encoding="utf-8"))
         self.assertEqual(hs.validate_manifest(live), [])
-        [hook] = [h for h in live["hooks"] if (h.get("report") or {}).get("parser") == "journey_perf"]
-        example = _proposal()
-        self.assertEqual({k: v for k, v in hook.items() if k not in ("exclusive", "timeout")}, example,
-                         "the live hook is the documented example, contracts field for field")
-        self.assertEqual((hook["name"], hook["kind"], hook["optional"], hook["exclusive"], hook["timeout"]),
-                         ("journeys-cold-sidebar", "custom", False, True, 600))
+        hook = _proposal()
+        self.assertEqual((hook["name"], hook["kind"]), ("journeys-cold-sidebar", "custom"))
+        self.assertNotIn(hook["name"], [h["name"] for h in live["hooks"]])
+        self.assertNotIn(hook["command"], [h["command"] for h in live["hooks"]])
         self.assertEqual(hook["command"], "python3 tools/journeys/cold_sidebar_probe.py --scale proposal "
                                           "--out build/factonio/journeys/cold-sidebar.json")
         self.assertIn("synthetic proxy", hook["description"])
@@ -133,10 +130,10 @@ class TestColdSidebarProposal(unittest.TestCase):
                 self.assertEqual((j["samples"], j["workload"]["scale"]), (
                     {"min": 10, "warmup": 1, "max_failures": 0, "timeout_ms": 30000}, CONTRACT_SCALE))
 
-    def test_raising_a_live_target_is_journey_loosening(self) -> None:
-        hooks = json.loads((PLUGIN_ROOT / ".factonio" / "harness.json").read_text(encoding="utf-8"))["hooks"]
-        raised = json.loads(json.dumps(hooks))
-        for j in next(h for h in raised if h["name"] == "journeys-cold-sidebar")["report"]["journeys"]:
+    def test_raising_an_example_target_is_journey_loosening(self) -> None:
+        hooks = [_proposal()]
+        raised = [_proposal()]
+        for j in raised[0]["report"]["journeys"]:
             j["target"] = 2001
         self.assertEqual(journey_loosening(hooks, hooks, [], match=any_match), [])
         self.assertEqual(journey_loosening(hooks, raised, [], match=any_match), [
@@ -348,7 +345,7 @@ class TestHistorySidebarProbe(_HistoryProbeCase):
         self.assertEqual(len(hook["report"]["journeys"]), 9)
         self.assertEqual(journey_probe_errors(PLUGIN_ROOT, [example]), [])
         live = json.loads((PLUGIN_ROOT / ".factonio/harness.json").read_text())
-        self.assertEqual(sorted(j["id"] for h in live["hooks"] for j in (h.get("report") or {}).get("journeys", [])), IDS)
+        self.assertEqual([j for h in live["hooks"] for j in (h.get("report") or {}).get("journeys", [])], [])
         for j in hook["report"]["journeys"]:
             self.assertEqual((j["target"], j["target_comparison"], j["samples"]),
                              (2000, "lt", {"min": 10, "warmup": 1, "max_failures": 0, "timeout_ms": 30000}))

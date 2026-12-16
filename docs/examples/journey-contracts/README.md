@@ -1,10 +1,8 @@
-# Factonio cold sidebar journey contracts (active, merge-blocking)
+# Factonio cold sidebar journey contracts (benchmark example)
 
-[`factonio-cold-sidebar.json`](factonio-cold-sidebar.json) is the documented copy of the required
-`journeys-cold-sidebar` hook in the live `.factonio/harness.json`. The live hook is this object verbatim plus two
-scheduling keys: `exclusive: true` (it runs alone before the other hooks, so they do not distort its timings) and
-`timeout: 600`. `tests/test_journey_dogfood.py` pins live == example field for field. The contract is **active and
-merge-blocking** (owner decisions `d_27e321e9ff39` and `d_0947798e1a78`).
+[`factonio-cold-sidebar.json`](factonio-cold-sidebar.json) preserves the original `journeys-cold-sidebar` contract.
+Factonio runs the workload in the manually dispatched full CI suite, outside the everyday Harness. The example's
+strict bound illustrates how other Repositories can enforce a latency target. Here elapsed times are advisory.
 
 It is a **synthetic proxy of the dashboard API reads** the Desktop sidebar mounts with, on a fixed synthetic workload:
 a regression tripwire. It is **neither a real-history guarantee** (the workload is about 4x lighter than the live
@@ -48,16 +46,9 @@ the 4-core rows at `f79da828`):
 | Real frozen snapshot 2026-12-11: 177 workstreams, 4,310 cards, 11,715 rows | py3.11, 32 cores | 1919.2 | 1996.0 | 3078.2 |
 | Same | py3.14, pinned to 4 cores | 2148.1 | 2196.5 | 2689.1 |
 
-- The contract workload has 6 cards per workstream against a live average of 22, and the live board grows by 125 to
-  590 cards a day. The real sidebar is over 2 s on the batch today; this gate says nothing about it.
-- Real-history performance and a representative-scale journey belong to a separate follow-up Workstream, added as new
-  journeys so the three here stay untouched.
-
-Fresh exact-head measurement at adoption (2026-12-13; probe and dashboard API code identical to `main` @ `18db1d7e`;
-contract workload, py3.11, Linux aarch64, 32 cores shared with other workers): `harness journeys --evidence` exit 0,
-every journey `met` with 10/10 successes, max 410.8 ms first-useful, 436.6 ms complete, 876.0 ms 8-client batch. The
-adoption PR records the exact head SHAs and the CI pilot maxima on `ubuntu-24.04` (job `Verify .factonio/ harness`)
-with each run id.
+The cold workload has 6 cards per workstream against the recorded average of 22. Compare the separate history
+benchmark for larger workloads. At adoption on 2026-12-13, the cold workload recorded maxima of 410.8 ms for
+first-useful, 436.6 ms for complete and 876.0 ms for the 8-client batch on a shared 32-core aarch64 host.
 
 ## Reproduce
 
@@ -65,35 +56,10 @@ From a checkout, with a Python that imports Hermes and FastAPI:
 
 ```sh
 python3 tools/journeys/cold_sidebar_probe.py --scale proposal --out "$TMPDIR/cold-sidebar.json"
-hermes factonio harness journeys . --evidence "$TMPDIR/cold-sidebar.json" --json
+python3 tools/journeys/sidebar_history_probe.py measure --scale contract --out "$TMPDIR/sidebar-history.json"
 ```
 
-Exit 0 means every journey is `verdict: met` with 10 successes, 0 failures and `value_ms < 2000`. Evidence from another
-commit fails `stale_evidence`. `--scale smoke` (3 workstreams, 1 sample per journey) only proves the probe runs; its
-evidence fails `evidence_mismatch` and `insufficient_samples`. The probe writes nothing outside `--out` and its
-temporary directory. `hermes factonio harness journeys . --json` lists the live contracts.
-
-## Enforcement
-
-- **CI** (`.github/workflows/ci.yml`, job `Verify .factonio/ harness`, `ubuntu-24.04`): `harness check --run-hooks
-  --parallel-hooks` executes the required hook at the checked-out head; its evidence must carry that head's SHA and
-  must not pre-exist. `harness check --base <PR base sha>` fails any journey loosening against the committed base:
-  raising a `target`, editing `tools/journeys/cold_sidebar_probe.py` or removing the hook each exit 1 with a
-  `gate_loosening.loosened_journeys` entry. The job approves in a throwaway `HERMES_HOME`, which proves nothing; the
-  trust anchors are branch protection (required check `CI passed`), the base comparison and the hook itself.
-- **Mechanical Verification** runs hooks only when the live command digest equals the owner's approved digest, reports
-  journey loosening against the base, and binds a journey receipt to the UTC day and the base commit.
-- Known limit: a Change that edits `.github/workflows/ci.yml` is not blocked by the Harness; Code Check and the owner's
-  merge review cover it.
-
-## Owner approval
-
-Adding the hook changes the Harness command digest. The owner, never an agent (workers get `owner-only`), approves the
-adoption PR's exact head outside any worker profile or Kanban run, after reviewing the printed command list:
-
-```sh
-hermes factonio harness approve omnim-ai/factonio --ref <full 40-hex head sha of the adoption PR>
-```
-
-A new journey is not loosening, so `--accept-journey-loosening` is not used. The store holds one active digest per
-Repository: approve and merge back to back, then restack other open Changes on `main`.
+The probes write evidence, not a pass against a latency target. Use **CI → Run workflow → full_suite** to run
+both alongside the exhaustive tests. The workflow checks the revision, journey identities, sample counts and
+outcomes and uploads both reports. It does not publish a release. Confirm all samples completed before comparing
+maxima. A smoke run only checks the probe with a smaller workload.
