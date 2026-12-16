@@ -589,10 +589,11 @@ def _python_starter_hooks(profile: Mapping[str, Any], planned: dict[str, str],
                    "ruff lint (SARIF).")
     typecheck = _native("typecheck-python", "static_check", "uvx mypy" if mypy.get("configured") else "uvx mypy .",
                         cap_ready(mypy), "mypy type check.")
-    tests = _native("tests-python", "custom", f"{mkdir}rm -f {out}/coverage-python.json && python3 -m coverage run -m "
-                    f"pytest --junitxml={out}/junit.xml && python3 -m coverage json -o {out}/coverage.json && "
-                    f"cp {out}/coverage.json {out}/coverage-python.json", cap_ready(pytest),
-                    "pytest under coverage.py (JUnit XML + coverage JSON).") | {"exclusive": True}
+    tests: dict[str, Any] = _native(
+        "tests-python", "custom", f"{mkdir}rm -f {out}/coverage-python.json && python3 -m coverage run -m "
+        f"pytest --junitxml={out}/junit.xml && python3 -m coverage json -o {out}/coverage.json && "
+        f"cp {out}/coverage.json {out}/coverage-python.json", cap_ready(pytest),
+        "pytest under coverage.py (JUnit XML + coverage JSON).") | {"exclusive": True}
     if health.get("configured"):
         command = f"python3 tools/code_health_check.py --no-dry --json > {out}/code-health-python.json"
     else:
@@ -601,9 +602,9 @@ def _python_starter_hooks(profile: Mapping[str, Any], planned: dict[str, str],
                    f"--output-file {out}/complexity-python.sarif --exit-zero . && test -f {out}/coverage-python.json "
                    f"&& python3 {crap} --complexity {out}/complexity-python.sarif --coverage-json "
                    f"{out}/coverage-python.json --out {out}/code-health-python.json")
-    code_health = _native("code-health-python", "code_health", mkdir + command, cap_ready(health),
-                          "Changed-function CRAP (complexity x coverage) check.") | {"max_crap": 10,
-                                                                                     "changed_only": True}
+    code_health: dict[str, Any] = _native(
+        "code-health-python", "code_health", mkdir + command, cap_ready(health),
+        "Changed-function CRAP (complexity x coverage) check.") | {"max_crap": 10, "changed_only": True}
     for hook, parser, path in ((lint, "sarif", f"{out}/ruff.sarif"), (tests, "coverage_py", f"{out}/coverage.json"),
                                (code_health, "code_health", f"{out}/code-health-python.json")):
         report = _starter_report(parser, path, hook["kind"])

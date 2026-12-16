@@ -179,7 +179,8 @@ def _model_tier(item: Mapping[str, Any], excerpts: list[Any], llm: Any, model_in
     messages, context = _core.model_input(item, excerpts)
     try:
         reply = _call_model(llm, model_info, messages)
-        return (*_core.parse_model_output(reply, context), None)
+        why, grounded, unverified = _core.parse_model_output(reply, context)
+        return why, grounded, unverified, None
     except DraftBusy:
         raise
     except TimeoutError:
