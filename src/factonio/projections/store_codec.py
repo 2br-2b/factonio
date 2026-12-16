@@ -27,6 +27,8 @@ import re
 from json.encoder import encode_basestring_ascii
 from typing import Any, Callable, Hashable, NamedTuple, Optional
 
+from ..foundation.validators import no_duplicate_keys
+
 FORMAT = 1
 MAX_ENTRY_BYTES = 8 * 1024 * 1024
 _SHA_LEN = 64
@@ -175,10 +177,10 @@ def _reject_constant(name: str) -> Any:
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out = dict(pairs)
-    if len(out) != len(pairs):
-        raise EntryError("duplicate object key")
-    return out
+    try:
+        return no_duplicate_keys(pairs)
+    except ValueError:
+        raise EntryError("duplicate object key") from None
 
 
 def _members(body: list[Any]) -> frozenset[Any]:
