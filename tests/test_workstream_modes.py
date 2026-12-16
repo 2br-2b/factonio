@@ -585,7 +585,8 @@ class TestDefinePlannedUnits(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in home.iterdir()), listing)
 
 
-DAG_SPEC = "# Spec\n\n## Goals\n- x\n\n## Task DAG\n1. `unit-a`: the work (depends on: none)\n"
+USE_CASES = "## Goals and acceptance criteria\n### Use cases\n- Starting state: s. Action: a. Expected: e.\n## Non-goals\n"
+DAG_SPEC = "# Spec\n\n" + USE_CASES + "\n## Task DAG\n1. `unit-a`: the work (depends on: none)\n"
 
 
 class TestDefineHandoffGate(unittest.TestCase):
@@ -640,7 +641,7 @@ class TestDefineHandoffGate(unittest.TestCase):
     @staticmethod
     def _write(res: dict, spec: str = DAG_SPEC, scenarios: tuple[str, ...] = ("s1.md",)) -> None:
         Path(res["spec_path"]).write_text(spec)
-        Path(res["acceptance_path"]).write_text("# Acceptance\n")
+        Path(res["acceptance_path"]).write_text("# Acceptance\n" + USE_CASES)
         for name in scenarios:
             target = Path(res["holdout_dir"]) / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -671,7 +672,7 @@ class TestDefineHandoffGate(unittest.TestCase):
         self.assertEqual(self._failed(self._complete(res["task_id"])),
                          ["spec_missing", "acceptance_missing", "scenarios_missing"])
         holdout = Path(res["holdout_dir"])
-        self._write(res, spec=f"# Spec\nSee {holdout}.\n", scenarios=("unit-a/login_flow.md", "check.py"))
+        self._write(res, spec=f"# Spec\nSee {holdout}.\n{USE_CASES}", scenarios=("unit-a/login_flow.md", "check.py"))
         out = self._complete(res["task_id"])
         self.assertEqual(self._failed(out),
                          ["spec_task_dag_missing", "spec_references_hidden_scenarios", "scenarios_not_prose"])
@@ -700,13 +701,13 @@ class TestDefineHandoffGate(unittest.TestCase):
         for n, mode in enumerate(("feature", "bug", "refactor", "perf")):
             with self.subTest(mode=mode):
                 res = self._start(mode, n)
-                self._write(res, spec="# S\n" + dags[n % 3], scenarios=("unit-a/s1.md", "unit-a/empty-dir/.keep.md"))
+                self._write(res, spec="# S\n" + USE_CASES + dags[n % 3], scenarios=("unit-a/s1.md", "unit-a/empty-dir/.keep.md"))
                 self.assertIsNone(self._complete(res["task_id"]))
         res = self._start("feature", 9)
         for spec in ("## Task DAG\nNone yet.\n## Other\n1. `unit-a`\n", "### Task DAG\n1. `unit-a`\n",
                      "## Task DAG\n1. unit-a\n", "## Task DAG\n1. `Unit_A`\n", "1. `unit-a`\n"):
             with self.subTest(spec=spec):
-                self._write(res, spec=spec)
+                self._write(res, spec=USE_CASES + spec)
                 self.assertEqual(self._failed(self._complete(res["task_id"])), ["spec_task_dag_missing"])
 
     def test_scenario_entries_must_be_non_empty_prose_files(self):

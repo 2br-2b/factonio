@@ -108,7 +108,8 @@
         "src/factonio/verification/__init__.py",
         "src/factonio/verification/panel.py",
         "src/factonio/verification/panel_parts/**",
-        "src/factonio/verification/deferred_criteria.py"
+        "src/factonio/verification/deferred_criteria.py",
+        "src/factonio/verification/use_cases.py"
       ],
       "commands": [
         "env -u HERMES_DELEGATED_CHILD_CONTEXT PYTHONPATH=src python3 -m unittest tests.test_foundation_layer tests.test_architecture_invariants tests.test_glossary_read_compat -v",
