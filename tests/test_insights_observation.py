@@ -149,11 +149,18 @@ def _fact(rid: str, now: float, **kw: Any) -> obs.CallFact:
     return fact
 
 
+def _observation_callbacks(mgr: Any) -> dict[str, tuple[Any, ...]]:
+    return {name: mgr.iter_hook_callbacks(name) for name in _HOOKS}
+
+
 class _HookCase(unittest.TestCase):
-    """A real Hermes `PluginManager` with Factonio loaded in an isolated home and a fresh `Observer` per test."""
+    """A fresh real Hermes `PluginManager` in an isolated worker profile; each test registers Factonio's three
+    observation callbacks itself (independent of plugin discovery, which can time out under load) with a fresh
+    `Observer`, and releases them on teardown."""
 
     def setUp(self) -> None:
-        from hermes_cli.plugins import PluginManager
+        import factonio
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -162,17 +169,18 @@ class _HookCase(unittest.TestCase):
         self.now = time.time()
         _seed(self.home / "kanban.db", self.now, runs=((1, MAIN, 600.0), (2, MAIN + "b", None)))
         self.mgr = PluginManager()
-        self.mgr.discover_and_load(force=True)
-        # The loader imports the plugin under its own package name: patch the observer of that very module.
-        hooks = [cb for cb in self.mgr._hooks["post_api_request"] if "worker_observation" in cb.__module__]
-        loaded = sys.modules[hooks[0].__module__]
         # The store path is pinned like the board: `fire` swaps the worker env, and restoring it clears os.environ
         # for an instant, so a writer resolving HERMES_HOME then would commit into another home (CI flake: 1 of 4).
-        loaded_store = sys.modules[f"{loaded.__package__}.observation_store"]
         db = self.home / "plugin-data/factonio/observations.db"
-        self.observer = loaded.Observer(idle_exit_s=0.05, attribution=_boards({BOARD: self.home / "kanban.db"}),
-                                        write=lambda *a, **k: loaded_store.record_calls(*a, db_path=db, **k))
-        stack.enter_context(mock.patch.object(loaded, "OBSERVER", self.observer))
+        self.observer = wo.Observer(idle_exit_s=0.05, attribution=_boards({BOARD: self.home / "kanban.db"}),
+                                    write=lambda *a, **k: store.record_calls(*a, db_path=db, **k))
+        stack.callback(lambda: self.observer.flush(5.0))  # before the home goes
+        manifest = PluginManifest(name="factonio")
+        stack.callback(self.mgr.unload, manifest)  # first on teardown, even when registration fails half-way
+        factonio._register_worker_observation(PluginContext(manifest, self.mgr), self.observer)
+        registered = _observation_callbacks(self.mgr)
+        self.assertEqual({name: [cb.__module__ for cb in cbs] for name, cbs in registered.items()},
+                         {name: [wo.__name__] for name in _HOOKS})
 
     def fire(self, payload: dict[str, Any], env: Optional[dict[str, str]] = None,
              hook: str = "post_api_request") -> list[Any]:
@@ -383,6 +391,28 @@ class TestObservationPublicHook(_HookCase):
         self.fire(_call("title", ago=800, now=self.now))
         self.settle()
         self.assertEqual(_all_keys(self.home), [])
+
+
+class TestObservationHookFixture(_HookCase):
+    def test_teardown_releases_the_registration_and_flushes_the_observer_before_the_home_goes(self):
+        self.turn()
+        self.fire(_call("a", ago=900, now=self.now))
+        home, flush = self.home, self.observer.flush
+        seen: list[tuple[bool, dict[str, tuple[Any, ...]], int]] = []
+
+        def recording_flush(timeout: float) -> None:
+            callbacks = _observation_callbacks(self.mgr)
+            flush(timeout)
+            seen.append((home.exists(), callbacks, _by_run(home)[1].calls))
+
+        self.observer.flush = recording_flush
+        self.doCleanups()
+        released = {name: () for name in _HOOKS}
+        # Released first, then the pending call flushed into the home before it goes, then the env restored.
+        self.assertEqual(seen, [(True, released, 1)])
+        self.assertEqual(_observation_callbacks(self.mgr), released)
+        self.assertFalse(home.exists())
+        self.assertNotIn(str(home), os.environ.get("HERMES_HOME", ""))
 
 
 class TestObservationBoundedFailure(unittest.TestCase):

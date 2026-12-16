@@ -74,6 +74,8 @@
   "tests.test_harness_v3_and_migrate": 44.8,
   "tests.test_historical_merge_pr_compat": 6.9,
   "tests.test_host_contention": 7.8,
+  "tests.test_insights_hook_isolation": 0.7,
+  "tests.test_insights_observation": 16.1,
   "tests.test_issue_intake": 16.9,
   "tests.test_journey_contracts": 5.4,
   "tests.test_journey_dogfood.TestColdSidebarProbe": 29.7,
