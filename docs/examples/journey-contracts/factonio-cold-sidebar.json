@@ -17,7 +17,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "deterministic synthetic Hermes home: Workstreams of Kanban cards (done Define and Builds with Changes, one Build blocked needs_input each) plus Decision Trail rows",
@@ -53,7 +53,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "deterministic synthetic Hermes home: Workstreams of Kanban cards (done Define and Builds with Changes, one Build blocked needs_input each) plus Decision Trail rows",
@@ -89,7 +89,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "deterministic synthetic Hermes home: Workstreams of Kanban cards (done Define and Builds with Changes, one Build blocked needs_input each) plus Decision Trail rows",

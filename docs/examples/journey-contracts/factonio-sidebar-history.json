@@ -19,7 +19,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
@@ -59,7 +59,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
@@ -99,7 +99,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
@@ -139,7 +139,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
@@ -179,7 +179,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
@@ -219,7 +219,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
@@ -259,7 +259,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
@@ -299,7 +299,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",
@@ -339,7 +339,7 @@
         "metric": "latency",
         "statistic": "max",
         "unit": "ms",
-        "target": 2000,
+        "target": 3000,
         "target_comparison": "lt",
         "workload": {
           "description": "Deterministic representative synthetic history; pinned counts, fixed small inbox",

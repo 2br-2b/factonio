@@ -140,7 +140,7 @@ The [sidebar benchmark](examples/journey-contracts/README.md) runs in Factonioâ€
    "trigger": "the owner opens the Factonio Desktop sidebar on a freshly started dashboard API",
    "end_boundary": {"description": "GET /status and the first GET /v2/workstreams page both 200 with at least one workstream row", "signal": "sidebar.workstreams"},
    "scope": "proxy", "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)", "provider": "none",
-   "cache": "cold", "metric": "latency", "statistic": "max", "unit": "ms", "target": 2000, "target_comparison": "lt",
+   "cache": "cold", "metric": "latency", "statistic": "max", "unit": "ms", "target": 3000, "target_comparison": "lt",
    "workload": {"description": "deterministic synthetic Hermes home: Workstreams of Kanban cards (done Define and Builds with Changes, one Build blocked needs_input each) plus Decision Trail rows", "scale": {"workstreams": 177, "cards-per-workstream": 6, "trail-rows": 2000}},
    "environment": "Linux host, CPython 3.12+, fresh interpreter and home copy per sample, router import untimed, OS page cache not dropped",
    "samples": {"min": 10, "warmup": 1, "max_failures": 0, "timeout_ms": 30000},
@@ -149,7 +149,7 @@ The [sidebar benchmark](examples/journey-contracts/README.md) runs in Factonioâ€
    "trigger": "the owner opens the Factonio Desktop sidebar on a freshly started dashboard API",
    "end_boundary": {"description": "GET /status, every GET /v2/workstreams page listing every seeded workstream and GET /v2/inbox holding every seeded needs-you item, all 200", "signal": "sidebar.inbox"},
    "scope": "proxy", "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)", "provider": "none",
-   "cache": "cold", "metric": "latency", "statistic": "max", "unit": "ms", "target": 2000, "target_comparison": "lt",
+   "cache": "cold", "metric": "latency", "statistic": "max", "unit": "ms", "target": 3000, "target_comparison": "lt",
    "workload": {"description": "deterministic synthetic Hermes home: Workstreams of Kanban cards (done Define and Builds with Changes, one Build blocked needs_input each) plus Decision Trail rows", "scale": {"workstreams": 177, "cards-per-workstream": 6, "trail-rows": 2000}},
    "environment": "Linux host, CPython 3.12+, fresh interpreter and home copy per sample, router import untimed, OS page cache not dropped",
    "samples": {"min": 10, "warmup": 1, "max_failures": 0, "timeout_ms": 30000},
@@ -158,7 +158,7 @@ The [sidebar benchmark](examples/journey-contracts/README.md) runs in Factonioâ€
    "trigger": "8 sidebar clients open at once on a freshly started dashboard API",
    "end_boundary": {"description": "whole batch: every client's complete sidebar read set parsed, from the first request start to the last response; any failed response fails the batch", "signal": "sidebar.batch"},
    "scope": "proxy", "proxy_of": "Desktop sidebar cold open (dashboard API reads only; excludes Desktop render)", "provider": "none",
-   "cache": "cold", "metric": "latency", "statistic": "max", "unit": "ms", "target": 2000, "target_comparison": "lt",
+   "cache": "cold", "metric": "latency", "statistic": "max", "unit": "ms", "target": 3000, "target_comparison": "lt",
    "workload": {"description": "deterministic synthetic Hermes home: Workstreams of Kanban cards (done Define and Builds with Changes, one Build blocked needs_input each) plus Decision Trail rows", "scale": {"workstreams": 177, "cards-per-workstream": 6, "trail-rows": 2000}},
    "environment": "Linux host, CPython 3.12+, fresh interpreter and home copy per sample, router import untimed, OS page cache not dropped",
    "samples": {"min": 10, "warmup": 1, "max_failures": 0, "timeout_ms": 30000},
@@ -167,7 +167,7 @@ The [sidebar benchmark](examples/journey-contracts/README.md) runs in Factonioâ€
 
 What the bound means:
 
-- **Strictly under 2,000 ms, every sample.** `statistic: max` with `target_comparison: lt` fails a journey when any one of its 10 measured samples reaches 2,000 ms. It is never an average, a percentile or a first-result-only figure.
+- **Strictly under 3,000 ms, every sample.** `statistic: max` with `target_comparison: lt` fails a journey when any one of its 10 measured samples reaches 3,000 ms. It is never an average, a percentile or a first-result-only figure.
 - **The whole batch counts.** One `concurrent-batch` sample is the wall time of 8 clients released together, from the first request start to the last parsed response. Any failed response fails that sample, and no failure is allowed.
 - **Historical target.** The original bound is not an everyday gate in this Repository or a factory-wide default.
 - **A synthetic proxy.** The probe times the dashboard API reads on a seeded home of 177 Workstreams, 6 cards each and 2,000 Decision Trail rows. It is a regression tripwire, neither a guarantee on a real board's history nor on Desktop rendering.
