@@ -1,7 +1,7 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import { useCardClock } from '../../api/clock'
-import { useFocusWhen, usePersistedEntry } from '../../api/host'
-import type { RailScope } from '../../api/host'
+import { useFocusWhen } from '../../api/host'
+import type { Disclosure, RailScope } from '../../api/host'
 import { PAGE_TABS, inspectorHref, resolveTab, useRoute } from '../../api/routes'
 import { Badge } from '../../components/Badge'
 import { Glyph, MergeIcon } from '../../components/Glyph'
@@ -9,15 +9,11 @@ import type { ScreenQuery } from '../../components/ScreenState'
 import { ScreenState } from '../../components/ScreenState'
 import { Spine, StateGlyph } from '../../components/Spine'
 import { fmtDur } from '../../pure/formatters'
-import type { InboxItemV2, TaxonomyResponse, UnitDetailV2, UnitSummaryV2, WorkstreamDetailResponse } from '../../types/api.generated'
+import type { InboxItemV2, StageV2, TaxonomyResponse, UnitDetailV2, UnitSummaryV2, WorkstreamDetailResponse } from '../../types/api.generated'
 import { NavLink } from './NavLink'
-import { liveSeconds, stageLabels } from './railData'
+import { liveSeconds, stageId, stageLabels, stageOpenRule } from './railData'
 import { domId, UnitSpine } from './UnitSpine'
-import type { StageCode } from './UnitSpine'
-
-/** Each unit's chosen stage detail, remembered across reloads (`ctx.storage` `rail.stage`, most recent kept). */
-const STAGE_MAX = 24
-const STAGES: readonly StageCode[] = ['build', 'mechanical_verification', 'ai_verification', 'merge_gate']
+import type { StageDisclosure } from './UnitSpine'
 
 const CHEVRON = <svg className="fc2-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
 
@@ -85,7 +81,7 @@ export interface UnitRowProps {
   ctx: PluginContext
   workstream: string
   unit: UnitSummaryV2
-  /** The unit's rail identity (`unitId`): keys its open state and its remembered stage detail. */
+  /** The unit's rail identity (`unitId`): keys its open override and its stages' overrides. */
   id: string
   /** The section's one workstream detail query (never one per row; enabled only while one of its units is open). */
   detail: ScreenQuery<WorkstreamDetailResponse>
@@ -96,49 +92,52 @@ export interface UnitRowProps {
   scope: RailScope
   taxonomy: TaxonomyResponse | null
   open: boolean
-  onToggle: () => void
-  wide: boolean
+  onOpen: (open: boolean) => void
+  /** The rail's open/closed overrides (this unit's stages are keyed under `id`). */
+  disclosure: Disclosure
   /** Changed and truthy (a `Show unit`): the row scrolls into view and takes focus. */
   focus: unknown
 }
 
-/** The row's `↗`: an open Unit leads to the Unit (its stage detail links the stage); a folded one to its stage. */
-const unitHref = (p: UnitRowProps, stage: string | null) =>
-  inspectorHref(p.workstream, p.unit.key, p.open ? null : stage ?? p.unit.featured_stage)
+/** The row's `↗`: an open Unit leads to the Unit (its stage details link their stages); a folded one to its served
+ * featured stage. */
+const unitHref = (p: UnitRowProps) => inspectorHref(p.workstream, p.unit.key, p.open ? null : p.unit.featured_stage)
+
+/** Each stage's detail: open by default while its served spine status is in trouble, else as last toggled at that status. */
+const stageDisclosure = (d: Disclosure, id: string, unit: UnitSummaryV2): StageDisclosure => {
+  const rule = (s: StageV2) => [stageId(id, s.stage), ...stageOpenRule(unit, s.stage, s.status)] as const
+  return {
+    isOpen: s => d.isOpen(...rule(s)),
+    set: (s, open) => d.set(...rule(s), open),
+  }
+}
 
 /**
  * A unit disclosure row rendered from the list summary alone: a click opens or closes its Signal Spine in place and
  * never navigates, at any width. Only the `↗` (and "Open in Inspector ↗" inside the spine) changes the main canvas.
  */
 export function UnitRow(p: UnitRowProps) {
-  // `undefined`: the served featured stage's detail is open; `null`: the owner closed it. Closing the unit forgets it.
-  const [stage, setStage] = usePersistedEntry(p.ctx, 'rail.stage', p.id, STAGE_MAX, STAGES)
-  const toggle = () => {
-    if (p.open && stage !== undefined) setStage(undefined)
-    p.onToggle()
-  }
   const route = useRoute()
   const ref = useFocusWhen<HTMLButtonElement>(p.focus)
   const key = p.unit.key
   const bodyId = domId('ub', p.workstream, key)
   const shown = inInspector(route, p.workstream, key)
-  const current = stage === undefined ? p.unit.featured_stage : stage
   const live = p.open ? servedUnit(p.detail.data, key) : undefined
   return <li className="fc2-u" data-unit={key} data-state={p.unit.state} data-open={p.open ? 'true' : 'false'}>
     <div key="top" className="fc2-u-top">
       <button key="row" ref={ref} type="button" className="fc2-urow" data-action="toggle-unit" data-unit={key} data-state={p.unit.state}
-        aria-expanded={p.open ? 'true' : 'false'} aria-controls={p.open ? bodyId : undefined} onClick={toggle}>
+        aria-expanded={p.open ? 'true' : 'false'} aria-controls={p.open ? bodyId : undefined} onClick={() => p.onOpen(!p.open)}>
         {CHEVRON}
         <span key="t" className="fc2-urow-title">{isComplete(p.unit) ? <StateGlyph key="d" state="pass" label="Completed" /> : null}{p.unit.title}</span>
         <RightSlot key="r" unit={p.unit} />
         {isQuiet(p.unit) ? null : <Line2 key="l2" unit={p.unit} taxonomy={p.taxonomy} />}
       </button>
-      <NavLink key="open" className="fc2-u-open" href={unitHref(p, current)}
+      <NavLink key="open" className="fc2-u-open" href={unitHref(p)}
         label={`Open ${p.unit.title} in the Inspector`} current={shown}>{null}</NavLink>
     </div>
     {p.open ? <ScreenState key="body" query={p.detail} paused={p.paused}>
       {() => (live === undefined ? <p className="fc2-rail-calm">{'That unit is not in this workstream.'}</p>
-        : <UnitSpine ctx={p.ctx} workstream={p.workstream} unit={live} item={p.item} scope={p.scope} taxonomy={p.taxonomy} wide={p.wide} stage={current} onStage={setStage} bodyId={bodyId} />)}
+        : <UnitSpine ctx={p.ctx} workstream={p.workstream} unit={live} item={p.item} scope={p.scope} taxonomy={p.taxonomy} stages={stageDisclosure(p.disclosure, p.id, p.unit)} bodyId={bodyId} />)}
     </ScreenState> : null}
   </li>
 }

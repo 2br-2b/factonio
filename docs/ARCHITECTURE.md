@@ -246,7 +246,14 @@ index.tsx -> views/ -> components/ -> api/ -> pure/ | styles/ | types/
   (`GET /v2/events?since=…&wait=20`). The feed invalidates only the query families its events name and backs off on
   errors. `api/actions.ts` executes a server-served `ActionV2` (`endpoint`, `pins`, `inputs`, confirmation, idempotency key).
   The only other writes are explicit owner controls: `POST /v2/trail/decisions`, `PATCH /repos/{slug}`,
-  `POST /repos/{slug}/harness/audit`, `POST /workstreams/{ws}/archive` and `POST /v2/refresh`.
+  `POST /repos/{slug}/harness/audit`, `POST /workstreams/{ws}/archive`, `POST /workstreams/{ws}/done` (Mark Done,
+  offered only while the served status is not `done` and `GET /status` advertises `workstream_done`, eligibility
+  decided by the server) and `POST /v2/refresh`. `api/locks.ts` keeps one context-wide single-flight lock and the last
+  server refusal per target and mutation kind, so a row remounted by the refetch a `409` triggers keeps both.
+- The rail's open/closed choices are one status-keyed `ctx.storage` override store (`rail.disclosure`,
+  `api/host.ts` `useDisclosure`): an override applies only while the served status it was made at holds.
+  `views/rail/railData.ts` `reconcileDisclosure` observes every workstream, unit and spine stage of each served list
+  (collapsed or filtered out too) and deletes mismatched overrides. Defaults follow the served `status` / `activity`.
 - `views/` holds one directory per surface (`page/` shell, `inbox/`, `workstreams/`, `ledger/`, `insights/`,
   `repos/`, `rail/`, `ambient/` Beacon, `directives/` `::your-turn`, `settings/`). Each renders loading, error, empty
   and content states from server-projected status, labels, tones and actions.

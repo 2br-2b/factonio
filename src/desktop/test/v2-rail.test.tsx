@@ -139,19 +139,19 @@ const segBtn = (tree: unknown, v: string) => hit(tree, n => n.props['className']
 const toggleUnit = (m: Mounted, key: string) => fire(find(section(m.render(), 'alpha'), n => n.props['data-action'] === 'toggle-unit' && n.props['data-unit'] === key))
 
 describe('session watch rail', () => {
-  test('top bar: Active · All, This chat · All with served counts and Open page ↗ in one sticky row, never the session id; Active · All persists', async () => {
+  test('top bar: Active · All, This chat · All chats with served counts and Dashboard ↗ in one sticky row, never the session id; Active · All persists', async () => {
     const storage = makeStorage()
     const m = mountRail({ storage })
     let tree = m.render()
     // One bar: no Factonio heading, no Workstreams section bar; the filter, the quiet scope, then the only way out (↗).
     const head = get(tree, hasCls('fc2-rail-head'))
-    expect([normText(head), find(tree, n => ['h2', 'h3'].includes(String(n.type)) && normText(n) === 'Factonio'), find(tree, n => normText(n) === 'Workstreams')]).toEqual(['Active 2 All 3 This chat 2 All 5 Open page ↗', null, null])
+    expect([normText(head), find(tree, n => ['h2', 'h3'].includes(String(n.type)) && normText(n) === 'Factonio'), find(tree, n => normText(n) === 'Workstreams')]).toEqual(['Active 2 All 3 This chat 2 All chats 5 Dashboard ↗', null, null])
     expect(findAll(head, byAttr('role', 'group')).map(h => h.node.props['aria-label'])).toEqual(['Workstreams shown', 'Scope'])
     expect(normText(head)).not.toContain(S)
-    expect(link(tree, 'Open page').props['href']).toBe('/factonio')
+    expect(link(tree, 'Dashboard').props['href']).toBe('/factonio')
     // This chat = the session's served need-you count, All = /status attention (no client arithmetic).
     expect(['session', 'global'].map(v => [normText(segBtn(tree, v).node), segBtn(tree, v).node.props['aria-label'], segBtn(tree, v).node.props['aria-pressed']]))
-      .toEqual([['This chat 2', 'This chat, 2 need you', 'true'], ['All 5', 'All, 5 need you', 'false']])
+      .toEqual([['This chat 2', 'This chat, 2 need you', 'true'], ['All chats 5', 'All chats, 5 need you', 'false']])
     expect(findAll(get(tree, hasCls('fc2-rail-scope')), byAttr('data-glyph', 'dia')).length).toBe(2)
     expect(['active', 'all'].map(v => normText(segBtn(tree, v).node))).toEqual(['Active 2', 'All 3'])
     expect(wsIds(tree)).toEqual(['alpha', 'beta'])
@@ -256,9 +256,8 @@ describe('session watch rail', () => {
     expect(rule(':root[data-renderer-animations-paused] .fc2-spin')).toContain('animation: none !important;')
     expect(STYLES).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^@]*\n {2}\.fc2-spin \{ animation: none; \}/)
     expect(STYLES).not.toMatch(/fc2-rs\b/)
-    // No rail-level side pane any more: from 560px only an open unit goes two columns.
-    expect(STYLES).not.toMatch(/fc2-rd\b|fc2-rd-|fc2-rail-body/)
-    expect(rule('.fc2-u-body[data-layout="side"]')).toContain('grid-template-columns: minmax(0, 300px) minmax(0, 1fr);')
+    // One layout at every width: no rail-level side pane and no two-column unit.
+    expect(STYLES).not.toMatch(/fc2-rd\b|fc2-rd-|fc2-rail-body|data-layout|fc2-u-main|fc2-u-side/)
     expect(STYLES).toContain('--fc2-fg-2: color-mix(in srgb, var(--ui-text-primary) 70%, transparent);')
     expect(STYLES).toContain('--fc2-ok: var(--ui-success, var(--ui-green, var(--ui-text-secondary)));')
     // The mask is the generated inline PNG: no request, and it is painted in a theme colour, never a literal.
@@ -455,7 +454,7 @@ describe('session watch rail', () => {
     expect(m.posts().length).toBe(1)
     settle({ ok: true, archived: true })
     await tick()
-    fire(at('ws-menu'))
+    // The reopened menu stays open: a settling request closes only the confirmation that started it.
     const done = must(at('ws-archive'), 'archive item').node
     expect([normText(done), done.props['disabled'], m.posts().length]).toEqual(['Archive', false, 1])
   })
@@ -468,8 +467,8 @@ describe('session watch rail', () => {
     fire(at('ws-menu'))
     fire(at('ws-archive'))
     fire(at('confirm-archive'))
-    // A background refresh moves alpha to waiting: the Active filter drops its row, unmounting its menu.
-    answers[`workstreams/session/${S}`] = { ...WORKSTREAMS, workstreams: WORKSTREAMS.workstreams.map(w => (w.workstream === 'alpha' ? { ...w, status: 'waiting' } : w)) }
+    // A background refresh moves alpha to done: the Active filter drops its row, unmounting its menu.
+    answers[`workstreams/session/${S}`] = { ...WORKSTREAMS, workstreams: WORKSTREAMS.workstreams.map(w => (w.workstream === 'alpha' ? { ...w, status: 'done' } : w)) }
     expect(wsIds(m.render())).toEqual(['beta'])
     fire(segBtn(m.render(), 'all'))
     fire(at('ws-menu'))
@@ -499,7 +498,7 @@ describe('session watch rail', () => {
     const keys = env.queries.map(q => (q.key as QueryKey).slice(2).join('/'))
     expect(keys).toEqual(expect.arrayContaining(['status', `workstreams/session/${S}`, `inbox/session/${S}`, 'meta/taxonomy']))
     expect([wsIds(tree), find(tree, byAttr('data-state', 'unsupported'))]).toEqual([['alpha', 'beta'], null])
-    expect([normText(segBtn(tree, 'global').node), normText(segBtn(tree, 'session').node)]).toEqual(['All', 'This chat 2'])
+    expect([normText(segBtn(tree, 'global').node), normText(segBtn(tree, 'session').node)]).toEqual(['All chats', 'This chat 2'])
   })
 
   test('a rail read refused with 404 / 405 is the capability notice; a 5xx or network error never is', () => {
@@ -1030,7 +1029,7 @@ describe('sidebar cockpit', () => {
     const quiet = () => get(m.render(), n => hasCls('fc2-handled')(n) && n.props['data-lane'] === 'maintenance')
     expect([find(tree, byAttr('data-note', 'needs')), find(tree, hasCls('fc2-needs')), findAll(tree, byAttr('data-tone', 'warn')).length, findAll(tree, hasCls('fc2-hold')).length]).toEqual([null, null, 0, 0])
     expect(normText(tree)).not.toContain('Nothing needs you')
-    expect(['session', 'global'].map(v => [normText(segBtn(tree, v).node), segBtn(tree, v).node.props['aria-label']])).toEqual([['This chat', undefined], ['All', undefined]])
+    expect(['session', 'global'].map(v => [normText(segBtn(tree, v).node), segBtn(tree, v).node.props['aria-label']])).toEqual([['This chat', undefined], ['All chats', undefined]])
     // The workstreams start right under the quiet lanes: no calm line and no section bar between.
     const list = get(tree, hasCls('fc2-rail-list'))
     expect(findAll(list, n => typeof n.props['data-note'] === 'string' && n.type !== 'li').map(h => h.node.props['data-note']).slice(0, 2)).toEqual(['handled', 'maintenance'])

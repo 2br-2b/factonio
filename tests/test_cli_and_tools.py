@@ -1632,6 +1632,11 @@ class TestRailHeaderLayoutInChromium(unittest.TestCase):
                          {("normal", "clip", None, None), ("normal", "clip", None, json.dumps([["x", "true", True]])),
                           ("normal", "clip", None, json.dumps([["dot", "true", True]]))})
         self.assertTrue(any(r["head"]["bottom"] - r["head"]["top"] > 28 for r in others if r["ws"] == "attn-long"))
+        self.assertEqual({r["badgeText"] for r in others if r["ws"] == "wait-badge"}, {"Waiting · Between units"})
+
+    def test_a_served_reason_wraps_in_its_badge_and_never_squeezes_the_title(self):
+        squeezed = {(r["font"], r["pane"], r["expanded"]) for r in self.rows if r["ws"] == "wait-badge" and r["name"]["right"] - r["name"]["left"] < 64}
+        self.assertEqual(squeezed, set())
 
 def _focus_module() -> Any:
     import importlib.util
@@ -1867,11 +1872,10 @@ class TestKeyboardFocusInChromium(unittest.TestCase):
                 self.assertEqual({c: r["observed"] for c, r in report["controls"].items()}, expected)
 
 
-class TestRailTwoColumnGeometryInChromium(unittest.TestCase):
-    """AI Verification open in the real `desktop/plugin.js`, measured by Chromium while the pane is resized: below 560px
-    its detail opens under its row; from exactly 560px (even with a vertical scrollbar) a 300px spine with the consensus
-    stays left and the detail with its lanes sits 16px to its right, rows before detail in Tab order; nothing clips or
-    scrolls sideways, dark and light, at several viewports."""
+class TestRailOneColumnGeometryInChromium(unittest.TestCase):
+    """AI Verification open in the real `desktop/plugin.js`, measured by Chromium while the pane is resized: one column
+    at every width (no two-column switch at 560px, even with a vertical scrollbar), its detail and lanes under its row,
+    rows before detail in Tab order; nothing clips or scrolls sideways, dark and light, at several viewports."""
 
     PANES = (260, 280, 320, 480, 559, 560, 561, 600)
     # A short viewport scrolls the rail vertically (its scrollbar narrows the content box); a tall one does not.
@@ -1904,34 +1908,20 @@ class TestRailTwoColumnGeometryInChromium(unittest.TestCase):
             with self.subTest(theme=r["theme"], viewport=r["viewport"], pane=r["pane"]):
                 self.assertEqual((r["rail"]["w"], r["scroll_x"], r["clipped"], r["expanded"]), (r["pane"], False, [], "true"))
 
-    def test_below_560_the_detail_opens_under_its_row(self):
-        for r in (r for r in self.rows if r["pane"] < 560):
+    def test_at_every_width_the_detail_opens_under_its_row_in_one_column(self):
+        for r in self.rows:
             with self.subTest(theme=r["theme"], viewport=r["viewport"], pane=r["pane"]):
-                self.assertEqual((r["wide"], r["layout"], r["side"], r["peek_in_row"]), ("false", None, None, True))
+                self.assertEqual((r["wide"], r["layout"], r["peek_in_row"], r["lane_rows"]), (None, None, True, 4))
                 self.assertGreaterEqual(r["peek"]["y"], r["row"]["b"] - 0.5)
                 order = r["order"]
                 self.assertEqual(order[order.index("stage:ai_verification") + 1:order.index("stage:merge_gate")], ["run", "earlier-rounds", "detail-link"])
-
-    def test_from_560_a_300px_spine_keeps_the_consensus_and_the_detail_sits_16px_beside_it(self):
-        for r in (r for r in self.rows if r["pane"] >= 560):
-            with self.subTest(theme=r["theme"], viewport=r["viewport"], pane=r["pane"]):
-                main, side, peek = r["main"], r["side"], r["peek"]
-                self.assertEqual((r["wide"], r["layout"], r["peek_in_side"], r["peek_in_row"], r["consensus_in_main"]), ("true", "side", True, False, True))
-                self.assertEqual((main["w"], side["x"] - main["r"]), (300, 16))
-                self.assertLess(peek["y"], main["b"])  # beside the spine, not below it
-                self.assertTrue(side["x"] <= peek["x"] and peek["r"] <= side["r"] and side["x"] <= r["lanes"]["x"] and r["lanes"]["r"] <= side["r"])
-                self.assertEqual(r["lane_rows"], 4)
-                order = r["order"]
-                stages = [i for i, o in enumerate(order) if o.startswith("stage:")]
-                self.assertEqual(stages, list(range(stages[0], stages[0] + 4)))
-                self.assertEqual(order[stages[-1] + 1:stages[-1] + 4], ["run", "earlier-rounds", "detail-link"])
 
 
 class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
     """The real `desktop/plugin.js` under the shim and the host's real React: only the running lane ticks while queued
     lanes served stale execution anchors keep their recorded time (a genuine 0s too), folded and open; and failing
     Merge Gate evidence (CI Failed, Reviews Changes requested, Branch Conflicts) reflows whole, never clipped or
-    scrolling sideways, dark and light, from 260px past 560px with the side layout kept."""
+    scrolling sideways, dark and light, from 260px past 560px in the one layout."""
 
     PANES = (260, 280, 320, 480, 559, 560, 561)
 
@@ -1974,10 +1964,10 @@ class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
         self.assertEqual({(r["react"], r["theme"], r["pane"]) for r in self.gate}, {("shim", t, p) for t in ("dark", "light") for p in self.PANES} | {("real", t, p) for t in ("dark", "light") for p in self.PANES})
         for r in self.gate:
             with self.subTest(react=r["react"], theme=r["theme"], pane=r["pane"]):
-                self.assertEqual((r["rail"]["w"], r["scroll_x"], r["clipped"], r["layout"]), (r["pane"], False, [], "side" if r["pane"] >= 560 else None))
+                self.assertEqual((r["rail"]["w"], r["scroll_x"], r["clipped"], r["layout"]), (r["pane"], False, [], None))
                 self.assertEqual([c["text"] for c in r["gate_cells"]], ["CIFailed", "ReviewsChanges requested", "BranchConflicts"])
                 self.assertEqual([c["overflow"] for c in r["gate_cells"]], [False] * 3)
-                host = r["main"] if r["layout"] == "side" else r["rail"]
+                host = r["rail"]
                 self.assertTrue(all(host["x"] - 0.5 <= c["box"]["x"] and c["box"]["r"] <= host["r"] + 0.5 for c in r["gate_cells"]), r["gate_cells"])
 
 

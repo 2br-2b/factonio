@@ -195,6 +195,28 @@ export const env = {
   client: makeClient(),
 }
 
+type Row = Record<string, unknown>
+const rowsOf = (v: unknown): Row[] | null => (Array.isArray(v) ? v as Row[] : null)
+
+/**
+ * The server derives each list unit's `spine` from its detail `stage_flow`: answers whose `workstream/<ws>` detail
+ * serves a unit's `stage_flow` get that unit's list `spine` from it, so a fixture cannot serve the two inconsistently.
+ */
+export function servedSpines<T extends Record<string, unknown>>(answers: T): T {
+  const flowOf = (ws: unknown, key: unknown): string[] | null => {
+    const unit = rowsOf((answers[`workstream/${String(ws)}`] as Row | undefined)?.['units'])?.find(u => u['key'] === key)
+    return rowsOf(unit?.['stage_flow'])?.map(s => String(s['status'])) ?? null
+  }
+  const list = (v: unknown): unknown => {
+    const all = rowsOf((v as Row | null)?.['workstreams'])
+    return all === null ? v : { ...(v as Row), workstreams: all.map(w => ({ ...w, units: rowsOf(w['units'])?.map(u => {
+      const spine = flowOf(w['workstream'], u['key'])
+      return spine === null ? u : { ...u, spine }
+    }) ?? w['units'] })) }
+  }
+  return Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, k.startsWith('workstreams/') ? list(v) : v])) as T
+}
+
 export function makeClient(): FakeQueryClient {
   const invalidated: string[] = []
   return { invalidated, invalidateQueries: ({ queryKey }) => { invalidated.push(queryKey.join('/')); return Promise.resolve() } }

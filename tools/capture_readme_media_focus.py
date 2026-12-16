@@ -43,7 +43,7 @@ import capture_readme_media as media  # noqa: E402  (sibling module, path set ab
 from capture_readme_media_shims import BOOT_SNIPPET  # noqa: E402
 
 PANES = (320, 560)
-# AI Verification closed (pending) and open as the featured stage with a ticking live clock (running).
+# AI Verification waiting (pending) and running with a ticking live clock: both closed by default (not fail / warn).
 JOURNEY_SCENES = ("verify-pending", "verify-running")
 # key -> (DOM key, code, virtual key code, text)
 KEYS: dict[str, tuple[str, str, int, str]] = {
@@ -362,28 +362,24 @@ def run_controls(page: CdpPipe, base: str) -> dict[str, dict[str, Any]]:
     return out
 
 
-# The open Unit's measured layout at the current pane width: the rail's border box, whether AI Verification's detail
-# sits beside the spine (and where), its lanes, the Unit's focus order and anything clipped or scrolling sideways.
+# The open Unit's measured layout at the current pane width: the rail's border box, AI Verification's row and detail
+# (one column: the detail under its row), its lanes, the Unit's focus order and anything clipped or scrolling sideways.
 GEOMETRY_JS = r"""(() => {
   const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, r: r.right, b: r.bottom }; };
   const rail = document.querySelector('.fc2-rail');
   const body = document.querySelector('.fc2-u-body');
-  const main = body?.querySelector(':scope > .fc2-u-main') ?? null;
-  const side = body?.querySelector(':scope > .fc2-u-side') ?? null;
   const peek = body?.querySelector('.fc2-sp-peek[data-stage="ai_verification"]') ?? null;
   const row = body?.querySelector('[data-action="stage"][data-stage="ai_verification"]') ?? null;
   const edge = rail.getBoundingClientRect();
   const clipped = [...rail.querySelectorAll('button, a, .fc2-ln, .fc2-lanes-h, .fc2-sp-cells, .fc2-cell')].filter(el => {
     const r = el.getBoundingClientRect();
-    const host = el.closest('.fc2-u-main, .fc2-u-side, .fc2-rail').getBoundingClientRect();
-    return r.width > 0 && (r.left < Math.max(edge.left, host.left) - 0.5 || r.right > Math.min(edge.right, host.right) + 0.5);
+    return r.width > 0 && (r.left < edge.left - 0.5 || r.right > edge.right + 0.5);
   }).map(el => el.dataset.action || el.className);
   const order = [...(body?.closest('.fc2-u')?.querySelectorAll('button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])') ?? [])]
     .map(el => el.dataset.action === 'stage' ? `stage:${el.dataset.stage}` : el.dataset.action || (el.closest('.fc2-sp-peek') ? 'detail-link' : 'link'));
   return { rail: box(rail), rail_client: rail.clientWidth, scroll_x: rail.scrollWidth > rail.clientWidth + 1, scroll_y: rail.scrollHeight > rail.clientHeight,
-    wide: rail.dataset.wide, layout: body?.dataset.layout ?? null, main: box(main), side: box(side), row: box(row), peek: box(peek),
-    expanded: row?.getAttribute('aria-expanded') ?? null, peek_in_side: !!(peek && side?.contains(peek)), peek_in_row: !!peek?.closest('.fc2-sp-stage'),
-    consensus_in_main: !!main?.querySelector('[data-stage="ai_verification"] .fc2-sp-cells'), lanes: box(peek?.querySelector('.fc2-lanes')),
+    wide: rail.dataset.wide ?? null, layout: body?.dataset.layout ?? null, row: box(row), peek: box(peek),
+    expanded: row?.getAttribute('aria-expanded') ?? null, peek_in_row: !!peek?.closest('.fc2-sp-stage'), lanes: box(peek?.querySelector('.fc2-lanes')),
     lane_rows: peek ? peek.querySelectorAll('.fc2-ln').length : 0, theme: document.documentElement.dataset.theme ?? 'dark', clipped, order,
     gate_cells: [...(body?.querySelectorAll('[data-stage="merge_gate"] .fc2-cell') ?? [])].map(el => ({ text: el.textContent.trim(), box: box(el),
       overflow: el.scrollWidth > el.clientWidth + 0.5 })) };

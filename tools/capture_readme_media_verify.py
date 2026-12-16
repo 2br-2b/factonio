@@ -124,7 +124,7 @@ export function verifyScene(scene) {
     if (route === '/v2/inbox') return new URLSearchParams(query).get('scope') === 'session' ? inbox : { ...inbox, scope: 'global' };
     return undefined;
   };
-  return { answer, stored: { 'rail.open': [`${VW}\u0000${VU}`], 'rail.filter': 'all' } };
+  return { answer, stored: { 'rail.disclosure': railOpened([[VW, list.workstreams[0].units[0]]]), 'rail.filter': 'all' } };
 }
 /** `[verify-<name> <path>, [model, payload]]` for every verify scene path (validated like `V2_SCHEMAS`). */
 export const verifySceneFixtures = () => Object.keys(VERIFY).flatMap(name => {

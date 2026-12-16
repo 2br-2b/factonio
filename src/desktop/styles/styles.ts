@@ -627,6 +627,9 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-rws[data-status="in_progress"] .fc2-rws-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The served status and x/y units done sit beside the title, open or collapsed. */
 .fc2-rws-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 28px; color: var(--fc2-fg-2); font-size: var(--fc2-t12); font-variant-numeric: tabular-nums; }
+/* A served reason ("Waiting · Between units") wraps inside its badge rather than squeezing the title to a sliver. */
+.fc2-rws-meta[data-reason="true"] { flex: 0 1 auto; align-items: flex-start; min-width: 0; padding-top: 4px; }
+.fc2-rws-meta[data-reason="true"] > .fc2-badge { flex: 0 1 auto; min-width: 0; height: auto; min-height: 20px; padding-block: 1px; white-space: normal; }
 .fc2-rws-menu-wrap { position: relative; display: flex; flex-direction: column; align-items: flex-end; flex: none; }
 .fc2-rws-menu-wrap:has(> .fc2-rws-confirm) { flex: 1 1 100%; }
 .fc2-rws-menu-btn { min-width: 28px; padding: 1px 4px; color: var(--fc2-fg-2); }
@@ -714,7 +717,6 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-sp-live, .fc2-sp-peek { min-width: 0; margin: 0 4px 4px 24px; }
 .fc2-sp-peek { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 2px 0 6px; font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-sp-peek > :is(p, ul, ol) { margin: 0; }
-.fc2-sp-peek-h { margin: 0; font-size: var(--fc2-t12); font-weight: 600; line-height: 16px; }
 .fc2-sp-more { margin: 0; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; margin: 0; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 20px; }
 .fc2-facts > span + span::before { content: "\\00b7"; margin-right: 6px; color: var(--fc2-fg-2); }
@@ -751,19 +753,11 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-u-foot .fc2-link { min-height: 20px; font-size: var(--fc2-t12); }
 .fc2-rws-need { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; padding: 0 8px 6px 34px; }
 /* An item that already sits in the pinned stack: one pointer line, never a second control. First child of the unit
-   body at both layouts; from 560 px it spans the two columns. */
+   body. */
 .fc2-u-pointer { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-height: 24px; margin: 0 2px; padding: 0 8px; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-u-pointer .fc2-link { min-height: 24px; font-size: var(--fc2-t12); }
 .fc2-rws-body > .fc2-u-pointer { margin: 0 8px 2px 26px; }
-.fc2-u-body > .fc2-u-pointer { grid-column: 1 / -1; }
 .fc2-rws-live { padding: 0 8px 4px 34px; }
-.fc2-u-body[data-layout="side"] { grid-template-columns: minmax(0, 300px) minmax(0, 1fr); column-gap: 16px; align-items: start; }
-/* The spine column clips its own overflow, so a long check list never paints over the side column. */
-.fc2-u-main { min-width: 0; overflow: hidden; }
-.fc2-u-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 4px 4px 0 0; }
-.fc2-u-side .fc2-u-need { margin: 0; }
-.fc2-u-side .fc2-sp-peek { margin: 0; padding: 0 0 8px; border-bottom: 1px solid var(--fc2-line); }
-.fc2-u-side .fc2-u-foot { padding-left: 0; }
 @container fc2rail (max-width: 299px) {
   .fc2-sp-row .fc2-sp-name { font-size: var(--fc2-t12); }
   .fc2-sp-state { margin-left: 0; }

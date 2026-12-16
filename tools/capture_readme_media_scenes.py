@@ -171,7 +171,7 @@ SIDEBAR_HTML = f"""<!doctype html>
   </div>
   <script type="module">
     import {{ __mount }} from 'react';
-    import {{ bootPlugin, interventionScene, laneScene, qaOverflow, railFault, verifyScene, RAIL_GLOBAL_INBOX, RAIL_ITEMS_OPEN, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
+    import {{ bootPlugin, interventionScene, laneScene, markDoneScene, qaOverflow, railFault, verifyScene, RAIL_GLOBAL_INBOX, RAIL_ITEMS_OPEN, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
 
     // Global reads of this scene: 4 need you across chats (3 here), with the real inbox-kind labels.
     window.__fcV2Scene = (route, query) => {{
@@ -187,12 +187,15 @@ SIDEBAR_HTML = f"""<!doctype html>
     // `?scene=verify-<name>` serves one Workstream whose Unit opens on its verification state (`verifyScene`);
     // `?scene=decision|recovery|recovery-cleared|long|missing` serves intervention cards, opened in the stack
     // (`interventionScene`; `&check=present|unavailable` on `recovery`);
+    // `?scene=mark-done` advertises `workstream_done`: the workstream menu offers `Mark Done`, whose POST succeeds, or
+    // with `&refuse=1` is refused inline (`markDoneScene`);
     // `?status=pending|legacy|error` and `?v2=missing|error` fail the `/status` and rail list reads (`railFault`).
     const qs = new URLSearchParams(location.search);
     window.__fcRestFault = railFault(qs.get('status'), qs.get('v2'));
     const verify = verifyScene(qs.get('scene'));
     const cards = interventionScene(qs.get('scene'), 'sidebar', qs.get('check') ?? undefined);
-    const lanes = verify?.answer ?? cards?.answer ?? laneScene(qs.get('scene'), 'sidebar');
+    const markDone = markDoneScene(qs.get('scene'), qs.get('refuse') === '1');
+    const lanes = verify?.answer ?? cards?.answer ?? markDone?.answer ?? laneScene(qs.get('scene'), 'sidebar');
     if (lanes) {{
       const base = window.__fcV2Scene;
       window.__fcV2Scene = (route, query) => lanes(route, query) ?? base(route, query);
@@ -204,8 +207,8 @@ SIDEBAR_HTML = f"""<!doctype html>
     window.__fcMock = {{ sessionId: unfocused ? null : RAIL_SESSION, visible: true, __version: 1 }};
     const {{ regs }} = await bootPlugin((path) => {{
       if (path.startsWith('/workstreams/') && path.endsWith('/archive')) return {{ ok: true, archived: true, archived_count: 0 }};
-      return {{}};
-    }}, verify?.stored ?? cards?.stored ?? {{ 'rail.open': RAIL_OPEN, 'rail.items': RAIL_ITEMS_OPEN }});
+      return markDone?.rest(path) ?? {{}};
+    }}, verify?.stored ?? cards?.stored ?? {{ 'rail.disclosure': RAIL_OPEN, 'rail.items': RAIL_ITEMS_OPEN }});
 
     const paneW = Number(qs.get('pane'));
     if ([260, 280, 320, 344, 480, 560].includes(paneW)) document.documentElement.style.setProperty('--hd-pane-w', `${{paneW}}px`);
@@ -275,7 +278,7 @@ RAIL_LAYOUT_HTML = f"""<!doctype html>
       railWs('run-badge', 'Fix Workstream badge', 'in_progress', [q('b')]),
       railWs('run-nounits', 'Assisted evidence drafting', 'in_progress', [], {{ planned_units: null }}),
       railWs('run-long', LONG, 'in_progress', [m('c'), m('d'), m('e'), q('f')]),
-      railWs('wait-badge', 'Fix Workstream badge', 'waiting', [q('g')]),
+      railWs('wait-badge', 'Fix Workstream badge', 'waiting', [q('g')], {{ status_reason: 'Between units' }}),
       railWs('attn-long', LONG, 'attention', [q('h')]),
       railWs('done-badge', 'Fix Workstream badge', 'done', [m('i')]),
     ]);
@@ -287,7 +290,8 @@ RAIL_LAYOUT_HTML = f"""<!doctype html>
       return undefined;
     }};
     window.__fcMock = {{ sessionId: RAIL_SESSION, visible: true, __version: 1 }};
-    const {{ regs }} = await bootPlugin(() => ({{}}), {{ 'rail.filter': 'all' }});
+    // The waiting header starts closed (a stored override), so each flip leaves enough open to scroll at every width.
+    const {{ regs }} = await bootPlugin(() => ({{}}), {{ 'rail.filter': 'all', 'rail.disclosure': [{{ id: 'wait-badge', open: false, status_at_toggle: 'waiting' }}] }});
     __mount(document.getElementById('pane-mount'), () => regs.pane.render());
     const settle = (ms = 80) => new Promise(r => setTimeout(r, ms));
     const box = (el) => {{
@@ -445,7 +449,7 @@ WORKFLOW_DEMO_HTML = f"""<!doctype html>
   </div>
   <script type="module">
     import {{ __mount, __rerender }} from 'react';
-    import {{ bootPlugin, railCard, railCi, railDesignActions, railDetail, railGate, railInbox, railItem, railList, railRound, railUnit, railWs, v2Action, RAIL_MECH_PASS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
+    import {{ bootPlugin, railCard, railCi, railDesignActions, railDetail, railGate, railInbox, railItem, railList, railOpened, railRound, railUnit, railWs, v2Action, RAIL_MECH_PASS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
 
     const SESSION = 'sess_demo';
     const WS = 'acme-payments-api-rate-limit-i42';
@@ -529,7 +533,7 @@ WORKFLOW_DEMO_HTML = f"""<!doctype html>
             <div><strong>PR #42 is ready to land.</strong> Merge policy is <code>ask</code>: press and hold <strong>Land #42</strong> in the Factonio sidebar (or type the first 7 characters of the head SHA).</div>`),
         status: 'needs_you', served: SERVED.merged, items: [LAND_ITEM], units: [railUnit('pr:42', UNIT, 'gate_wait', [P, P, P, P], {{ badge: 'Ready to land', tone: 'warn',
           active_seconds: 3749, status_line: 'Land #42', change: CHANGE, need: {{ item_id: LAND_ITEM.id, kind: 'land_change' }} }})] }},
-      {{ badge: 'STEP 8 / 8', caption: 'Landed: PR #42’s Signal Spine opens in place (two columns from 560 px); Open in Inspector ↗ for the full history', chat: bot(`
+      {{ badge: 'STEP 8 / 8', caption: 'Landed: PR #42’s Signal Spine opens in place, one column at any width; Open in Inspector ↗ for the full history', chat: bot(`
             <div class="hd-tool-chip"><span class="dot"></span>Land #42 held · factonio_land_change → squash-merged acme/payments-api#42</div>
             <div><strong>Shipped!</strong> PR #42 passed CI, independent Code Check and hidden Behavior Check on commit <code>f8b30d9</code> and was squash-merged to <code>main</code>.</div>
             <div style="color:var(--ui-text-secondary);">Open any unit in the Factonio sidebar to read its stages, verdicts and timings in place.</div>`),
@@ -571,7 +575,7 @@ WORKFLOW_DEMO_HTML = f"""<!doctype html>
     const stepParam = Number(new URLSearchParams(location.search).get('step') ?? '0');
     const stepAt = Number.isFinite(stepParam) ? Math.max(0, Math.min(STEPS.length - 1, stepParam)) : 0;
     // Each frame is its own page load: a step that shows PR #42's Signal Spine boots with that unit open.
-    const {{ regs }} = await bootPlugin(() => ({{}}), {{ 'rail.open': STEPS[stepAt].open ? [`${{WS}}\\u0000pr:42`] : [] }});
+    const {{ regs }} = await bootPlugin(() => ({{}}), {{ 'rail.disclosure': STEPS[stepAt].open ? railOpened(STEPS[stepAt].units.map(u => [WS, u])) : [] }});
     __mount(document.getElementById('pane-mount'), () => regs.pane.render());
     __mount(document.getElementById('pill-mount'), () => regs['status-pill'].render());
 

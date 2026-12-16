@@ -1,7 +1,7 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import { inLane } from '../../api/lanes'
-import { RAIL_SCOPES, clearRailFocus, focusedSessionAtom, onRailFocus, readRailFocus, usePersistedChoice, usePersistedSet } from '../../api/host'
-import type { RailFocus, RailScope } from '../../api/host'
+import { RAIL_SCOPES, clearRailFocus, focusedSessionAtom, onRailFocus, readRailFocus, useDisclosure, usePersistedChoice, usePersistedSet } from '../../api/host'
+import type { Disclosure, RailFocus, RailScope } from '../../api/host'
 import { useStatusQuery } from '../../api/live'
 import { pageHref } from '../../api/routes'
 import { useEffect, useRef, useState, useValue } from '../../api/runtime'
@@ -13,42 +13,15 @@ import { Seg } from '../../components/Seg'
 import type { InboxResponse, TaxonomyResponse, WorkstreamListResponse, WorkstreamSummaryV2 } from '../../types/api.generated'
 import { NavLink } from './NavLink'
 import { BeingHandled, Maintenance, NeedsStack, isMarked } from './NeedsStack'
-import { RailWorkstream, unitId } from './RailWorkstream'
-import type { OpenUnits, ShownUnit } from './RailWorkstream'
-import { ACTIVE_STATUSES, useRailRead, useSessionInbox, useTaxonomy } from './railData'
+import { RailWorkstream } from './RailWorkstream'
+import type { ShownUnit } from './RailWorkstream'
+import { ACTIVE_STATUSES, DISCLOSURE_KEY, DISCLOSURE_MAX, reconcileDisclosure, unitId, unitOpenRule, useRailRead, useSessionInbox, useTaxonomy, workstreamOpenRule } from './railData'
 
-/** From this pane width an open unit shows two columns (placement only; the open/selected state is the same). */
-export const TWO_COLUMN_MIN_PX = 560
-/** Open units, and open inbox items (`rail.items`), remembered across rail remounts (`ctx.storage` `rail.open`, most
- * recent kept). */
+/** Open inbox items (`rail.items`), remembered across rail remounts (most recent kept). */
 const OPEN_MAX = 24
 export const RAIL_REQUIRES = ['v2_workstreams', 'v2_inbox'] as const
 const FILTERS = ['active', 'all'] as const
 const WHERE: Readonly<Record<RailScope, string>> = { session: 'in this chat', global: 'in any chat' }
-
-type PaneBox = { contentRect: { width: number }; borderBoxSize?: ReadonlyArray<{ inlineSize: number }> }
-
-/** The rail root's own (border-box) width: its vertical scrollbar never narrows the pane it measures. */
-const boxWidth = (e: PaneBox | undefined) => e?.borderBoxSize?.[0]?.inlineSize ?? e?.contentRect.width
-
-/** The pane's width (0 until measured), from a ResizeObserver on the rail root. */
-function usePaneWidth() {
-  const el = useRef<HTMLDivElement | null>(null)
-  const [width, setWidth] = useState(0)
-  // Re-observed after every render: a host that rebuilds DOM nodes hands over a new element each time.
-  useEffect(() => {
-    const node = el.current
-    const RO = globalThis.ResizeObserver
-    if (node === null || typeof RO !== 'function') return undefined
-    const ro = new RO(entries => {
-      const w = boxWidth(entries[0])
-      if (typeof w === 'number' && Number.isFinite(w)) setWidth(Math.round(w))
-    })
-    ro.observe(node)
-    return () => ro.disconnect()
-  })
-  return { ref: el, width }
-}
 
 /** The pending `rail.focus` reveal: read at mount and whenever `revealItem` stores one; `done` consumes it. */
 function useRailFocus(ctx: PluginContext) {
@@ -112,16 +85,15 @@ interface ListProps {
   filter: string
   data: WorkstreamListResponse
   taxonomy: TaxonomyResponse | null
-  wide: boolean
 }
 
-interface WorkstreamsProps extends ListProps { items: InboxResponse['items']; open: OpenUnits; shown: ShownUnit | null }
+interface WorkstreamsProps extends ListProps { items: InboxResponse['items']; open: Disclosure; shown: ShownUnit | null }
 
 /** The workstreams the top bar's `Active | All` filter shows (a shown unit's workstream always listed); grouped
  * `In this chat` / `Other chats` when the server marked them. */
-function Workstreams({ ctx, scope, filter, data, taxonomy, wide, items, open, shown }: WorkstreamsProps) {
+function Workstreams({ ctx, scope, filter, data, taxonomy, items, open, shown }: WorkstreamsProps) {
   const list = data.workstreams.filter(ws => filter === 'all' || ACTIVE_STATUSES.has(ws.status) || ws.workstream === shown?.workstream)
-  const section = (ws: WorkstreamSummaryV2) => <RailWorkstream key={ws.workstream} ctx={ctx} ws={ws} items={items} scope={scope} taxonomy={taxonomy} open={open} wide={wide} shown={shown} />
+  const section = (ws: WorkstreamSummaryV2) => <RailWorkstream key={ws.workstream} ctx={ctx} ws={ws} items={items} scope={scope} taxonomy={taxonomy} open={open} shown={shown} />
   const group = (label: string, rows: readonly WorkstreamSummaryV2[]) => (rows.length === 0 ? [] : [<h4 key={label} className="fc2-rail-group">{label}</h4>, ...rows.map(section)])
   const body = scope === 'global' && isMarked(list)
     ? [...group('In this chat', list.filter(w => w.in_session === true)), ...group('Other chats', list.filter(w => w.in_session !== true))]
@@ -141,14 +113,18 @@ interface CockpitProps extends ListProps {
   onOtherChats: () => void
 }
 
-/** The persisted open units (`rail.open`) and the latest `Show unit`, which opens that unit in place. */
-function useUnits(ctx: PluginContext) {
-  const open = usePersistedSet(ctx, 'rail.open', OPEN_MAX)
+/** The status-keyed open/closed overrides (workstreams, units, stages) and the latest `Show unit`, which opens that
+ * unit and its listed workstream in place (an override at their served status). */
+function useUnits(ctx: PluginContext, data: WorkstreamListResponse) {
+  const open = useDisclosure(ctx, DISCLOSURE_KEY, DISCLOSURE_MAX)
+  reconcileDisclosure(open, data)
   const [shown, setShown] = useState<ShownUnit | null>(null)
   const show = (workstream: string, unitKey: string) => {
-    const id = unitId(workstream, unitKey)
-    open.add(id)
-    setShown({ workstream, id, at: Date.now() })
+    const ws = data.workstreams.find(w => w.workstream === workstream)
+    const unit = ws?.units.find(u => u.key === unitKey)
+    if (ws !== undefined) open.set(workstream, ...workstreamOpenRule(ws), true)
+    if (unit !== undefined) open.set(unitId(workstream, unitKey), ...unitOpenRule(unit), true)
+    setShown({ workstream, id: unitId(workstream, unitKey), at: Date.now() })
   }
   return { open, shown, show }
 }
@@ -156,7 +132,7 @@ function useUnits(ctx: PluginContext) {
 /** The scoped body: `Needs you`, `Being handled · N`, `Maintenance · N`, then the workstreams (items by served
  * lane); an empty scope is the idle card. */
 function Cockpit({ box, reveal, absent, onRevealed, onOtherChats, ...list }: CockpitProps) {
-  const units = useUnits(list.ctx)
+  const units = useUnits(list.ctx, list.data)
   const open = usePersistedSet(list.ctx, 'rail.items', OPEN_MAX)
   const lanes = usePersistedSet(list.ctx, 'rail.lanes', 2)
   const outside = list.scope === 'session' ? box.summary.outside_need_you_count ?? null : null
@@ -181,10 +157,10 @@ function Cockpit({ box, reveal, absent, onRevealed, onOtherChats, ...list }: Coc
 
 type Status = ReturnType<typeof useStatusQuery>['status']['data']
 
-/** `This chat · N` (the session's served count; disabled with no focused chat) and `All · N` (`/status`). */
+/** `This chat · N` (the session's served count; disabled with no focused chat) and `All chats · N` (`/status`). */
 const scopeOptions = (focused: string | null, session: InboxResponse | undefined, status: Status) => [
   { value: 'session', label: 'This chat', count: focused === null ? null : session?.summary.need_you_count ?? null, need: true, disabled: focused === null },
-  { value: 'global', label: 'All', count: status?.attention?.need_you_count ?? null, need: true },
+  { value: 'global', label: 'All chats', count: status?.attention?.need_you_count ?? null, need: true },
 ]
 
 /** `Active · N` and `All · N` from the served workstream list; no counts while it loads. */
@@ -194,7 +170,7 @@ const filterOptions = (data: WorkstreamListResponse | undefined) => [
 ]
 
 /**
- * The persisted scope (`rail.scope`); no focused chat forces `All`. A reveal shows the scope that holds its
+ * The persisted scope (`rail.scope`); no focused chat forces `All chats`. A reveal shows the scope that holds its
  * item at once and persists it, once per reveal (`at`); a manual choice cancels the pending reveal and wins.
  */
 function useScope(ctx: PluginContext, focused: string | null, focus: RailFocus | null, cancelReveal: () => void) {
@@ -229,7 +205,7 @@ function railMissing(status: Status, ws: ScreenQuery<unknown>, inbox: ScreenQuer
 }
 
 /** Every read mounts at once: the rail renders from its own reads while `/status` is pending or failed. */
-function ScopedRail({ ctx, focused, wide }: { ctx: PluginContext; focused: string | null; wide: boolean }) {
+function ScopedRail({ ctx, focused }: { ctx: PluginContext; focused: string | null }) {
   const { status } = useStatusQuery(ctx)
   const { focus, done } = useRailFocus(ctx)
   const [scope, setScope] = useScope(ctx, focused, focus, done)
@@ -245,12 +221,12 @@ function ScopedRail({ ctx, focused, wide }: { ctx: PluginContext; focused: strin
     <header key="head" className="fc2-rail-head">
       <Seg key="f" label="Workstreams shown" options={filterOptions(ws.query.data)} value={filter} onChange={setFilter} />
       <div key="s" className="fc2-rail-scope"><Seg label="Scope" options={scopeOptions(focused, session.query.data, status.data)} value={scope} onChange={setScope} /></div>
-      <NavLink key="a" href={pageHref({})}>{'Open page'}</NavLink>
+      <NavLink key="a" href={pageHref({})}>{'Dashboard'}</NavLink>
       {focused === null ? <p key="hint" className="fc2-rail-hint">{'No chat is focused, so every chat is shown.'}</p> : null}
     </header>,
     <ScreenState key="body" query={ws.query} paused={ws.paused || inbox.paused}>
       {data => <ScreenState query={inbox.query}>
-        {box => <Cockpit ctx={ctx} scope={scope} filter={filter} data={data} box={box} taxonomy={taxonomy} wide={wide} reveal={focus} absent={absent} onRevealed={done} onOtherChats={() => setScope('global')} />}
+        {box => <Cockpit ctx={ctx} scope={scope} filter={filter} data={data} box={box} taxonomy={taxonomy} reveal={focus} absent={absent} onRevealed={done} onOtherChats={() => setScope('global')} />}
       </ScreenState>}
     </ScreenState>,
   ]
@@ -258,16 +234,14 @@ function ScopedRail({ ctx, focused, wide }: { ctx: PluginContext; focused: strin
 
 /**
  * The Factonio sidebar: a cockpit beside the chat at every width. One slim sticky bar (`Active | All` workstreams,
- * the quieter `This chat | All` scope, `Open page ↗`), the pinned
+ * the quieter `This chat | All chats` scope, `Dashboard ↗`), the pinned
  * `Needs you` stack with every served action inline, `Being handled`, then the workstreams whose units open their
  * Signal Spine in place. Only controls bearing `↗` change the main canvas.
  */
 export function RailPane({ ctx }: { ctx: PluginContext }) {
   const session = useValue(focusedSessionAtom())
-  const pane = usePaneWidth()
-  const wide = pane.width >= TWO_COLUMN_MIN_PX
   const focused = typeof session === 'string' && session.trim() !== '' ? session : null
-  return <div ref={pane.ref} className="fc2-root fc2-rail" data-wide={wide ? 'true' : 'false'}>
-    <ScopedRail ctx={ctx} focused={focused} wide={wide} />
+  return <div className="fc2-root fc2-rail">
+    <ScopedRail ctx={ctx} focused={focused} />
   </div>
 }

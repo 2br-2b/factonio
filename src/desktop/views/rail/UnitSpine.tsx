@@ -1,7 +1,6 @@
 // The rail's Signal Spine: an open unit's need strip, its four served stage rows (state word, chips, cells, a live
-// strip while running, in trouble or holding undecided panel lanes) with one flat stage detail and a footer. Renders
-// served fields and served actions only (no client tally). Below 560px the detail opens under its stage row; from
-// 560px it moves beside the spine (same state).
+// strip while running, in trouble or holding undecided panel lanes) with flat stage details under their rows and a
+// footer, in one column at every width. Renders served fields and served actions only (no client tally).
 import type { PluginContext } from '@hermes/plugin-sdk'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { actionId } from '../../api/actions'
@@ -269,10 +268,10 @@ function DetailBody(p: StageProps & DetailHist) {
   return <GateDetail ctx={p.ctx} unit={p.unit} live={live} />
 }
 
-interface DetailProps extends StageProps, DetailHist { id: string; workstream: string; heading: boolean; onClose: () => void }
+interface DetailProps extends StageProps, DetailHist { id: string; workstream: string; onClose: () => void }
 
-/** The one flat stage detail (its rows never expand); Escape closes it and returns focus to its stage row. */
-function StageDetail({ id, workstream, heading, onClose, ...p }: DetailProps) {
+/** A flat stage detail (its rows never expand); Escape closes it and returns focus to its stage row. */
+function StageDetail({ id, workstream, onClose, ...p }: DetailProps) {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return
     e.preventDefault()
@@ -280,7 +279,6 @@ function StageDetail({ id, workstream, heading, onClose, ...p }: DetailProps) {
     onClose()
   }
   return <div className="fc2-sp-peek" id={id} role="group" aria-label={`${p.stage.label} detail`} data-stage={p.stage.stage} onKeyDown={onKeyDown}>
-    {heading ? <h4 key="h" className="fc2-sp-peek-h">{p.stage.label}</h4> : null}
     <DetailBody key="b" {...p} />
     <NavLink key="i" href={inspectorHref(workstream, p.unit.key, p.stage.stage)}>{`Open ${p.stage.label} in Inspector`}</NavLink>
   </div>
@@ -373,47 +371,49 @@ export interface SpineProps {
   /** The rail's scope (the need pointer reveals its stack item there). */
   scope: RailScope
   taxonomy: Tax
-  /** Pane >= 560px: two columns (spine left; need strip, open stage detail and footer right). */
-  wide: boolean
-  /** The open stage detail (one per unit), owned by the row so it survives a layout switch. */
-  stage: StageCode | null
-  onStage: (stage: StageCode | null) => void
+  /** Each stage detail's open state (served-status default plus the rail's override). */
+  stages: StageDisclosure
   bodyId: string
 }
 
-/** Each stage's `Earlier rounds` disclosure, open or not; kept across data refreshes and layout moves of this unit. */
+/** Each stage's `Earlier rounds` disclosure, open or not; kept across data refreshes of this unit. */
 function useEarlier() {
   const [open, setOpen] = useState<Readonly<Partial<Record<StageCode, boolean>>>>({})
   return (s: StageCode) => ({ earlier: open[s] === true, onEarlier: () => setOpen(o => ({ ...o, [s]: o[s] !== true })) })
 }
 
-/** An open unit: its need line (first, across both columns), stray unit actions, the four served stage rows on a
- * hairline, the open stage's detail and the footer. */
+/** Whether each stage's detail is open, and a choice to open or close it. */
+export interface StageDisclosure {
+  isOpen(stage: StageV2): boolean
+  set(stage: StageV2, open: boolean): void
+}
+
+/** An open unit: its need line, stray unit actions, the four served stage rows on a hairline (each open detail under
+ * its row) and the footer. */
 export function UnitSpine(p: SpineProps) {
   const rows = useRef<Partial<Record<string, HTMLButtonElement | null>>>({})
   const earlier = useEarlier()
-  const open = p.unit.stage_flow.find(s => s.stage === p.stage) ?? null
   const peekId = (s: StageV2) => `${p.bodyId}-${s.stage}`
   // Escape hands focus back to the closed stage's row after the commit, so a host that rebuilds the row still focuses it.
   const [refocus, setRefocus] = useState<{ stage: StageCode } | null>(null)
   useEffect(() => { if (refocus !== null) rows.current[refocus.stage]?.focus() }, [refocus])
-  const close = () => {
-    if (p.stage !== null) setRefocus({ stage: p.stage })
-    p.onStage(null)
+  const close = (s: StageV2) => {
+    setRefocus({ stage: s.stage })
+    p.stages.set(s, false)
   }
   const common = { ctx: p.ctx, unit: p.unit, taxonomy: p.taxonomy }
-  const detail = open === null ? null : <StageDetail key="d" {...common} {...earlier(open.stage)} histId={`${peekId(open)}-h`} stage={open} id={peekId(open)} workstream={p.workstream} heading={p.wide} onClose={close} />
+  const detail = (s: StageV2) => <StageDetail key="d" {...common} {...earlier(s.stage)} histId={`${peekId(s)}-h`} stage={s} id={peekId(s)} workstream={p.workstream} onClose={() => close(s)} />
   const stages = <ol key="sp" className="fc2-sp" aria-label="Stages, oldest to newest">
-    {p.unit.stage_flow.map(s => <StageRow key={s.stage} {...common} stage={s} open={s === open} controls={peekId(s)} detail={!p.wide && s === open ? detail : null}
-      rowRef={el => { rows.current[s.stage] = el }} onToggle={() => p.onStage(s === open ? null : s.stage)} />)}
+    {p.unit.stage_flow.map(s => {
+      const open = p.stages.isOpen(s)
+      return <StageRow key={s.stage} {...common} stage={s} open={open} controls={peekId(s)} detail={open ? detail(s) : null}
+        rowRef={el => { rows.current[s.stage] = el }} onToggle={() => p.stages.set(s, !open)} />
+    })}
   </ol>
-  const line = <NeedLine key="p" ctx={p.ctx} unit={p.unit} item={p.item} scope={p.scope} />
-  const need = <NeedStrip key="n" ctx={p.ctx} unit={p.unit} item={p.item} />
-  const foot = <Foot key="f" ctx={p.ctx} unit={p.unit} />
-  if (!p.wide) return <div className="fc2-u-body" id={p.bodyId}>{line}{need}{stages}{foot}</div>
-  return <div className="fc2-u-body" id={p.bodyId} data-layout="side">
-    {line}
-    <div key="m" className="fc2-u-main">{stages}</div>
-    <div key="s" className="fc2-u-side">{need}{detail}{foot}</div>
+  return <div className="fc2-u-body" id={p.bodyId}>
+    <NeedLine key="p" ctx={p.ctx} unit={p.unit} item={p.item} scope={p.scope} />
+    <NeedStrip key="n" ctx={p.ctx} unit={p.unit} item={p.item} />
+    {stages}
+    <Foot key="f" ctx={p.ctx} unit={p.unit} />
   </div>
 }

@@ -1,7 +1,7 @@
 // The open Unit's verification stages (rail verification clarity): a panel's served consensus and lane progress in
 // place of per-check summaries, waiting vs not started, spinners only on served running items, Merge Gate evidence vs
 // readiness to land, lanes under check headings, `Earlier rounds (N)`, the Re-evaluate panel action, one Inspector
-// link per address and the backend without the three additive fields. Each goal group runs at 320px and 560px.
+// link per address and the backend without the three additive fields. One layout at every width.
 // No JSX: views load after ./harness mocks the jsx-runtime.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import type { QueryKey, UseQueryOptions } from '@hermes/plugin-sdk'
@@ -14,7 +14,7 @@ type Rec = Record<string, unknown>
 
 const S = 'sess_v'
 const NOW = 1_800_000_000_000
-const WIDTHS = [320, 560] as const
+const WIDTHS = [320] as const
 const PANEL = 'vp_41a3ce9b2c'
 const HEAD = 'a3ce9b2d17e5b40c'
 const TAXONOMY = {
@@ -67,19 +67,13 @@ function serve(u: Rec) {
   } }
 }
 
-function withWidth(width: number) {
-  ;(globalThis as Rec)['ResizeObserver'] = class {
-    constructor(private readonly cb: (e: unknown[]) => void) {}
-    observe() { this.cb([{ contentRect: { width } }]) }
-    disconnect() { /* nothing to release */ }
-  }
-}
+/** The unit's open override (this fixture serves no `activity`: closed by default). */
+const OPENED = { 'rail.disclosure': [{ id: 'ws\u0000pr:41', open: true, status_at_toggle: '' }] }
 
-/** The rail at `width` with `u` open. */
-function open(u: Rec, width: number): Mounted {
-  withWidth(width)
+/** The rail with `u` open (`_width` labels the case: one layout at every width). */
+function open(u: Rec, _width: number): Mounted {
   serve(u)
-  const m = mountArea('pane', { focused: S, storage: makeStorage({ 'rail.open': ['ws\u0000pr:41'] }), rest: () => ({ ok: true }) })
+  const m = mountArea('pane', { focused: S, storage: makeStorage(OPENED), rest: () => ({ ok: true }) })
   m.render()
   return m
 }
@@ -96,7 +90,6 @@ afterEach(() => {
   clock?.mockRestore()
   env.queryData = {}
   env.navigations.length = 0
-  Reflect.deleteProperty(globalThis, 'ResizeObserver')
 })
 
 describe('rail verification clarity', () => {
@@ -252,23 +245,24 @@ describe('rail verification clarity', () => {
     }
   })
 
-  test('no two Inspector links in the open Unit lead to the same address: its ↗ is the Unit, the detail its stage; the folded Unit keeps its target', () => {
+  test('no two Inspector links in the open Unit lead to the same address: its ↗ is the Unit, each open detail its stage; the folded Unit keeps its target', () => {
     const UNIT = '/factonio?tab=work&ws=ws&unit=pr%3A41'
     const hrefs = (m: Mounted) => findAll(get(m.render(), hasCls('fc2-u')), n => n.type === 'a').map(h => h.node.props['href'] as string)
     const toggleUnit = (m: Mounted) => fire(find(m.render(), byAttr('data-action', 'toggle-unit')))
     for (const width of WIDTHS) {
       const m = open(detailUnit(), width)
-      expect([width, hrefs(m)]).toEqual([width, [UNIT, `${UNIT}&stage=merge_gate`]])
+      expect([width, hrefs(m)]).toEqual([width, [UNIT]])
       for (const code of ['build', 'mechanical_verification', 'ai_verification', 'merge_gate']) {
         openStage(m, code)
         expect([width, code, hrefs(m), new Set(hrefs(m)).size]).toEqual([width, code, [UNIT, `${UNIT}&stage=${code}`], 2])
+        if (code !== 'merge_gate') fire(find(body(m), n => n.props['data-action'] === 'stage' && n.props['data-stage'] === code))
       }
       expect(keydown(get(body(m), hasCls('fc2-sp-peek')), 'Escape').prevented).toBe(true)
       expect([find(body(m), hasCls('fc2-sp-peek')), m.focusLog.at(-1)?.startsWith('Merge Gate'), hrefs(m)]).toEqual([null, true, [UNIT]])
       toggleUnit(m)
       expect([width, hrefs(m)]).toEqual([width, [`${UNIT}&stage=merge_gate`]])
       toggleUnit(m)
-      expect([width, hrefs(m)]).toEqual([width, [UNIT, `${UNIT}&stage=merge_gate`]])
+      expect([width, hrefs(m)]).toEqual([width, [UNIT]])
     }
   })
 
@@ -280,23 +274,6 @@ describe('rail verification clarity', () => {
       expect(keydown(get(body(m), hasCls('fc2-sp-peek')), 'Escape')).toEqual({ stopped: true, prevented: true })
       expect([width, find(body(m), hasCls('fc2-sp-peek')), m.focused()?.startsWith('AI Verification')]).toEqual([width, null, true])
       expect(stageBtn(m, 'ai_verification').props['aria-expanded']).toBe('false')
-    }
-  })
-
-  test('the pane width is its border box: from 560px the open Unit is two columns even when a vertical scrollbar narrows its content box', () => {
-    // [border box, content box (minus a 6px scrollbar), two columns]
-    for (const [border, content, side] of [[559, 553, false], [560, 554, true], [561, 555, true]] as const) {
-      ;(globalThis as Rec)['ResizeObserver'] = class {
-        constructor(private readonly cb: (e: unknown[]) => void) {}
-        observe() { this.cb([{ contentRect: { width: content }, borderBoxSize: [{ inlineSize: border, blockSize: 900 }] }]) }
-        disconnect() { /* nothing to release */ }
-      }
-      serve(detailUnit())
-      const m = mountArea('pane', { focused: S, storage: makeStorage({ 'rail.open': ['ws\u0000pr:41'] }), rest: () => ({ ok: true }) })
-      m.render()
-      openStage(m, 'ai_verification')
-      const b = body(m)
-      expect([border, b.props['data-layout'], find(b, hasCls('fc2-u-side')) !== null]).toEqual([border, side ? 'side' : undefined, side])
     }
   })
 
