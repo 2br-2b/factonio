@@ -473,7 +473,55 @@ class TestCanonicalEvidenceKeys(unittest.TestCase):
                 standard, branch="f", base_branch="main", sha="a" * 40, workstream="t", trail_db=None), "failed")
 
 
+# Hermes-written runs that spend no Unit Retry, as persisted (`task_runs` JSON text) and as decoded records.
+_TP_META = {"pid": 7, "claimer": "c", "exit_kind": "terminal_provider", "exit_code": 78, "terminal_provider": True}
+_TP_ERROR = "pid 7 exited on a terminal provider error (exit 78): the provider rejected this profile's credential"
+EXEMPT_RUNS: tuple[dict[str, Any], ...] = (
+    {"outcome": "rate_limited", "metadata": '{"pid": 7, "claimer": "c", "exit_code": 75}', "error": "quota"},
+    {"outcome": "rate_limited"},
+    {"outcome": "reclaimed", "metadata": None, "error": "manual_reclaim: switch model"},
+    {"outcome": "reclaimed", "metadata": "{}", "error": "manual_reclaim lock=dev02:1847018"},
+    {"outcome": "crashed", "metadata": json.dumps(_TP_META), "error": _TP_ERROR},
+    {"outcome": "crashed", "metadata": dict(_TP_META), "error": None},
+    {"outcome": "crashed", "metadata": None, "error": _TP_ERROR},
+    {"outcome": "crashed", "metadata": '{"pid": 7}', "error": _TP_ERROR},
+)
+# Ambiguous, stray or worker-supplied evidence: each still spends a Retry.
+COUNTED_RUNS: tuple[Any, ...] = (
+    {}, None, "x", {"outcome": None, "error": "manual_reclaim: x"}, {"outcome": "Rate_Limited"},
+    {"outcome": "completed", "metadata": dict(_TP_META)}, {"outcome": "completed", "error": "manual_reclaim: x"},
+    {"outcome": "reclaimed"}, {"outcome": "reclaimed", "error": "pid 9 stale lock"},
+    {"outcome": "reclaimed", "error": " manual_reclaim: x"}, {"outcome": "reclaimed", "error": "manual_reclaimed"},
+    {"outcome": "reclaimed", "error": b"manual_reclaim: x"},
+    {"outcome": "crashed", "error": "pid 7 exited rate-limited (quota wall) — requeued without counting a failure"},
+    {"outcome": "crashed", "metadata": {"pid": 7, "exit_kind": "nonzero_exit", "exit_code": 1}, "error": _TP_ERROR},
+    {"outcome": "crashed", "metadata": {**_TP_META, "terminal_provider": "true"}},
+    {"outcome": "crashed", "metadata": {**_TP_META, "terminal_provider": 1}},
+    {"outcome": "crashed", "metadata": {**_TP_META, "exit_code": 77}},
+    {"outcome": "crashed", "metadata": {**_TP_META, "exit_code": 78.0}},
+    {"outcome": "crashed", "metadata": {**_TP_META, "exit_kind": "nonzero_exit"}},
+    {"outcome": "crashed", "metadata": {"exit_kind": "terminal_provider", "exit_code": 78}},
+    {"outcome": "crashed", "error": _TP_ERROR.replace("exit 78", "exit 77")},
+    {"outcome": "crashed", "error": "x " + _TP_ERROR}, {"outcome": "crashed", "metadata": "not json"},
+    {"outcome": "timed_out"}, {"outcome": "stale"}, {"outcome": "spawn_failed"}, {"outcome": "gave_up"},
+)
+
+
+def insert_task_runs(db: Path, task_id: str, runs: Any) -> None:
+    """Append ended ``runs`` (EXEMPT_RUNS / COUNTED_RUNS shapes) to ``task_id`` on Hermes's real board schema."""
+    rows = [(task_id, r.get("outcome") or "x", r.get("outcome"), r.get("error"),
+             json.dumps(r["metadata"]) if isinstance(r.get("metadata"), dict) else r.get("metadata")) for r in runs]
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.executemany("INSERT INTO task_runs (task_id, profile, status, started_at, ended_at, outcome, error, metadata)"
+                         " VALUES (?, 'factonio', ?, 1, 2, ?, ?, ?)", rows)
+
+
 class TestUnitRetries(unittest.TestCase):
+    def test_cli_outcome_regression(self):
+        from tests.outcome_regression import check_cli_outcome
+
+        check_cli_outcome(self, "retry-budget")
+
     def test_repeat_build_cards_and_runs_unify(self):
         tasks = [
             _card("a", unit="u1", created=1),
@@ -529,6 +577,70 @@ class TestUnitRetries(unittest.TestCase):
             ok, why = check(bad_entry, 3)  # type: ignore[arg-type]
             self.assertFalse(ok, bad_entry)
             self.assertIn("malformed", why)
+
+    def test_run_cause_evidence(self):
+        for run in EXEMPT_RUNS:
+            self.assertFalse(verification.run_spends_retry(run), run)
+        for run in COUNTED_RUNS:
+            self.assertTrue(verification.run_spends_retry(run), run)
+        self.assertTrue(verification.run_spends_retry({"outcome": "crashed", "metadata": {**_TP_META, "exit_code": True}}))
+
+    def test_known_interruptions_never_change_the_budget(self):
+        base_tasks = [_card("a", unit="u"), _card("b", unit="u", status="blocked"), _card("c", unit="u", status="ready")]
+        histories = [{"a": [{}], "b": [{}, {"outcome": "crashed"}]}, {"a": [{}]}, {"a": [{}], "b": [{}], "c": [{}, {}]}]
+        for limit in (1, 2, 3, 5):
+            for runs in histories:
+                base = verification.summarize_unit_retries(base_tasks, runs, max_retries=limit)["by_unit"]["u"]
+                for i, stop in enumerate(EXEMPT_RUNS):
+                    noisy = {tid: [*r[:i % (len(r) + 1)], stop, *r[i % (len(r) + 1):]] for tid, r in runs.items()}
+                    noisy["z"] = [stop, stop]
+                    tasks = [*base_tasks, _card("z", unit="u", status="cancelled")]
+                    out = verification.summarize_unit_retries(tasks, noisy, max_retries=limit)["by_unit"]["u"]
+                    keys = ("executions", "retries", "retries_remaining", "budget_exhausted")
+                    with self.subTest(limit=limit, runs=runs, stop=stop):
+                        self.assertEqual({k: out[k] for k in keys}, {k: base[k] for k in keys})
+                        self.assertEqual(out["run_count"], base["run_count"] + len(runs) + 2)
+                        self.assertEqual(verification.check_unit_retry_budget(out, limit),
+                                         verification.check_unit_retry_budget(base, limit))
+
+    def test_retry_use_cases(self):
+        summarize, check = verification.summarize_unit_retries, verification.check_unit_retry_budget
+        stops = [EXEMPT_RUNS[0], EXEMPT_RUNS[1], EXEMPT_RUNS[0], EXEMPT_RUNS[1], EXEMPT_RUNS[2]]
+        first = summarize([_card("a", unit="u", status="ready")], {"a": stops}, max_retries=5)["by_unit"]["u"]
+        self.assertEqual((first["executions"], first["retries_remaining"], first["run_count"]), (0, 5, 5))
+        self.assertEqual(check(first, 5), (True, ""))
+        tasks = [_card("a", unit="u"), _card("b", unit="u", status="blocked")]
+        runs: dict[str, list[Any]] = {"a": [{"outcome": "completed"}], "b": [EXEMPT_RUNS[4]]}
+        entry = summarize(tasks, runs, max_retries=1)["by_unit"]["u"]
+        self.assertEqual((entry["executions"], entry["retries"], check(entry, 1)), (1, 0, (True, "")))
+        tasks.append(_card("c", unit="u", status="running"))
+        runs["c"] = [{"outcome": "crashed", "error": "pid 9 exited with code 1"}, EXEMPT_RUNS[2]]
+        entry = summarize(tasks, runs, max_retries=1)["by_unit"]["u"]
+        self.assertEqual((entry["retries"], entry["retries_remaining"], entry["budget_exhausted"]), (1, 0, True))
+        ok, why = check(entry, 1)
+        self.assertFalse(ok)
+        self.assertIn("Retry budget exhausted", why)
+        other = summarize([*tasks, _card("o", unit="v")], runs, max_retries=1)["by_unit"]["v"]
+        self.assertEqual((other["executions"], check(other, 1)), (1, (True, "")))
+
+    def test_looping_unit_reaches_the_limit_and_raw_runs_stay_raw(self):
+        loop = [{"outcome": "crashed", "error": "pid 1 exited with code 1"}, EXEMPT_RUNS[0], {"outcome": "blocked"}]
+        out = verification.summarize_unit_retries([_card("a", unit="u", status="blocked")], {"a": loop * 3},
+                                                  max_retries=5)
+        entry = out["by_unit"]["u"]
+        self.assertEqual((entry["run_count"], entry["executions"], entry["retries"], entry["budget_exhausted"]),
+                         (9, 6, 5, True))
+        self.assertEqual(out["by_card"], {"a": 8})
+        self.assertFalse(verification.check_unit_retry_budget(entry, 5)[0])
+
+    def test_rework_executions_match_the_budget(self):
+        from factonio.metrics.kpi import unit_executions
+
+        tasks = [_card("a", unit="u"), _card("b", unit="u"), _card("l"), _card("m")]
+        runs = {"a": [EXEMPT_RUNS[0], {}], "b": [EXEMPT_RUNS[2]], "l": [EXEMPT_RUNS[4], {}, {}], "m": [EXEMPT_RUNS[1]]}
+        budget = verification.summarize_unit_retries(tasks[:2], runs)["by_unit"]["u"]
+        self.assertEqual(sorted(unit_executions(tasks, runs)), sorted([budget["executions"], 2, 0]))
+        self.assertEqual(budget["executions"], 1)
 
 
 def _pr(repo: Optional[str], number: Any) -> dict[str, Any]:

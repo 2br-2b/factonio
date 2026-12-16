@@ -100,9 +100,49 @@ def task_run_count(runs_by_task: Mapping[Any, Any], task_id: Any) -> int:
     return len(runs) if isinstance(runs, (list, tuple)) else 0
 
 
+# Positive cause evidence Hermes's dispatcher writes for a run it ended without the work failing: an operator
+# reclaim (`reclaim_task`, also on a model switch) and a terminal provider refusal (exit 78; the canonical error is
+# the fallback for a run whose metadata predates `exit_kind`). A quota wall is the dispatcher-only `rate_limited`
+# outcome. Anything else, including stale-lock reclaims, worker metadata and stray quota text, counts.
+_MANUAL_RECLAIM_ERROR_RE = re.compile(r"manual_reclaim(?:: | lock=)")
+_TERMINAL_PROVIDER_EXIT_CODE = 78
+_TERMINAL_PROVIDER_ERROR_RE = re.compile(r"pid [0-9]+ exited on a terminal provider error \(exit 78\): ")
+_TERMINAL_PROVIDER_KEYS = ("exit_kind", "exit_code", "terminal_provider")
+
+
+def _terminal_provider_proven(run: Mapping[str, Any]) -> bool:
+    meta = parse_json_dict(run.get("metadata"))
+    if not any(key in meta for key in _TERMINAL_PROVIDER_KEYS):
+        error = run.get("error")
+        return isinstance(error, str) and _TERMINAL_PROVIDER_ERROR_RE.match(error) is not None
+    code = meta.get("exit_code")
+    return (meta.get("exit_kind") == "terminal_provider" and meta.get("terminal_provider") is True
+            and type(code) is int and code == _TERMINAL_PROVIDER_EXIT_CODE)
+
+
+def run_spends_retry(run: Any) -> bool:
+    """Does this run consume the Unit's Retry budget? Only a proven provider or operator interruption does not."""
+    if not isinstance(run, Mapping):
+        return True
+    outcome, error = run.get("outcome"), run.get("error")
+    if outcome == "rate_limited":
+        return False
+    if outcome == "reclaimed":
+        return not (isinstance(error, str) and _MANUAL_RECLAIM_ERROR_RE.match(error) is not None)
+    return not (outcome == "crashed" and _terminal_provider_proven(run))
+
+
+def task_budgeted_runs(runs_by_task: Mapping[Any, Any], task_id: Any) -> int:
+    """A Build card's budgeted executions: its runs that spend a Retry; a card with no runs yet reserves one."""
+    runs = runs_by_task.get(task_id)
+    if not isinstance(runs, (list, tuple)) or not runs:
+        return 1
+    return sum(1 for run in runs if run_spends_retry(run))
+
+
 def retry_entry(workstream: str, unit: str, card_ids: list[Any], runs: Mapping[Any, Any], limit: Optional[int]) -> dict[str, Any]:
     run_count = sum(task_run_count(runs, tid) for tid in card_ids)
-    executions = sum(max(task_run_count(runs, tid), 1) for tid in card_ids)
+    executions = sum(task_budgeted_runs(runs, tid) for tid in card_ids)
     retries = max(0, executions - 1)
     return {
         "workstream": workstream,

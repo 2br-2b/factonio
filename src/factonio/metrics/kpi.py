@@ -18,7 +18,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Mapping, Optional
 
-from ..foundation.store_kanban import KANBAN_WORKSTREAM_COLUMN, WORKSTREAM_SELECT, chunked_in_query, resolve_kanban_db_path
+from ..foundation.store_kanban import (
+    KANBAN_WORKSTREAM_COLUMN, WORKSTREAM_SELECT, chunked_in_query, resolve_kanban_db_path, table_columns,
+)
 from ..trail import BEST_EFFORT_BUDGET_S, query_decisions as _UNPATCHED_QUERY_DECISIONS
 from ..foundation.validators import is_full_sha
 from ..verification.panel import (
@@ -30,6 +32,7 @@ from ..verification.panel import (
     parse_panel_tag,
     parse_unit_slug,
     summarize_unit_retries,
+    task_budgeted_runs,
     valid_mechanical_checks_receipt,
 )
 from ..foundation.vocabulary import (
@@ -356,10 +359,12 @@ def metric_tasks(
 
 
 def metric_runs(conn: sqlite3.Connection, task_ids: list[Any]) -> dict[str, list[dict[str, Any]]]:
+    """Runs per task with the optional ``error`` cause evidence the Unit Retry budget reads."""
     runs_by_task: dict[str, list[dict[str, Any]]] = {}
+    error = ", error" if "error" in table_columns(conn, "task_runs") else ""
     for r in chunked_in_query(
         conn,
-        "SELECT id, task_id, started_at, ended_at, outcome, metadata FROM task_runs"
+        f"SELECT id, task_id, started_at, ended_at, outcome, metadata{error} FROM task_runs"
         " WHERE task_id IN ({placeholders}) ORDER BY id ASC",
         task_ids,
     ):
@@ -473,13 +478,14 @@ def _rework_block(impl_run_counts: list[int], unit_executions: list[int]) -> dic
 
 
 def unit_executions(impl_tasks: list[dict[str, Any]], runs_by_task: Mapping[str, list[dict[str, Any]]]) -> list[int]:
-    """Executions per Build Unit: a stamped ``(workstream, unit)`` group that ran or holds repeat cards (every counted
-    card in it), else one Unit per unstamped Build card that ran (unstarted singletons never count)."""
+    """Budgeted executions per Build Unit (`summarize_unit_retries`): a stamped ``(workstream, unit)`` group that ran
+    or holds repeat cards (every counted card in it), else one Unit per unstamped Build card that ran (unstarted
+    singletons never count)."""
     stamped = [t for t in impl_tasks if parse_unit_slug(t.get("body")) is not None]
     groups = summarize_unit_retries(stamped, runs_by_task)["by_unit"].values()
     executions = [e["executions"] for e in groups if e["run_count"] > 0 or e["card_count"] > 1]
     stamped_ids = {t["id"] for t in stamped}
-    executions += [len(runs_by_task[t["id"]]) for t in impl_tasks
+    executions += [task_budgeted_runs(runs_by_task, t["id"]) for t in impl_tasks
                    if t["id"] not in stamped_ids and runs_by_task.get(t["id"])]
     return executions
 

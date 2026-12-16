@@ -803,6 +803,24 @@ class TestWatchdogUnitRetries(_SeededHome):
         self.assertNotEqual(self._scan(max_retries=3).get("t_u2", {}).get("kind"), "retry_cap_reached")
         self.assertEqual(db.read_bytes(), before)
 
+    def test_known_interruptions_do_not_reach_the_cap(self):
+        from tests.test_glossary_read_compat import EXEMPT_RUNS, insert_task_runs
+
+        with isolated_hermes_home() as home:
+            db = home / "kanban.db"
+            _seed_unit_cards(db, [{"id": "t_u1", "unit": "auth", "runs": [{}]},
+                                  {"id": "t_u2", "unit": "auth", "status": "blocked", "runs": [{}], "failures": 1,
+                                   "result": "stuck"}], self.now_ts)
+            for task_id in ("t_u1", "t_u2"):
+                insert_task_runs(db, task_id, EXEMPT_RUNS)
+            self.home, home_was = home, self.home
+            try:
+                self.assertNotEqual(self._scan(max_retries=2).get("t_u2", {}).get("kind"), "retry_cap_reached")
+                self.assertEqual(self._scan(max_retries=1)["t_u2"]["reason"],
+                                 "Blocked after 1 consecutive failures, 1 Unit retries (cap 1): stuck")
+            finally:
+                self.home = home_was
+
     def test_legacy_reason_unchanged(self):
         found = self._scan(max_retries=1)
         self.assertEqual(found["t_l"]["reason"], "Blocked after 1 consecutive failures (cap 1): no reason")
