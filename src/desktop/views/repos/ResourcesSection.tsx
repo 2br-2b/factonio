@@ -6,19 +6,23 @@ import { host, useQueryClient, useState } from '../../api/runtime'
 import type { ResourcesWrite } from '../../api/v2'
 import { parseV2Error, putResources, v2Key } from '../../api/v2'
 import { Glyph } from '../../components/Glyph'
-import type { ResourcesPolicyV2, SharedResourceV2 } from '../../types/api.generated'
+import type { ResourcesPolicyV2, ResourcesWriteResponseV2, SharedResourceV2 } from '../../types/api.generated'
 import { Section } from './policyFields'
 import type { ErrorField, ResourceDraft } from './ResourceForm'
-import { ResourceForm, SlotChips, draftOf, draftSlots, isNumbered, newDraft } from './ResourceForm'
+import { ResourceForm, SlotChips, draftOf, draftSlots, isNumbered, newDraft, removedBusy } from './ResourceForm'
 
 const LOCK = 'host'
 const RESOURCES_HREF = pageHref({ tab: 'resources' })
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
 function ResourceRow({ r, onEdit }: { r: SharedResourceV2; onEdit: () => void }) {
+  const retiring = r.busy.filter(label => !r.slots.includes(label)).length
   return <li className="fc2-res-row" data-resource={r.name}>
     <code key="n" className="fc2-mono fc2-res-name">{r.name}</code>
     <SlotChips key="s" slots={r.slots} numbered={isNumbered(r.slots)} />
-    <span key="u" className="fc2-help">{`${r.in_use} of ${r.slots.length} in use`}{r.queued > 0 ? <span key="q" className="fc2-tone" data-tone="warn">{`\u00a0· ${r.queued} waiting`}</span> : null}</span>
+    <span key="u" className="fc2-help">{`${r.in_use} of ${r.slots.length} in use`}{r.queued > 0 ? <span key="q" className="fc2-tone" data-tone="warn">{`\u00a0· ${r.queued} waiting`}</span> : null}
+      {retiring > 0 ? <span key="r" className="fc2-tone" data-tone="warn">{`\u00a0· ${plural(retiring, 'removed slot', 'removed slots')} finishing`}</span> : null}</span>
     <button key="e" type="button" className="fc2-btn fc2-btn--sm" data-action="edit-resource" aria-label={`Edit ${r.name}`} onClick={onEdit}>{'Edit'}</button>
   </li>
 }
@@ -45,8 +49,9 @@ function useResourcesWrite(ctx: PluginContext) {
   const write = async (body: ResourcesWrite, done: string): Promise<boolean> => {
     if (!locks.claim(LOCK)) return false
     setError(null)
+    let res: ResourcesWriteResponseV2
     try {
-      await putResources(ctx, body)
+      res = await putResources(ctx, body)
     } catch (err) {
       setError({ field: 'form', message: parseV2Error(err).message })
       return false
@@ -54,7 +59,7 @@ function useResourcesWrite(ctx: PluginContext) {
       locks.release(LOCK)
     }
     for (const key of ['policy', 'resources']) client.invalidateQueries({ queryKey: v2Key(key) }).catch(() => undefined)
-    host.notify({ kind: 'success', message: done })
+    host.notify({ kind: 'success', message: res.stopping > 0 ? `${done}; stopping ${plural(res.stopping, 'hook', 'hooks')}` : done })
     return true
   }
   return { write, error, setError, saving: locks.has(LOCK) }
@@ -76,11 +81,11 @@ export function ResourcesSection({ ctx, resources }: { ctx: PluginContext; resou
     const name = d.name.trim()
     const others = othersOf(resources, d)
     if (Object.hasOwn(others, name)) setError({ field: 'name', message: `Another resource is named ${name}.` })
-    else finish(write({ resources: { ...others, [name]: draftSlots(d) } }, `Saved ${name}`))
+    else finish(write({ resources: { ...others, [name]: draftSlots(d) }, ...(d.stop && removedBusy(d, usage(d)).length > 0 ? { stop: true } : {}) }, `Saved ${name}`))
   }
-  const usage = (d: ResourceDraft) => resources.items.find(r => r.name === d.original)
+  function usage(d: ResourceDraft) { return resources?.items.find(r => r.name === d.original) }
   const form = (d: ResourceDraft): ReactNode => <ResourceForm key="form" d={d} usage={usage(d)} hints={resources} onChange={next => { setDraft(next); setError(null) }} error={error} saving={saving}
-    onSubmit={e => save(e, d)} onCancel={() => open(null)} onRemove={() => finish(write({ resources: othersOf(resources, d) }, `Removed ${d.original ?? ''}`))} />
+    onSubmit={e => save(e, d)} onCancel={() => open(null)} onRemove={stop => finish(write({ resources: othersOf(resources, d), ...(stop ? { stop: true } : {}) }, `Removed ${d.original ?? ''}`))} />
   const toggle = () => { void write({ tab: !resources.tab }, resources.tab ? 'Resources tab hidden' : 'Resources tab shown') }
   return <Section id="fc2-pr-h" title="Shared resources" aside={<TabSwitch on={resources.tab} saving={saving} onToggle={toggle} />}>
     <p key="n" className="fc2-help">{'Hooks that claim a resource take turns for its slots across every Workstream on this host. Only the host owner can change them.'}</p>

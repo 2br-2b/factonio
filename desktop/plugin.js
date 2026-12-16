@@ -911,6 +911,12 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-res-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 .fc2-res-grid .fc2-in { width: 104px; }
 .fc2-res-formbar { padding-top: 10px; border-top: 1px solid var(--fc2-line); }
+.fc2-res-busy { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--fc2-warn) 45%, var(--fc2-line)); border-radius: var(--fc2-r2); background: color-mix(in srgb, var(--fc2-warn) 7%, transparent); }
+.fc2-res-busy legend { float: left; width: 100%; margin-bottom: 2px; padding: 0; color: var(--fc2-fg-0); }
+.fc2-res-choice { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.fc2-res-choice input { margin-top: 3px; accent-color: var(--ui-accent); }
+.fc2-res-choice > span { display: flex; flex-direction: column; gap: 2px; }
+.fc2-res-choice-t { color: var(--fc2-fg-0); }
 .fc2-res-grow { flex: 1 1 160px; min-width: 0; }
 .fc2-res-remove { color: color-mix(in srgb, var(--fc2-bad) 72%, var(--fc2-fg-0)); }
 @container (max-width: 520px) {
@@ -929,6 +935,7 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-res-detail h4 { margin: 8px 0 0; }
 .fc2-res-slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
 .fc2-res-slot { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--fc2-line); border-radius: var(--fc2-r2); }
+.fc2-res-slot[data-busy="retiring"] { border-style: dashed; border-color: color-mix(in srgb, var(--fc2-warn) 55%, var(--fc2-line)); }
 .fc2-res-slot[data-busy="true"] { border-color: color-mix(in srgb, var(--fc2-ok) 55%, var(--fc2-line)); background: color-mix(in srgb, var(--fc2-ok) 6%, transparent); }
 .fc2-res-user { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fc2-res-queue { display: flex; flex-direction: column; gap: 6px; margin: 0; padding-left: 20px; }
@@ -5312,6 +5319,32 @@ function ResourceDetail({ r }) {
           ]
         }, s.label))
       }, "s"),
+      r.retiring.length === 0 ? null : [
+        /* @__PURE__ */ jsx21("h4", {
+          className: "fc2-label",
+          children: "Removed slots still in use"
+        }, "rh"),
+        /* @__PURE__ */ jsx21("ul", {
+          className: "fc2-res-slots",
+          "aria-label": `${r.name} removed slots`,
+          children: r.retiring.map((s) => /* @__PURE__ */ jsxs17("li", {
+            className: "fc2-res-slot",
+            "data-busy": "retiring",
+            children: [
+              /* @__PURE__ */ jsx21("code", {
+                className: "fc2-mono fc2-res-name",
+                children: s.label
+              }, "l"),
+              s.holder === null ? /* @__PURE__ */ jsx21("span", {
+                className: "fc2-help",
+                children: "Finishing"
+              }, "f") : /* @__PURE__ */ jsx21(User, {
+                u: s.holder
+              }, "u")
+            ]
+          }, s.label))
+        }, "r")
+      ],
       /* @__PURE__ */ jsx21("h4", {
         className: "fc2-label",
         children: "Waiting, first in first served"
@@ -5560,7 +5593,7 @@ function draftSlots(d) {
     return slotNumbers(d).map((n, i) => (d.named[i] ?? "").trim() || n);
   return WHOLE.test(d.start.trim()) ? countUp(d.start.trim(), d.count) : Array(d.count).fill("");
 }
-var newDraft2 = () => ({ original: null, name: "", count: 1, naming: "numbered", start: "0", named: [] });
+var newDraft2 = () => ({ original: null, name: "", count: 1, naming: "numbered", start: "0", named: [], stop: false });
 function isNumbered(slots) {
   const first = slots[0] ?? "";
   const run = WHOLE.test(first) ? countUp(first, slots.length) : [];
@@ -5569,7 +5602,11 @@ function isNumbered(slots) {
 function draftOf(name, slots) {
   const first = slots[0] ?? "";
   const numbered = isNumbered(slots);
-  return { original: name, name, count: slots.length, naming: numbered ? "numbered" : "named", start: numbered ? first : "0", named: numbered ? [] : slots };
+  return { original: name, name, count: slots.length, naming: numbered ? "numbered" : "named", start: numbered ? first : "0", named: numbered ? [] : slots, stop: false };
+}
+function removedBusy(d, usage) {
+  const kept = new Set(draftSlots(d));
+  return (usage?.busy ?? []).filter((label) => !kept.has(label));
 }
 function missingPart(d) {
   if (d.name.trim() === "")
@@ -5749,7 +5786,8 @@ function EnvLine({ d }) {
   });
 }
 function ConfirmRemove({ name, usage, saving, onKeep, onRemove }) {
-  const busy = usage === undefined || usage.in_use + usage.queued === 0 ? "" : ` ${usage.in_use} in use and ${usage.queued} waiting.`;
+  const inUse = usage?.in_use ?? 0;
+  const busy = usage === undefined || inUse + usage.queued === 0 ? "" : ` ${inUse} in use and ${usage.queued} waiting.`;
   return /* @__PURE__ */ jsxs20("div", {
     className: "fc2-res-actions fc2-res-formbar",
     role: "group",
@@ -5766,14 +5804,70 @@ function ConfirmRemove({ name, usage, saving, onKeep, onRemove }) {
         onClick: onKeep,
         children: "Keep"
       }, "k"),
-      /* @__PURE__ */ jsx25("button", {
+      inUse === 0 ? /* @__PURE__ */ jsx25("button", {
         type: "button",
         className: "fc2-btn fc2-btn--sm fc2-res-remove",
         "data-action": "confirm-remove",
         disabled: saving,
-        onClick: onRemove,
+        onClick: () => onRemove(false),
         children: "Remove"
-      }, "r")
+      }, "r") : [
+        /* @__PURE__ */ jsx25("button", {
+          type: "button",
+          className: "fc2-btn fc2-btn--sm",
+          "data-action": "confirm-remove",
+          disabled: saving,
+          onClick: () => onRemove(false),
+          children: inUse === 1 ? "Remove when it finishes" : "Remove when they finish"
+        }, "r"),
+        /* @__PURE__ */ jsx25("button", {
+          type: "button",
+          className: "fc2-btn fc2-btn--sm fc2-res-remove",
+          "data-action": "confirm-remove-stop",
+          disabled: saving,
+          onClick: () => onRemove(true),
+          children: inUse === 1 ? "Remove and requeue it" : "Remove and requeue them"
+        }, "s")
+      ]
+    ]
+  });
+}
+function RemovedBusy({ d, labels, onChange }) {
+  const n = labels.length;
+  const them = n === 1 ? "it" : "them";
+  const option = (stop, title, detail) => /* @__PURE__ */ jsxs20("label", {
+    className: "fc2-res-choice",
+    children: [
+      /* @__PURE__ */ jsx25("input", {
+        type: "radio",
+        name: "removed-busy",
+        checked: d.stop === stop,
+        onChange: () => onChange({ ...d, stop })
+      }, "i"),
+      /* @__PURE__ */ jsxs20("span", {
+        children: [
+          /* @__PURE__ */ jsx25("span", {
+            className: "fc2-res-choice-t",
+            children: title
+          }, "a"),
+          /* @__PURE__ */ jsx25("span", {
+            className: "fc2-help",
+            children: detail
+          }, "b")
+        ]
+      }, "t")
+    ]
+  }, String(stop));
+  return /* @__PURE__ */ jsxs20("fieldset", {
+    className: "fc2-res-busy",
+    "data-removed-busy": labels.join(","),
+    children: [
+      /* @__PURE__ */ jsx25("legend", {
+        className: "fc2-label",
+        children: `${n === 1 ? "A hook is" : `${n} hooks are`} using ${n === 1 ? "a slot" : "slots"} this change removes (${labels.join(", ")})`
+      }, "l"),
+      option(false, `Let ${them} finish`, `${n === 1 ? "It keeps its slot" : "They keep their slots"} until ${n === 1 ? "its hook ends" : "their hooks end"}. Meanwhile at most ${d.count} ${d.count === 1 ? "slot is" : "slots are"} in use.`),
+      option(true, `Stop ${them} now`, `${n === 1 ? "Its hook goes" : "Their hooks go"} back in the queue at the front and ${n === 1 ? "runs" : "run"} again from the start.`)
     ]
   });
 }
@@ -5892,6 +5986,7 @@ function NameField({ d, hint, error, onChange }) {
   });
 }
 function ResourceForm({ d, usage, hints, onChange, error, saving, onSubmit, onCancel, onRemove }) {
+  const removed = removedBusy(d, usage);
   const onKeyDown = (e) => {
     if (e.key === "Escape" && !saving) {
       e.preventDefault();
@@ -5925,6 +6020,11 @@ function ResourceForm({ d, usage, hints, onChange, error, saving, onSubmit, onCa
       /* @__PURE__ */ jsx25(EnvLine, {
         d
       }, "env"),
+      removed.length === 0 ? null : /* @__PURE__ */ jsx25(RemovedBusy, {
+        d,
+        labels: removed,
+        onChange
+      }, "busy"),
       error?.field === "form" ? /* @__PURE__ */ jsx25("p", {
         className: "fc2-err",
         role: "alert",
@@ -5945,7 +6045,9 @@ function ResourceForm({ d, usage, hints, onChange, error, saving, onSubmit, onCa
 import { jsx as jsx26, jsxs as jsxs21 } from "react/jsx-runtime";
 var LOCK = "host";
 var RESOURCES_HREF = pageHref({ tab: "resources" });
+var plural2 = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function ResourceRow({ r, onEdit }) {
+  const retiring = r.busy.filter((label) => !r.slots.includes(label)).length;
   return /* @__PURE__ */ jsxs21("li", {
     className: "fc2-res-row",
     "data-resource": r.name,
@@ -5966,7 +6068,12 @@ function ResourceRow({ r, onEdit }) {
             className: "fc2-tone",
             "data-tone": "warn",
             children: ` · ${r.queued} waiting`
-          }, "q") : null
+          }, "q") : null,
+          retiring > 0 ? /* @__PURE__ */ jsx26("span", {
+            className: "fc2-tone",
+            "data-tone": "warn",
+            children: ` · ${plural2(retiring, "removed slot", "removed slots")} finishing`
+          }, "r") : null
         ]
       }, "u"),
       /* @__PURE__ */ jsx26("button", {
@@ -6021,8 +6128,9 @@ function useResourcesWrite(ctx) {
     if (!locks.claim(LOCK))
       return false;
     setError(null);
+    let res;
     try {
-      await putResources(ctx, body);
+      res = await putResources(ctx, body);
     } catch (err) {
       setError({ field: "form", message: parseV2Error(err).message });
       return false;
@@ -6033,7 +6141,7 @@ function useResourcesWrite(ctx) {
       client.invalidateQueries({ queryKey: v2Key(key) }).catch(() => {
         return;
       });
-    host.notify({ kind: "success", message: done });
+    host.notify({ kind: "success", message: res.stopping > 0 ? `${done}; stopping ${plural2(res.stopping, "hook", "hooks")}` : done });
     return true;
   };
   return { write, error, setError, saving: locks.has(LOCK) };
@@ -6060,9 +6168,11 @@ function ResourcesSection({ ctx, resources }) {
     if (Object.hasOwn(others, name))
       setError({ field: "name", message: `Another resource is named ${name}.` });
     else
-      finish(write({ resources: { ...others, [name]: draftSlots(d) } }, `Saved ${name}`));
+      finish(write({ resources: { ...others, [name]: draftSlots(d) }, ...d.stop && removedBusy(d, usage(d)).length > 0 ? { stop: true } : {} }, `Saved ${name}`));
   };
-  const usage = (d) => resources.items.find((r) => r.name === d.original);
+  function usage(d) {
+    return resources?.items.find((r) => r.name === d.original);
+  }
   const form = (d) => /* @__PURE__ */ jsx26(ResourceForm, {
     d,
     usage: usage(d),
@@ -6075,7 +6185,7 @@ function ResourcesSection({ ctx, resources }) {
     saving,
     onSubmit: (e) => save(e, d),
     onCancel: () => open(null),
-    onRemove: () => finish(write({ resources: othersOf(resources, d) }, `Removed ${d.original ?? ""}`))
+    onRemove: (stop) => finish(write({ resources: othersOf(resources, d), ...stop ? { stop: true } : {} }, `Removed ${d.original ?? ""}`))
   }, "form");
   const toggle = () => {
     write({ tab: !resources.tab }, resources.tab ? "Resources tab hidden" : "Resources tab shown");

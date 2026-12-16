@@ -17,6 +17,8 @@ export interface ResourceDraft {
   readonly naming: Naming
   readonly start: string
   readonly named: readonly string[]
+  /** Stop the hooks on slots this edit removes now, instead of letting them finish first. */
+  readonly stop: boolean
 }
 
 /** Which field the section's error belongs to: the name it found taken, else the whole form. */
@@ -42,7 +44,7 @@ export function draftSlots(d: ResourceDraft): readonly string[] {
   return WHOLE.test(d.start.trim()) ? countUp(d.start.trim(), d.count) : Array<string>(d.count).fill('')
 }
 
-export const newDraft = (): ResourceDraft => ({ original: null, name: '', count: 1, naming: 'numbered', start: '0', named: [] })
+export const newDraft = (): ResourceDraft => ({ original: null, name: '', count: 1, naming: 'numbered', start: '0', named: [], stop: false })
 
 /** True when the slots count up by one from a whole number (`0, 1, 2`, `10001, 10002`). */
 export function isNumbered(slots: readonly string[]): boolean {
@@ -55,7 +57,13 @@ export function isNumbered(slots: readonly string[]): boolean {
 export function draftOf(name: string, slots: readonly string[]): ResourceDraft {
   const first = slots[0] ?? ''
   const numbered = isNumbered(slots)
-  return { original: name, name, count: slots.length, naming: numbered ? 'numbered' : 'named', start: numbered ? first : '0', named: numbered ? [] : slots }
+  return { original: name, name, count: slots.length, naming: numbered ? 'numbered' : 'named', start: numbered ? first : '0', named: numbered ? [] : slots, stop: false }
+}
+
+/** Slots in use right now that the draft no longer has: their hooks finish first, or stop when the owner asks. */
+export function removedBusy(d: ResourceDraft, usage: SharedResourceV2 | undefined): string[] {
+  const kept = new Set(draftSlots(d))
+  return (usage?.busy ?? []).filter(label => !kept.has(label))
 }
 
 /** Why Create or Save is off, or null when the draft can be sent. */
@@ -126,16 +134,35 @@ function EnvLine({ d }: { d: ResourceDraft }) {
     <code className="fc2-mono">{`FACTONIO_RESOURCE_${name.toUpperCase()}`}</code>{' set to the slot it holds, for example '}<code className="fc2-mono">{first}</code>{'.'}</p>
 }
 
-function ConfirmRemove({ name, usage, saving, onKeep, onRemove }: { name: string; usage: SharedResourceV2 | undefined; saving: boolean; onKeep: () => void; onRemove: () => void }) {
-  const busy = usage === undefined || usage.in_use + usage.queued === 0 ? '' : ` ${usage.in_use} in use and ${usage.queued} waiting.`
+function ConfirmRemove({ name, usage, saving, onKeep, onRemove }: { name: string; usage: SharedResourceV2 | undefined; saving: boolean; onKeep: () => void; onRemove: (stop: boolean) => void }) {
+  const inUse = usage?.in_use ?? 0
+  const busy = usage === undefined || inUse + usage.queued === 0 ? '' : ` ${inUse} in use and ${usage.queued} waiting.`
   return <div className="fc2-res-actions fc2-res-formbar" role="group" aria-label="Confirm removal">
     <span key="q" className="fc2-res-grow">{`Remove ${name}?${busy} Hooks that claim it will wait until it is added back.`}</span>
     <button key="k" type="button" className="fc2-btn fc2-btn--sm" data-action="keep-resource" onClick={onKeep}>{'Keep'}</button>
-    <button key="r" type="button" className="fc2-btn fc2-btn--sm fc2-res-remove" data-action="confirm-remove" disabled={saving} onClick={onRemove}>{'Remove'}</button>
+    {inUse === 0
+      ? <button key="r" type="button" className="fc2-btn fc2-btn--sm fc2-res-remove" data-action="confirm-remove" disabled={saving} onClick={() => onRemove(false)}>{'Remove'}</button>
+      : [<button key="r" type="button" className="fc2-btn fc2-btn--sm" data-action="confirm-remove" disabled={saving} onClick={() => onRemove(false)}>{inUse === 1 ? 'Remove when it finishes' : 'Remove when they finish'}</button>,
+        <button key="s" type="button" className="fc2-btn fc2-btn--sm fc2-res-remove" data-action="confirm-remove-stop" disabled={saving} onClick={() => onRemove(true)}>{inUse === 1 ? 'Remove and requeue it' : 'Remove and requeue them'}</button>]}
   </div>
 }
 
-function FormBar({ d, usage, saving, onCancel, onRemove }: { d: ResourceDraft; usage: SharedResourceV2 | undefined; saving: boolean; onCancel: () => void; onRemove: () => void }) {
+/** The choice for slots in use that the edit removes: let their hooks finish first (default), or stop them now. */
+function RemovedBusy({ d, labels, onChange }: { d: ResourceDraft; labels: readonly string[]; onChange: Edit }) {
+  const n = labels.length
+  const them = n === 1 ? 'it' : 'them'
+  const option = (stop: boolean, title: string, detail: string) => <label key={String(stop)} className="fc2-res-choice">
+    <input key="i" type="radio" name="removed-busy" checked={d.stop === stop} onChange={() => onChange({ ...d, stop })} />
+    <span key="t"><span key="a" className="fc2-res-choice-t">{title}</span><span key="b" className="fc2-help">{detail}</span></span>
+  </label>
+  return <fieldset className="fc2-res-busy" data-removed-busy={labels.join(',')}>
+    <legend key="l" className="fc2-label">{`${n === 1 ? 'A hook is' : `${n} hooks are`} using ${n === 1 ? 'a slot' : 'slots'} this change removes (${labels.join(', ')})`}</legend>
+    {option(false, `Let ${them} finish`, `${n === 1 ? 'It keeps its slot' : 'They keep their slots'} until ${n === 1 ? 'its hook ends' : 'their hooks end'}. Meanwhile at most ${d.count} ${d.count === 1 ? 'slot is' : 'slots are'} in use.`)}
+    {option(true, `Stop ${them} now`, `${n === 1 ? 'Its hook goes' : 'Their hooks go'} back in the queue at the front and ${n === 1 ? 'runs' : 'run'} again from the start.`)}
+  </fieldset>
+}
+
+function FormBar({ d, usage, saving, onCancel, onRemove }: { d: ResourceDraft; usage: SharedResourceV2 | undefined; saving: boolean; onCancel: () => void; onRemove: (stop: boolean) => void }) {
   const [confirming, setConfirming] = useState(false)
   const missing = missingPart(d)
   if (confirming) return <ConfirmRemove name={d.original ?? ''} usage={usage} saving={saving} onKeep={() => setConfirming(false)} onRemove={onRemove} />
@@ -171,14 +198,16 @@ function NameField({ d, hint, error, onChange }: { d: ResourceDraft; hint: strin
 export function ResourceForm({ d, usage, hints, onChange, error, saving, onSubmit, onCancel, onRemove }: {
   d: ResourceDraft; usage: SharedResourceV2 | undefined; hints: Pick<ResourcesPolicyV2, 'name_hint' | 'slot_hint'>; onChange: Edit
   error: { field: ErrorField; message: string } | null; saving: boolean
-  onSubmit: (e: FormEvent<HTMLFormElement>) => void; onCancel: () => void; onRemove: () => void
+  onSubmit: (e: FormEvent<HTMLFormElement>) => void; onCancel: () => void; onRemove: (stop: boolean) => void
 }) {
+  const removed = removedBusy(d, usage)
   const onKeyDown = (e: KeyboardEvent<HTMLFormElement>) => { if (e.key === 'Escape' && !saving) { e.preventDefault(); onCancel() } }
   return <form className="fc2-res-form" data-resources-editor="true" aria-labelledby="fc2-res-form-h" aria-busy={saving ? 'true' : 'false'} noValidate onSubmit={onSubmit} onKeyDown={onKeyDown}>
     <FormHead key="h" d={d} usage={usage} />
     <NameField key="n" d={d} hint={hints.name_hint} error={error?.field === 'name' ? error.message : null} onChange={onChange} />
     <Slots key="s" d={d} onChange={onChange} hint={hints.slot_hint} />
     <EnvLine key="env" d={d} />
+    {removed.length === 0 ? null : <RemovedBusy key="busy" d={d} labels={removed} onChange={onChange} />}
     {error?.field === 'form' ? <p key="e" className="fc2-err" role="alert">{error.message}</p> : null}
     <FormBar key="bar" d={d} usage={usage} saving={saving} onCancel={onCancel} onRemove={onRemove} />
   </form>

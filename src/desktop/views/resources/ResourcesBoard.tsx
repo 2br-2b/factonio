@@ -44,6 +44,14 @@ function ResourceDetail({ r }: { r: ResourceBoardItemV2 }) {
         {s.holder === null ? <span key="f" className="fc2-help">{'Free'}</span> : <User key="u" u={s.holder} />}
       </li>)}
     </ul>
+    {r.retiring.length === 0 ? null : [
+      <h4 key="rh" className="fc2-label">{'Removed slots still in use'}</h4>,
+      <ul key="r" className="fc2-res-slots" aria-label={`${r.name} removed slots`}>
+        {r.retiring.map(s => <li key={s.label} className="fc2-res-slot" data-busy="retiring">
+          <code key="l" className="fc2-mono fc2-res-name">{s.label}</code>
+          {s.holder === null ? <span key="f" className="fc2-help">{'Finishing'}</span> : <User key="u" u={s.holder} />}
+        </li>)}
+      </ul>]}
     <h4 key="qh" className="fc2-label">{'Waiting, first in first served'}</h4>
     {r.queue.length === 0
       ? <p key="qn" className="fc2-help">{'Nobody is waiting.'}</p>

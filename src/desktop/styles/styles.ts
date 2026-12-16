@@ -513,6 +513,12 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-res-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 .fc2-res-grid .fc2-in { width: 104px; }
 .fc2-res-formbar { padding-top: 10px; border-top: 1px solid var(--fc2-line); }
+.fc2-res-busy { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--fc2-warn) 45%, var(--fc2-line)); border-radius: var(--fc2-r2); background: color-mix(in srgb, var(--fc2-warn) 7%, transparent); }
+.fc2-res-busy legend { float: left; width: 100%; margin-bottom: 2px; padding: 0; color: var(--fc2-fg-0); }
+.fc2-res-choice { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.fc2-res-choice input { margin-top: 3px; accent-color: var(--ui-accent); }
+.fc2-res-choice > span { display: flex; flex-direction: column; gap: 2px; }
+.fc2-res-choice-t { color: var(--fc2-fg-0); }
 .fc2-res-grow { flex: 1 1 160px; min-width: 0; }
 .fc2-res-remove { color: color-mix(in srgb, var(--fc2-bad) 72%, var(--fc2-fg-0)); }
 @container (max-width: 520px) {
@@ -531,6 +537,7 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-res-detail h4 { margin: 8px 0 0; }
 .fc2-res-slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
 .fc2-res-slot { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--fc2-line); border-radius: var(--fc2-r2); }
+.fc2-res-slot[data-busy="retiring"] { border-style: dashed; border-color: color-mix(in srgb, var(--fc2-warn) 55%, var(--fc2-line)); }
 .fc2-res-slot[data-busy="true"] { border-color: color-mix(in srgb, var(--fc2-ok) 55%, var(--fc2-line)); background: color-mix(in srgb, var(--fc2-ok) 6%, transparent); }
 .fc2-res-user { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fc2-res-queue { display: flex; flex-direction: column; gap: 6px; margin: 0; padding-left: 20px; }

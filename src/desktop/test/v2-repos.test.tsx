@@ -764,9 +764,9 @@ describe('Factory policy & Doctor (GET /v2/policy)', () => {
 const NAME_HINT = 'Letters, digits and _, starting with a letter. Names may not differ only by case.'
 const SLOT_HINT = 'Slot names are unique and contain no spaces or commas.'
 const RESOURCES: PolicyResponse['resources'] = { tab: false, name_hint: NAME_HINT, slot_hint: SLOT_HINT, error: null, items: [
-  { name: 'browser', slots: ['0'], in_use: 1, queued: 2 },
-  { name: 'port', slots: ['10001', '10002'], in_use: 0, queued: 0 },
-  { name: 'display', slots: [':1', ':2'], in_use: 0, queued: 0 },
+  { name: 'browser', slots: ['0'], in_use: 1, queued: 2, busy: ['0'] },
+  { name: 'port', slots: ['10001', '10002'], in_use: 0, queued: 0, busy: [] },
+  { name: 'display', slots: [':1', ':2'], in_use: 0, queued: 0, busy: [] },
 ] }
 
 function openResources(rest?: RestHandler, resources: PolicyResponse['resources'] = RESOURCES) {
@@ -808,7 +808,7 @@ async function saveResources(m: { render: () => unknown }): Promise<unknown> {
   ;(resForm(m.render()).props['onSubmit'] as (e: unknown) => void)(makeEvent())
   return settle(m)
 }
-const saved = { ok: true, resources: RESOURCES }
+const saved = { ok: true, resources: RESOURCES, stopping: 0 }
 
 describe('Shared resources (owner capacity)', () => {
   test('lists each resource with its slot names and live use under one line of help; no form until Add or Edit', () => {
@@ -867,7 +867,7 @@ describe('Shared resources (owner capacity)', () => {
     await saveResources(m)
     edit(m, 'browser')
     tree = press(m, 'remove-resource')
-    expect(normText(get(resForm(tree), byAttr('aria-label', 'Confirm removal')))).toBe('Remove browser? 1 in use and 2 waiting. Hooks that claim it will wait until it is added back. Keep Remove')
+    expect(normText(get(resForm(tree), byAttr('aria-label', 'Confirm removal')))).toBe('Remove browser? 1 in use and 2 waiting. Hooks that claim it will wait until it is added back. Keep Remove when it finishes Remove and requeue it')
     tree = press(m, 'keep-resource')
     expect(find(resForm(tree), byAttr('aria-label', 'Confirm removal'))).toBeNull()
     press(m, 'remove-resource')
@@ -922,10 +922,41 @@ describe('Shared resources (owner capacity)', () => {
     expect([resInput(tree, 'name').props['value'], env.notifications]).toEqual(['IP Port', []])
   })
 
+  test('shrinking below the slots in use asks whether their hooks finish first or stop now', async () => {
+    const busy = { ...RESOURCES, items: [{ name: 'port', slots: ['10001', '10002', '10003'], in_use: 2, queued: 0, busy: ['10001', '10003'] }] }
+    const m = openResources(() => ({ ok: true, resources: busy, stopping: 1 }), busy)
+    let tree = edit(m, 'port')
+    expect(find(resForm(tree), byAttr('data-removed-busy', '10003'))).toBeNull()
+    tree = press(m, 'fewer-slots')
+    const box = get(resForm(tree), byAttr('data-removed-busy', '10003'))
+    expect(normText(box)).toBe('A hook is using a slot this change removes (10003) Let it finish It keeps its slot until its hook ends. Meanwhile at most 2 slots are in use. Stop it now Its hook goes back in the queue at the front and runs again from the start.')
+    const radios = () => findAll(get(resForm(m.render()), byAttr('data-removed-busy', '10003')), n => n.type === 'input').map(h => h.node)
+    expect(radios().map(r => r.props['checked'])).toEqual([true, false])
+    ;(must(radios()[1], 'stop radio').props['onChange'] as () => void)()
+    expect(radios().map(r => r.props['checked'])).toEqual([false, true])
+    await saveResources(m)
+    expect(restLog(m).map(r => r.body)).toEqual([{ resources: { port: ['10001', '10002'] }, stop: true, confirmed: true }])
+    expect(env.notifications).toEqual([{ kind: 'success', message: 'Saved port; stopping 1 hook' }])
+    tree = openResources(undefined, { ...busy, items: [{ name: 'port', slots: ['10001'], in_use: 2, queued: 0, busy: ['10001', '10003'] }] }).tree()
+    expect(normText(get(resSection(tree), byAttr('data-resource', 'port')))).toContain('2 of 1 in use · 1 removed slot finishing')
+  })
+
+  test('removing a resource in use can stop its hooks', async () => {
+    const m = openResources(() => saved)
+    edit(m, 'browser')
+    press(m, 'remove-resource')
+    press(m, 'confirm-remove-stop')
+    await settle(m)
+    expect(restLog(m).map(r => r.body)).toEqual([{ resources: { port: ['10001', '10002'], display: [':1', ':2'] }, stop: true, confirmed: true }])
+    edit(m, 'port')
+    const tree = press(m, 'remove-resource')
+    expect(normText(get(resForm(tree), byAttr('aria-label', 'Confirm removal')))).toBe('Remove port? Hooks that claim it will wait until it is added back. Keep Remove')
+  })
+
   test('a long numbered run collapses to its first slots and the last, in the rows and the form; named slots never do', () => {
     const many = Array.from({ length: 40 }, (_, i) => String(10001 + i))
     const names = Array.from({ length: 8 }, (_, i) => `:${i + 1}`)
-    const m = openResources(undefined, { ...RESOURCES, items: [{ name: 'port', slots: many, in_use: 0, queued: 0 }, { name: 'display', slots: names, in_use: 0, queued: 0 }] })
+    const m = openResources(undefined, { ...RESOURCES, items: [{ name: 'port', slots: many, in_use: 0, queued: 0, busy: [] }, { name: 'display', slots: names, in_use: 0, queued: 0, busy: [] }] })
     const rowChips = (name: string) => findAll(get(m.render(), byAttr('data-resource', name)), n => hasCls('fc2-chip')(n) || hasCls('fc2-res-gap')(n)).map(h => normText(h.node))
     expect(rowChips('port')).toEqual(['10001', '10002', '10003', '… 36 more …', '10040'])
     expect(rowChips('display')).toEqual(names)
@@ -967,8 +998,8 @@ describe('Resources tab (GET /v2/resources)', () => {
   const now = Date.now() / 1000
   const user = (card_id: string | null, title: string, workstream: string, minutes: number) => ({ card_id, title, workstream, hook: 'e2e', repo: 'acme/web', since: now - minutes * 60 })
   const BOARD = { tab: true, error: null, items: [
-    { name: 'browser', slots: [{ label: '0', holder: user('t_1', 'Build: checkout', 'checkout', 3) }], queue: [{ ...user('t_2', '', '', 1), needed: 1 }, { ...user(null, '', '', 0), needed: 2 }] },
-    { name: 'port', slots: [{ label: '10001', holder: null }], queue: [] },
+    { name: 'browser', slots: [{ label: '0', holder: user('t_1', 'Build: checkout', 'checkout', 3) }], queue: [{ ...user('t_2', '', '', 1), needed: 1 }, { ...user(null, '', '', 0), needed: 2 }], retiring: [{ label: '1', holder: user('t_3', 'Verify: search', 'search', 9) }] },
+    { name: 'port', slots: [{ label: '10001', holder: null }], retiring: [], queue: [] },
   ] }
   function openTab(board: unknown) {
     answer({ resources: ok(board) })
@@ -995,6 +1026,7 @@ describe('Resources tab (GET /v2/resources)', () => {
     expect(findAll(get(detail, n => n.type === 'ol'), n => n.type === 'li').map(h => normText(h.node))).toEqual([
       't_2 acme/web · hook e2e · 1m ago', 'A hook run outside a Card acme/web · hook e2e · just now needs 2 slots',
     ])
+    expect(findAll(get(detail, byAttr('aria-label', 'browser removed slots')), n => n.type === 'li').map(h => normText(h.node))).toEqual(['1 Verify: search acme/web · hook e2e · 9m ago'])
     click(tree, get(tree, byAttr('data-resource', 'port')))
     tree = m.tree()
     expect(normText(get(get(tree, byAttr('data-resource-detail', 'port')), hasCls('fc2-res-slot')))).toBe('10001 Free')
