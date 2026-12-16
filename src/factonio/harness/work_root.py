@@ -27,6 +27,8 @@ from typing import Callable, NamedTuple, Optional
 
 from ..config.config import PLUGIN_ID, get_root_hermes_home_path
 from ..foundation.vocabulary import WORK_ROOT_WARNING as WORK_ROOT_WARNING
+from .checked_directory import Ident, open_checked_dir, owned_dir
+
 LOCK_SUFFIX = ".lock"
 _ALLOC_ATTEMPTS = 3
 SLOT_COUNT = 8
@@ -199,25 +201,11 @@ def slot_key_name(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
-_DIR_OPEN = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-Ident = tuple[int, int]
-
-
-def _owned_dir(st: os.stat_result, forbidden_bits: int, ident: Optional[Ident], need: int = 0) -> bool:
-    """Whether ``st`` is a real directory owned by the current uid, with none of ``forbidden_bits``, all of ``need``
-    and (when given) the ``(st_dev, st_ino)`` identity ``ident``."""
-    return (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & forbidden_bits
-            and st.st_mode & need == need and ident in (None, (st.st_dev, st.st_ino)))
-
-
 def _open_dir_at(parent_fd: Optional[int], name: str | Path, forbidden_bits: int, ident: Optional[Ident],
                  need: int = 0) -> int:
-    """``name`` (relative to ``parent_fd``) opened ``O_DIRECTORY | O_NOFOLLOW``; `OSError` unless `_owned_dir`."""
-    fd = os.open(name, _DIR_OPEN, dir_fd=parent_fd)
-    if _owned_dir(os.fstat(fd), forbidden_bits, ident, need):
-        return fd
-    os.close(fd)
-    raise PermissionError(f"unusable throwaway checkout slot component: {os.path.basename(name)}")
+    """`open_checked_dir` of ``name`` (relative to ``parent_fd``) with this store's error text."""
+    return open_checked_dir(parent_fd, name, forbidden_bits, ident, need,
+                            f"unusable throwaway checkout slot component: {os.path.basename(name)}")
 
 
 def _open_chain(top: Path, names: tuple[str, ...], idents: tuple[Ident, ...] = (),
@@ -247,20 +235,20 @@ def _open_chain(top: Path, names: tuple[str, ...], idents: tuple[Ident, ...] = (
 
 
 def _owner_rwx_at(parent_fd: int, name: str, forbidden_bits: int, ident: Optional[Ident]) -> Optional[Ident]:
-    """``chmod 0700`` the real owned directory ``name`` of ``parent_fd`` (`_owned_dir`) WITHOUT needing read access
+    """``chmod 0700`` the real owned directory ``name`` of ``parent_fd`` (`owned_dir`) WITHOUT needing read access
     to it first (``O_PATH`` on Linux, else a ``dir_fd`` `os.lstat` + ``follow_symlinks=False`` chmod); its identity,
     or None (nothing changed) for a symlink or any other entry."""
     o_path = getattr(os, "O_PATH", 0)
     if not o_path:
         st = os.lstat(name, dir_fd=parent_fd)
-        if not _owned_dir(st, forbidden_bits, ident):
+        if not owned_dir(st, forbidden_bits, ident):
             return None
         os.chmod(name, 0o700, dir_fd=parent_fd, follow_symlinks=False)
         return st.st_dev, st.st_ino
     fd = os.open(name, o_path | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
     try:
         st = os.fstat(fd)
-        if not _owned_dir(st, forbidden_bits, ident):
+        if not owned_dir(st, forbidden_bits, ident):
             return None
         os.chmod(f"/proc/self/fd/{fd}", 0o700)
         return st.st_dev, st.st_ino

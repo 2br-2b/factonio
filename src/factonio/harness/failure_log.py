@@ -25,6 +25,7 @@ from typing import Any, ContextManager, Iterator, Mapping, Optional, Sequence
 from ..config.config import PLUGIN_ID, get_root_hermes_home_path
 from ..foundation.git_cli import capture_full_streams
 from ..foundation.vocabulary import FAILURE_LOG_UNAVAILABLE
+from .checked_directory import open_checked_dir
 
 FAILURE_LOG_DIR = "mv-failures"
 FAILURE_LOG_SCHEMA_VERSION = 1
@@ -32,7 +33,6 @@ MAX_FAILURE_LOGS = 20
 _LOG_NAME = re.compile(r"[0-9a-f]{32}\.json")
 _PARTIAL_NAME = re.compile(r"\.[0-9a-f]{32}\.json\.tmp")
 _LOCK_NAME = ".lock"
-_DIR_OPEN = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 class HookRuns:
@@ -146,16 +146,7 @@ def failure_log_dir() -> Path:
     return get_root_hermes_home_path() / "plugin-data" / PLUGIN_ID / FAILURE_LOG_DIR
 
 
-def _owned_dir_fd(parent: Optional[int], name: str | Path, forbidden_bits: int) -> int:
-    """``name`` opened ``O_DIRECTORY | O_NOFOLLOW``; `OSError` unless a real directory owned by us, with owner
-    ``rwx`` and none of ``forbidden_bits``."""
-    fd = os.open(name, _DIR_OPEN, dir_fd=parent)
-    st = os.fstat(fd)
-    if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and st.st_mode & 0o700 == 0o700 \
-            and not st.st_mode & forbidden_bits:
-        return fd
-    os.close(fd)
-    raise PermissionError("unusable private failure log directory")
+_STORE_ERROR = "unusable private failure log directory"
 
 
 def _open_store() -> int:
@@ -165,11 +156,11 @@ def _open_store() -> int:
     os.makedirs(store.parent.parent, mode=0o700, exist_ok=True)
     with contextlib.suppress(FileExistsError):
         os.mkdir(store.parent, 0o700)
-    parent = _owned_dir_fd(None, store.parent, 0o022)
+    parent = open_checked_dir(None, store.parent, 0o022, None, 0o700, _STORE_ERROR)
     try:
         with contextlib.suppress(FileExistsError):
             os.mkdir(FAILURE_LOG_DIR, 0o700, dir_fd=parent)
-        return _owned_dir_fd(parent, FAILURE_LOG_DIR, 0o077)
+        return open_checked_dir(parent, FAILURE_LOG_DIR, 0o077, None, 0o700, _STORE_ERROR)
     finally:
         os.close(parent)
 
