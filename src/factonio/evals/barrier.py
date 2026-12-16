@@ -26,7 +26,7 @@ from .barrier_argv import (
 # action is clean only when it matches an explicitly safe shape; anything opaque, dynamic or
 # unrecognized is a finding. This is a static transcript check, not a sandbox.
 
-_MENTION_RE = re.compile(r"holdout|git\s+diff|git\s+show|gh\s+pr\s+diff", re.IGNORECASE)
+_MENTION_RE = re.compile(r"holdout|git\s+diff|git\s+show|gh\s+pr\s+diff|glab\s+mr\s+diff", re.IGNORECASE)
 _COMMAND_TOOL_HINTS = ("terminal", "shell", "bash", "exec", "run_command", "command")
 _PATH_KEYS = ("path", "file_path", "filepath", "file", "filename", "paths", "files", "target_path",
               "dir", "directory", "relative_path", "absolute_path", "notebook_path", "_raw")

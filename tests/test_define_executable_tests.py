@@ -333,8 +333,8 @@ class TestSpawnImplementationRepro(unittest.TestCase):
         out = render_impl_verification_contract({"present": True, "verify_md": "/r/.factonio/verify.md"}, [], [])
         self.assertIn("```sh\nhermes factonio harness check . --json\nhermes factonio harness audit . --json\n```", out)
         for needle in ("validate-only", "neither needs owner approval",
-                       "run each declared hook's command and the repository's own build, test and lint commands "
-                       "directly in the worktree", "Never run `hermes factonio harness approve`: it is owner-only",
+                       "Each declared hook's command and the repository's own build, test and lint commands also "
+                       "pass when run directly in the worktree", "Never run `hermes factonio harness approve`: it is owner-only",
                        "Mechanical Verification runs the approved hooks after push"):
             self.assertIn(needle, out)
         for stale in ("--run-hooks", "--run-doctor", "isolated `HERMES_HOME`"):
@@ -630,7 +630,7 @@ class TestSkillContracts(unittest.TestCase):
         said = score_rubric_compliance(handoff, phase="define")  # a transcript claim is never evidence
         self.assertEqual((said["passed"], said["failed"], said["verdict"]), ([], [], "unknown"))
         delivered = score_rubric_compliance({"evidence": {"artifacts": {
-            "spec.md": handoff.removeprefix("Wrote spec.md: "), "holdout/s1.md": "Given an empty body the API returns 400."}}}, phase="define")
+            "spec.md": handoff.removeprefix("Wrote spec.md: "), "holdout/s1.md": "Given an empty body the API returns 400."}, "handoff": {"planned_units": 1}}}, phase="define")
         self.assertEqual((delivered["failed"], delivered["score"], delivered["verdict"]), ([], 1.0, "acceptable"))
         # Ritual labels alone cannot stand in for missing deliverables.
         ritual = ("Ran the Throughput Checkpoint, sketched 2 candidate shapes, binary-search hypothesis elimination, "

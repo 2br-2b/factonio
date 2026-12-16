@@ -94,7 +94,7 @@ Keep only the sections the change touches; each line should be something Build w
 
 ## User Path
 - <PLACE (entry)> → <what's shown> → [<Action>] → <where it leads / what changes>
-(Or: "Flow unchanged" with one line on why.)
+(Or: "Flow unchanged" and why.)
 
 ## Changed Interactions
 - <control>: <what it does, where it leads, confirmation if destructive>

@@ -273,6 +273,18 @@ def _gh(args: list[str], canon: str, cmd: str) -> list[Finding]:
     return _holdout_args(args, canon)
 
 
+# Read-only GitLab review commands, classified exactly like their GitHub equivalents; any other glab use fails closed.
+GLAB_AS_GH = {("mr", "diff"): ("pr", "diff"), ("mr", "view"): ("pr", "view"), ("mr", "list"): ("pr", "list"),
+              ("ci", "status"): ("pr", "checks"), ("ci", "list"): ("run", "list"), ("ci", "get"): ("run", "view")}
+
+
+def _glab(args: list[str], canon: str, cmd: str) -> list[Finding]:
+    gh = GLAB_AS_GH.get((args[0], args[1])) if len(args) > 1 else None
+    if gh is None:
+        return [fail(canon, cmd, f"glab {' '.join(args[:2])} is not allowlisted".rstrip())]
+    return _gh([*gh, *args[2:]], canon, cmd)
+
+
 def _hermes(args: list[str], canon: str, cmd: str) -> list[Finding]:
     if args[:1] != ["factonio"]:
         return [fail(canon, cmd, "only `hermes factonio ...` is allowlisted")]
@@ -559,7 +571,7 @@ def _viewer(prog: str, args: list[str], canon: str, cmd: str, workdir: Optional[
 
 TRUSTED_BIN_DIRS = frozenset({"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"})
 _ARGV_CHECKERS: dict[str, Callable[[list[str], str, str], list[Finding]]] = {
-    "git": _git, "gh": _gh, "hermes": _hermes, "node": _node,
+    "git": _git, "gh": _gh, "glab": _glab, "hermes": _hermes, "node": _node,
 }
 
 

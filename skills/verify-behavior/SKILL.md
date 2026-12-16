@@ -27,8 +27,8 @@ When the Card carries a `## Mechanical Verification Receipt` section (`d_<id>`) 
 
 ### 1. Prepare an Isolated Checkout of the PR
 
-1. Confirm `head_sha`: `factonio_change_gate(repo, change_id)`.
-2. In your scratch workspace, full clone (no `--depth`): `gh repo clone <owner/repo> app`, then `cd app && gh pr checkout <pr_number>`. If it fails: `git fetch origin pull/<pr_number>/head && git checkout --detach FETCH_HEAD` (or `git fetch --unshallow`). GitLab: `glab repo clone`, `glab mr checkout <iid>`. Verify `git rev-parse HEAD` matches the PR's `head_sha`. With `.gitmodules`, run `git submodule update --init --recursive`; with `filter=lfs` in `.gitattributes`, run `git lfs pull`.
+1. Live `head_sha`: e.g. `factonio_change_gate(repo, change_id)`.
+2. **Exact checkout:** a full clone (no `--depth`) in your scratch workspace where `git rev-parse HEAD` matches the PR's `head_sha`, submodules and LFS objects present. E.g. `gh repo clone <owner/repo> app`, `cd app && gh pr checkout <pr_number>`; fallback `git fetch origin pull/<pr_number>/head && git checkout --detach FETCH_HEAD` (or `git fetch --unshallow`); GitLab `glab mr checkout <iid>`; `.gitmodules`: `git submodule update --init --recursive`; `filter=lfs` in `.gitattributes`: `git lfs pull`.
    **Local unpublished branch mode (`publish_policy: ask`):** a `[verify:behavior] <owner/repo>@<branch>` Card gives `repo_path`, `branch`, `head_sha`; skip `factonio_change_gate` and PR checkout (reference):
    ```bash
    git clone --no-hardlinks <repo_path> app && cd app && git checkout --detach <head_sha>

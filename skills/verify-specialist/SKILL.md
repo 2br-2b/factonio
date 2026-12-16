@@ -24,7 +24,7 @@ Review one Change diff for exactly one owner-configured concern (the brief) and 
 ## Procedure
 
 1. **Exact HEAD check:** confirm the live head matches the Card's expected SHA (`factonio_change_gate(repo, change_id)`; local branch: `git -C <repo_path> rev-parse refs/heads/<branch>`). A mismatch is `kanban_block(kind="needs_input", ...)` quoting both SHAs.
-2. **Read the brief once, then the diff** with the Card's diff command; compare against the base branch and checked-in evidence only.
+2. **Brief-scoped review:** judge the diff (Card's diff command) against the brief with only the base branch and checked-in evidence.
 3. **Download nothing:** no package installs, SDK or baseline downloads, network fetches or new tools. When the evidence the brief needs is not in the checkout or the base branch, the Verdict is `inconclusive` and the reason names the missing evidence.
 4. **Mechanical Verification receipt:** never re-run the full test suite, linters or Harness hooks; run only a targeted command that proves a finding.
 5. **Review every Change,** including docs-only or tiny ones: state why the brief's concern does or does not apply.

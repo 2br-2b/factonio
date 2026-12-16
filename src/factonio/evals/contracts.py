@@ -21,12 +21,23 @@ SKILL_CONTRACTS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
             " invariant; assign enforceable rules to executable rungs (types, lints, AST/architecture checks, tests, or"
             " `.factonio/` hooks) and delete superseded prose.",
         )),
+        ("planned_units_match_dag", "Reports planned_units matching the spec.md Task DAG", (
+            "`planned_units`: integer `>= 1` matching `spec.md` Units",
+        )),
         ("journey_contracts_inherited", "Inherits journey contracts; never proposes relaxing one", (
             "**Journey contracts:** inherit the Card's journeys, list affected ones in `spec.md`, ask the owner"
             " about coverage gaps, never propose relaxing one; `perf` benchmarks with its `probe`.",
         )),
     ),
     "build": (
+        ("complete_in_scope_change", "Reaches every affected place and adds nothing unrequested; no listing ritual", (
+            "**Complete, in-scope change:** the change reaches every affected caller, test, fixture, config and"
+            " export, breaks nothing users rely on, and adds nothing unrequested.",
+        )),
+        ("retry_continues_same_change", "A Retry resumes or cold-restarts the same Change, never a second one", (
+            "- **Resume** when state is coherent (builds, tests run, PR matches); never open a second PR.",
+            "reuse the PR (`--force-with-lease`).",
+        )),
         ("executable_guards_over_prose", "Prefers executable guards over growing agent-facing prose", (
             "**Executable guards over prose:** prefer executable guards (types, lints, AST/architecture checks, tests)"
             " over adding or growing agent-facing prose; delete prose superseded by new checks; keep remaining"

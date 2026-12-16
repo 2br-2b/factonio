@@ -37,7 +37,7 @@ def _section(text: str, heading: str, end: str) -> str:
 
 
 def _checkout_step(text: str) -> str:
-    return _section(text, "\n2. In your scratch workspace", "**Local unpublished branch mode")
+    return _section(text, "\n2. **Exact checkout:**", "**Local unpublished branch mode")
 
 
 class TestReliableCheckout(unittest.TestCase):

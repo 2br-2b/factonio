@@ -34,7 +34,7 @@ Design is done when the owner can approve the smallest faithful design and Build
 
 Write a concise `<design_dir>/DESIGN.md`; Build treats it as binding. Cover what the change touches:
 
-- **User path:** entry, what is shown, each action and where it leads; or `Flow unchanged` with one line on why.
+- **User path:** entry, what is shown, each action and where it leads; or `Flow unchanged` and why.
 - **Changed interactions:** every control the change adds or alters and what it does; no control that does nothing.
 - **Meaningful states:** each state the change makes reachable (for example loading, empty, error, disabled, success), rendered in a preview. Unreachable states need no entry.
 - **Responsive and accessibility behavior:** how the layout adapts from desktop to narrow width; keyboard and focus order, accessible names, contrast in every supported theme.
@@ -71,14 +71,14 @@ When the Card is an `/arena` Design judge (`role=judge`, `target=design`):
 1. Read every candidate design directory listed on the Card, still strictly without `holdout/` access.
 2. Hand-graft canonical `<design_dir>/DESIGN.md` from the strongest candidate material, ending with `## Arena Synthesis`.
 3. Emit ONE self-contained zero-build static `<design_dir>/preview.html` multi-variant switcher: pure HTML/CSS with inline vanilla JS, host theme tokens, and no external CDN, assets, or build step. It lets the reviewer toggle Candidate A / Candidate B / ... / Synthesis (labeled by slot and vendor) and a side-by-side comparison in a single view.
-4. Verify every switcher state in `browser_exec` + `vision_analyze` (§3) and list `preview.html` in `preview_files`.
+4. Every switcher state is seen rendered (§3, e.g. `browser_exec` + `vision_analyze`); `preview.html` is in `preview_files`.
 
 ### 3. Verify Rendered Output
 
-1. Render each preview in `browser_exec`, save PNGs into `<design_dir>/` (e.g. `preview-desktop.png`, `preview-narrow.png`), and inspect them with `vision_analyze`. Responsive UI needs **desktop and narrow** renders; a fixed-width surface needs one, with the reason in `DESIGN.md`.
+1. Each preview is rendered to PNGs in `<design_dir>/` (e.g. `preview-desktop.png`, `preview-narrow.png`) that you inspect as images (e.g. `browser_exec` + `vision_analyze`). Responsive UI needs **desktop and narrow** renders; a fixed-width surface needs one, with the reason in `DESIGN.md`.
 2. Judge the rendered images, not the HTML source: clipping, overlap, contrast, layout shift, emphasis and copy. After a fix, re-render and re-inspect the affected renders.
 3. Report honestly in `self_audit`: the states and viewports you saw rendered, and each one you did not check.
-4. Confirm `git status` in `<repo_path>` is clean (zero uncommitted edits left in the Repository).
+4. `<repo_path>` is left with zero uncommitted edits (`git status` clean).
 
 ### 3b. Frozen Visual Baselines and Formal Invariants
 

@@ -437,8 +437,8 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
             "**No unjustified suppressions:**",
             "**Behavioral tests:**",
             "**Small verifiable commits:**",
-            "#### PR Briefing Template (<=40 lines)",
-            "**at most 40 lines**",
+            "#### PR Briefing Template (suggested)",
+            "(e.g. **at most 40 lines**); a Repository template wins",
         ), "implement skill")
         template = text.split("#### PR Briefing Template", 1)[1].split("### 3b.", 1)[0]
         headings = ["## Why", "## What changed", "## Scope", "## Tradeoffs", "## Blast Radius", "## Verification"]
@@ -458,9 +458,9 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
             "**Pure Core vs Thin Shell:**", "**DB/Schema invariants:**",
             "**Gate & ratchet integrity:**", "**`MUST KILL` surprise comments:**",
             "validate-only `hermes factonio harness check . --json`", "hermes factonio harness audit . --json",
-            "declared hooks and Repository tests directly", "Never `harness approve` (owner-only)",
+            "declared hooks and Repository tests pass at the head", "Never `harness approve` (owner-only)",
             "**Formal Check awareness:**", "`covers`",
-            "**5-point fail-closed self-audit**", "NUL", "`-z`", "filemode", "symlink", "roll back",
+            "**5-point fail-closed diff:**", "NUL", "`-z`", "filemode", "symlink", "roll back",
             "read-only probes", "`sync_commit`",
         ), "implement 2a")
         self.assertEqual(len(re.findall(r"^[1-5]\. \*\*", contract, re.M)), 5, "self-audit must have 5 points")
@@ -468,7 +468,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         for owner_only in ("--run-hooks", "isolated `HERMES_HOME`"):
             self.assertNotIn(owner_only, text)
         self.assertEqual(score_skill_contract("build", text)["failed"], [])
-        self.assertLess(contract.index("- **Executable guards over prose:**"), contract.index("**5-point fail-closed"))
+        self.assertLess(contract.index("- **Executable guards over prose:**"), contract.index("**5-point fail-closed diff"))
         boundary = re.search(r"^1\. \*\*Boundary inputs:\*\*.*$", contract, re.M).group(0)
         self._assert_all_in(boundary, ("validation errors unscrubbed", "nullish-coalescing (`??`)"), "build 2a item 1")
         premise = text.split("### 3c. Attack the Premise (Retry Circuit Breaker)", 1)[1].split("\n### ", 1)[0]
@@ -1017,7 +1017,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         local = text.split("### 2d. Local-Only Delivery (`publish_policy: ask`)", 1)[1].split("\n### ", 1)[0]
         self._assert_all_in(local, (
             "**NEVER run `git push` or `gh pr create`**",
-            "`<= 40`-line briefing",
+            "a concise briefing in metadata",
             "`branch`, `base_branch`, `head_sha`",
             "`pr_title`, and `pr_body`",
             "**Local-only Retries:**",
@@ -1100,7 +1100,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
             "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
         ), "THIRD_PARTY_NOTICES.md")
 
-    _PONYTAIL_MARKERS = ("Scope before writing", "Smallest-complete-change ladder", "Minimal diff & root-cause discipline",
+    _PONYTAIL_MARKERS = ("Complete, in-scope change", "Smallest-complete-change ladder", "Minimal diff & root-cause discipline",
                          "`shortcut:", "Never-cut safety floor")
 
     def test_build_skill_folds_ponytail_rules_into_matching_steps(self):
@@ -1111,7 +1111,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         def step(heading: str, end: str = "\n### ") -> str:
             return text.split(heading, 1)[1].split(end, 1)[0]
 
-        self.assertIn("**Scope before writing:**", step("### 1. Orient in the Worktree"))
+        self.assertIn("**Complete, in-scope change:**", step("### 1. Orient in the Worktree"))
         build = step("### 2. Build and Verify Locally")
         self._assert_all_in(build, (
             "**Smallest-complete-change ladder**", "**Minimal diff & root-cause discipline:**",
@@ -1123,8 +1123,8 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         rungs = [build.index(f"({n}) ") for n in range(1, 7)]
         self.assertEqual(rungs, sorted(rungs), "ladder rungs out of order")
         hygiene = step("### 2b. Pre-PR Code and Comment Hygiene")
-        self.assertIn("`shortcut: <the limit>, <when to upgrade>`", hygiene)
-        self.assertLess(hygiene.index("**Strip comment bloat:**"), hygiene.index("**Explicit `shortcut:` comments:**"))
+        self.assertIn("states its limit and when to upgrade (suggested: a `shortcut:", hygiene)
+        self.assertLess(hygiene.index("**Strip comment bloat:**"), hygiene.index("**Visible limitations:**"))
         template = text.split("#### PR Briefing Template", 1)[1].split("### 3b.", 1)[0]
         self.assertIn("residual risk", template.split("## Tradeoffs", 1)[1].split("## Blast Radius", 1)[0])
         self.assertIn("Skipped / not checked", template.split("## Verification", 1)[1])
@@ -1176,7 +1176,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
         def section(heading: str) -> str:
             return ref.split(f"\n## {heading}", 1)[1].split("\n## ", 1)[0]
 
-        self.assertIn("### Scope before writing", section("Orient (long form)"))
+        self.assertIn("### Complete, in-scope change", section("Orient (long form)"))
         build = section("Build and Verify locally (long form)")
         self._assert_all_in(build, (
             "### Smallest-complete-change ladder (6 rungs)", "**Skip it:**", "**Reuse:**", "**Stdlib/platform:**",
@@ -1184,7 +1184,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
             "### Minimal diff & root-cause discipline", "### Never-cut safety floor",
             "Never cut trust-boundary validation", "Failing Bug Regression Test (from define)", "prove-red",
         ), "reference Build")
-        self.assertIn("`shortcut: <the limit>, <when to upgrade>`", section("Code and comment hygiene (long form)"))
+        self.assertIn("where it has none, a suggested form is one comment `shortcut:", section("Code and comment hygiene (long form)"))
         publish = section("Publish or update the PR (long form)")
         self._assert_all_in(publish, ("### Residual risk & skipped checks", "`## Tradeoffs`", "`## Verification`",
                                       "`kanban_complete` `summary`"), "reference Publish")
@@ -1202,21 +1202,21 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
 
         build = self._read("skills/build/SKILL.md")
         hygiene = build.split("### 2b. Pre-PR Code and Comment Hygiene", 1)[1].split("\n### ", 1)[0]
-        rule = hygiene.split("**Test placement & minimalism:**", 1)[1].split("\n", 1)[0]
+        rule = hygiene.split("**Test placement (suggested):**", 1)[1].split("\n", 1)[0]
         self._assert_all_in(rule, (
-            "extend the owning domain suite", "reuse shared fixtures", "no per-PR test file unless adding a new subsystem",
-            "required by `spec.md`/`repro/`", "test each rule once at its lowest layer", "pure core",
+            "the owning domain suite", "shared fixtures", "each rule tested once at its lowest layer", "pure core",
+            "only a `spec.md`/`repro/` destination binds",
         ), "build 2b")
         long_form = self._read("skills/build/references/workflow-reference.md").split(
             "\n## Code and comment hygiene (long form)", 1)[1].split("\n## ", 1)[0]
         self._assert_all_in(long_form, (
-            "- Test placement & minimalism:", "Extend the owning domain suite", "Reuse shared fixtures",
-            "Create a new test file only when", "Test each rule once at its lowest layer", "thin-shell tests only prove the wiring",
+            "- Test placement (suggestions;", "Prefer the owning domain suite", "Reuse shared fixtures", "A new test file fits",
+            "Prefer testing each rule once at its lowest layer", "a `repro/` regression test names, which binds",
         ), "build reference 2b")
 
         code = self._read("skills/verify-code/SKILL.md")
         item5 = code.split("5. **Test substance:**", 1)[1].split("\n6. ", 1)[0]
-        self._assert_all_in(item5, ("gratuitous per-PR test files when an owning domain suite exists",
+        self._assert_all_in(item5, ("note (non-blocking) gratuitous per-PR test files when an owning domain suite exists",
                                     "duplicated fixtures", "cross-layer pure-core re-testing"), "verify-code item 5")
         item10 = code.split("10. **Gate-Integrity Audit (mandatory):**", 1)[1].split("\n11. ", 1)[0]
         self.assertIn("Behavior-preserving test consolidation or fixture deduplication (every assertion kept) is not "

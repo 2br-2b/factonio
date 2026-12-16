@@ -105,10 +105,11 @@ def retry_continuation_section(seed_branch: str, target_base: str, repro_base: s
     """
     return (
         f"\n## Retry Continuation\n"
-        f"This Retry continues the previous attempt: the worktree branch starts at the tip of `{seed_branch}`. "
-        f"Keep those commits and fix on top of them. Rebase onto and diff against `{target_base}`, run "
-        f"`prove-red` against `{repro_base}`, and write `pr_title` / `pr_body` for the full Change against "
-        f"`{target_base}`, never only the Retry delta.\n"
+        f"This Retry continues the same Change: the worktree branch starts at the tip of `{seed_branch}`, and its "
+        f"commits stay with the fix on top, never a second Change for this Unit. The Change is rebased onto and "
+        f"diffed against `{target_base}`; a linked regression test proves red against `{repro_base}` (`prove-red`); "
+        f"`pr_title` / `pr_body` describe the full Change against `{target_base}`, never only the Retry delta; and "
+        f"completion reports the new `head_sha`.\n"
     )
 
 

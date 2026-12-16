@@ -84,9 +84,9 @@ def build_direct_impl_card(ctx: dict[str, Any], *, publish_policy: str) -> tuple
         )
     else:
         body += (
-            f"Follow the preloaded `factonio:build` skill. Implement the scoped change in this worktree, "
-            f"run repository tests, push the branch, open a PR against `{repo.get('default_branch', 'main')}`, "
-            f"and record `pr_number`, `published_pr`, `head_sha`, and `repo` in completion metadata.\n\n"
+            f"Follow the preloaded `factonio:build` skill. Deliver the scoped change from this worktree as one PR "
+            f"against `{repo.get('default_branch', 'main')}` whose repository tests pass at its head, and record "
+            f"`pr_number`, `published_pr`, `head_sha`, and `repo` in completion metadata.\n\n"
             + forge_publication_section(repo, str(repo.get("default_branch") or "main"))
         )
     if ctx["mode_section"]:
@@ -171,8 +171,9 @@ def build_define_card(
         + f"{ctx['issue_line']}{ctx['escape_line']}\n"
         f"## Request\n{ctx['request'].strip()}\n\n"
         f"## Instructions\n"
-        f"Follow the preloaded `factonio:define` skill. Inspect the repository at `{ctx['repo_path']}`, "
-        f"write `{spec_path}` (goals, acceptance criteria, technical approach, and task DAG), "
+        f"Follow the preloaded `factonio:define` skill. From the repository at `{ctx['repo_path']}`, "
+        f"write `{spec_path}` (goals and acceptance criteria, non-goals, technical approach, verification commands, "
+        f"and a task DAG whose unit count matches the reported `planned_units`), "
         f"and write hidden black-box verification scenarios under `{holdout_dir}` (never referenced inside `spec.md`).\n"
         f"A multi-unit Task DAG (>1 unit) puts each unit's scenarios in `{holdout_dir}/<unit-slug>/` (matching "
         f"`units[].slug`) so Behavior Check scopes to that unit; a single-unit DAG keeps them flat.\n"

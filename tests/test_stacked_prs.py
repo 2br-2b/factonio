@@ -326,7 +326,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
             self.assertLess(task.body.index("## Unit\nFix A"), retry_at)
             self.assertLess(retry_at, task.body.index("## Local-Only Delivery"))
             self.assertIn("full Change against `main`, never only the Retry delta", task.body)
-            self.assertIn("run `prove-red` against `origin/main`,", task.body)
+            self.assertIn("proves red against `origin/main` (`prove-red`)", task.body)
             self.assertIn("`base_branch` (`main`)", task.body)
             ev = {r["card_id"]: r for r in _trail_rows("spawn_build")}[res["task_id"]]["evidence"]
             self.assertEqual((ev["seed_branch"], ev["is_stacked"], ev["base_branch"], ev["branch_name"]),
@@ -353,7 +353,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
             self.assertLess(task.body.index("## Stacked Change"), task.body.index("## Retry Continuation"))
             self.assertLess(task.body.index("## Retry Continuation"), task.body.index("## Local-Only Delivery"))
             self.assertIn("full Change against `feat/parent`", task.body)
-            self.assertIn("run `prove-red` against `origin/feat/parent`,", task.body)
+            self.assertIn("proves red against `origin/feat/parent` (`prove-red`)", task.body)
             self.assertIn("`base_branch` (`feat/parent`)", task.body)
 
     def test_seeded_retry_on_local_forge_proves_red_against_the_local_base(self):
@@ -370,7 +370,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
             with connect_closing() as conn:
                 task = kb.get_task(conn, res["task_id"])
             assert task and task.body
-            self.assertIn("run `prove-red` against `main`,", task.body)
+            self.assertIn("proves red against `main` (`prove-red`)", task.body)
             self.assertNotIn("origin/main", task.body.split("## Retry Continuation", 1)[1].split("\n## ", 1)[0])
 
     def test_seeded_retry_resolves_tilde_repo_path_and_fails_closed_on_missing_checkout(self):

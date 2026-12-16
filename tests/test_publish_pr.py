@@ -1060,7 +1060,7 @@ class TestLocalOnlyImplementation(unittest.TestCase):
                     self.assertEqual(res["completion_contract"], "local-only")
                     task = _get_task(res["task_id"])
                     self._assert_local_only(task.body, "main")
-                    self.assertNotIn("push the branch, open a PR", task.body)
+                    self.assertNotIn("as one PR against", task.body)
                     row = next(r for r in _trail_rows("start_workstream", res["workstream"]))
                     self.assertEqual(row["evidence"]["publish_policy"], "ask")
                     self.assertEqual(row["evidence"]["completion_contract"], "local-only")
@@ -1075,7 +1075,7 @@ class TestLocalOnlyImplementation(unittest.TestCase):
             self.assertEqual((res["publish_policy"], res["completion_contract"]), ("auto", "acme/svc"))
             body = _get_task(res["task_id"]).body
             self.assertIn("- Publish policy: `auto`", body)
-            self.assertIn("push the branch, open a PR against `main`", body)
+            self.assertIn("as one PR against `main`", body)
             self.assertNotIn(self.SECTION, body)
             define = start_workstream("acme/svc", "Add a feature", mode="feature", title="feat")
             self.assertEqual((define["phase"], define["publish_policy"]), ("define", "auto"))

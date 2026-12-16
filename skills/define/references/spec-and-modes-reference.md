@@ -48,7 +48,7 @@ Completion metadata adds `"repro_test_path"` (the artifact), `"repro_command"`, 
 
 ## Direction and trade-offs
 
-The Technical approach states the proposed direction, its boundaries and each material trade-off. When a real alternative was weighed, record it in one line with why it lost, so Build does not rediscover it. Do not invent an alternative for an already-decided or small change.
+The Technical approach states the proposed direction, its boundaries and each material trade-off. When a real alternative was weighed, record it briefly with why it lost, so Build does not rediscover it. Do not invent an alternative for an already-decided or small change.
 
 ## Mode-specific contracts (long form)
 

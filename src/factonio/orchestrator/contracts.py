@@ -274,12 +274,12 @@ def render_impl_verification_contract(
     lines += contract_setup_lines(info.get("manifest"))
     lines += [
         "",
-        "Before opening or updating the PR (and after every fix round), run both validate-only pre-flight commands "
-        "from the worktree root (neither needs owner approval) and fix every failure:",
+        "Before opening or updating the PR (and after every fix round), both validate-only pre-flight commands pass "
+        "from the worktree root (neither needs owner approval); fix every failure:",
         shell_block("\n".join(IMPL_PREFLIGHT_COMMANDS)).rstrip("\n"),
-        "Then run each declared hook's command and the repository's own build, test and lint commands directly in "
-        "the worktree. Never run `hermes factonio harness approve`: it is owner-only, and Mechanical Verification "
-        "runs the approved hooks after push.",
+        "Each declared hook's command and the repository's own build, test and lint commands also pass when run "
+        "directly in the worktree. Never run `hermes factonio harness approve`: it is owner-only, and Mechanical "
+        "Verification runs the approved hooks after push.",
         "A failing required hook or a non-clean audit (gate loosening, uncovered changes, stale formal specs) "
         "blocks the PR. Never loosen a hook, threshold, baseline or `sync_commit` to pass. When you edit a file "
         "matched by a formal spec's `covers` globs, re-check that model and advance its `sync_commit` only after "

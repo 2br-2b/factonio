@@ -67,7 +67,7 @@ When the model check or a replay fails, never paste raw Quint output as the find
 
 Run this whenever covered files changed since `sync_commit` or no longer match `covered_sha256` (the hook fails closed as stale until it is done).
 
-1. List covered-file diffs: `git log --oneline <sync_commit>..HEAD -- <covers>` and read each diff.
+1. Read each covered-file diff: `git log -p <sync_commit>..HEAD -- <covers>`.
 2. Classify every change into exactly one of 4 classes:
    - `no_effect`: refactors, logging, docs; no promised behavior changed.
    - `model_drifted`: the code legitimately changed behavior the model encodes; the model is now wrong.
