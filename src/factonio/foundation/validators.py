@@ -17,6 +17,14 @@ from typing import Any, Callable, Optional
 from .vocabulary import OPT_IN_DEFAULT, OPT_IN_STATES, REPO_OPT_IN_FIELDS, contains_holdout_reference, is_utf8_text
 
 
+def no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON object_pairs_hook for evidence that must not silently overwrite a field."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return fields
+
+
 _HOLD_DEPTH_LIMIT = 8
 
 

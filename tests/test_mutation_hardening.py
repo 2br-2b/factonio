@@ -1,10 +1,4 @@
-"""Mutation-hardening tests for the pure-core modules (`validators`, `vocabulary`, `verification`).
-
-Kept apart from the behavioral suites (`tests/test_foundation_layer.py`, `tests/test_verify_panel.py`): these
-pin exact boundaries, defaults and fallbacks so the required `mutation-core` hook
-(`python3 tools/mutation_check.py`, `.factonio/mutation_manifest.json`) kills the mutants it injects. They
-must stay fast and hermetic: every mutant reruns this module.
-"""
+"""Fast, hermetic boundary tests for the pure core: mutation-core reruns this module for every mutant."""
 
 from __future__ import annotations
 
@@ -35,6 +29,12 @@ SHA2 = "b" * 40
 
 
 class TestValidatorsHardening(unittest.TestCase):
+    def test_json_duplicate_keys(self):
+        from factonio.foundation.validators import no_duplicate_keys
+        self.assertEqual(json.loads('{"a":1}', object_pairs_hook=no_duplicate_keys), {"a": 1})
+        with self.assertRaises(ValueError):
+            json.loads('{"a":1,"a":1}', object_pairs_hook=no_duplicate_keys)
+
     def test_normalize_repo(self):
         from factonio.foundation.validators import normalize_repo
 

@@ -116,9 +116,9 @@ class TestPluginRegistration(unittest.TestCase):
                 "summary_hooks" in getattr(cb, "__module__", "") or "factonio" in getattr(cb, "__module__", "")
                 for cb in cbs)}
             self.assertEqual(registered, set(manifest.provides_hooks))
-            self.assertEqual(set(manifest.provides_hooks), {"on_kanban_dispatch_tick", "kanban_task_blocked",
-                                                            "kanban_task_completed", "on_kanban_worker_exited",
-                                                            "pre_tool_call", "post_approval_response"})
+            self.assertEqual(set(manifest.provides_hooks), {
+                "on_kanban_dispatch_tick", "kanban_task_blocked", "kanban_task_completed", "on_kanban_worker_exited",
+                "pre_tool_call", "post_approval_response", "pre_llm_call", "post_compaction", "post_api_request"})
             # 4b. The merge/publish policy gate is live: other tools pass, an unapproved `ask` merge is vetoed.
             self.assertEqual(mgr.invoke_hook("pre_tool_call", tool_name="terminal", args={}), [])
             vetoes = mgr.invoke_hook("pre_tool_call", tool_name="factonio_land_change", args={"repo": "acme/x"})
@@ -276,9 +276,9 @@ class TestManifestGlossaryLabels(unittest.TestCase):
 
     def test_tools_hooks_and_identity_unchanged(self):
         manifest = self._manifest()
-        self.assertEqual(manifest["provides_hooks"], ["on_kanban_dispatch_tick", "kanban_task_blocked",
-                                                      "kanban_task_completed", "on_kanban_worker_exited",
-                                                      "pre_tool_call", "post_approval_response"])
+        self.assertEqual(manifest["provides_hooks"], [
+            "on_kanban_dispatch_tick", "kanban_task_blocked", "kanban_task_completed", "on_kanban_worker_exited",
+            "pre_tool_call", "post_approval_response", "pre_llm_call", "post_compaction", "post_api_request"])
         self.assertEqual(len(manifest["provides_tools"]), 19)
         self.assertEqual(len(set(manifest["provides_tools"])), 19)
         for tool in ("factonio_start", "factonio_spawn_build", "factonio_spawn_verify", "factonio_land_change",

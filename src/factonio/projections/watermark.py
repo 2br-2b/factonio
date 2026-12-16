@@ -20,7 +20,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Hashable, Iterable, Iterator, Mapping
+from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -32,8 +32,10 @@ from ..foundation.store_kanban import (
     chunked_in_query,
     open_kanban_ro,
     resolve_kanban_db_path,
-    sqlite_idle,
+    StoreChangedError as StoreChangedError,
+    guarded_ro,
 )
+from ..foundation.validators import no_duplicate_keys
 from ..harness.approval import APPROVALS_FILE
 from ..trail.store import query_trail_ro, trail_db_exists
 
@@ -48,10 +50,6 @@ _CURSOR_RE = re.compile(r"[A-Za-z0-9_-]+")
 _DIGEST_RE = re.compile(r"[0-9a-f]{16}")
 _MAX_ID = 2**63 - 1
 STORE_UNAVAILABLE = "a Factonio store (kanban.db, trail.db or a plugin-data file) is unreadable or corrupt"
-
-
-class StoreChangedError(sqlite3.OperationalError):
-    """An idle store read ``immutable=1`` changed before its reads finished: the result may mix revisions (retry)."""
 
 
 class StoreUnavailableError(RuntimeError):
@@ -122,43 +120,18 @@ def read_fingerprints() -> tuple[tuple[str, str], ...]:
     )
 
 
-def _file_token(path: Path) -> Optional[tuple[int, int, int, int]]:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
-
-
-@contextlib.contextmanager
-def _guarded_ro(path: Path, opener: Any) -> Iterator[Optional[sqlite3.Connection]]:
-    """``opener(path, immutable)``: ``mode=ro``, plus ``immutable=1`` while the store is `sqlite_idle` so a GET leaves
-    no ``-wal`` / ``-shm`` behind. An immutable reader takes no lock, so when the file changed under it (a
-    checkpoint, a recreation) before the reads finished, `StoreChangedError` discards everything read."""
-    before = _file_token(path)
-    immutable = before is not None and sqlite_idle(path)
-    conn = opener(path, immutable)
-    try:
-        yield conn
-    finally:
-        if conn is not None:
-            conn.close()
-    if immutable and conn is not None and _file_token(path) != before:
-        raise StoreChangedError(f"{path.name} changed during an immutable read")
-
-
 def open_kanban() -> contextlib.AbstractContextManager[Optional[sqlite3.Connection]]:
-    """The active `kanban.db` opened ``mode=ro`` (`_guarded_ro`; ``None`` when absent; ``sqlite3.Error`` when
+    """The active `kanban.db` opened ``mode=ro`` (`guarded_ro`; ``None`` when absent; ``sqlite3.Error`` when
     unusable or changed under the read)."""
-    return _guarded_ro(resolve_kanban_db_path(),
-                       lambda p, immutable: open_kanban_ro(p, strict=True, immutable=immutable))
+    return guarded_ro(resolve_kanban_db_path(),
+                      lambda p, immutable: open_kanban_ro(p, strict=True, immutable=immutable))
 
 
 def open_trail() -> contextlib.AbstractContextManager[Optional[sqlite3.Connection]]:
-    """`trail.db` opened ``mode=ro`` (`_guarded_ro`; ``None`` when absent; ``OSError`` / ``sqlite3.Error`` when
+    """`trail.db` opened ``mode=ro`` (`guarded_ro`; ``None`` when absent; ``OSError`` / ``sqlite3.Error`` when
     unusable or changed under the read)."""
-    return _guarded_ro(trail.trail_db_path(),
-                       lambda p, immutable: query_trail_ro(p, immutable=immutable) if trail_db_exists(p) else None)
+    return guarded_ro(trail.trail_db_path(),
+                      lambda p, immutable: query_trail_ro(p, immutable=immutable) if trail_db_exists(p) else None)
 
 
 def host_roots(registry: Mapping[str, Any]) -> tuple[str, ...]:
@@ -335,13 +308,6 @@ def encode_cursor(mark: Watermark) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    keys = [k for k, _ in pairs]
-    if len(keys) != len(set(keys)):
-        raise ValueError("cursor JSON has duplicate keys")
-    return dict(pairs)
-
-
 def _strict_id(value: Any) -> int:
     if type(value) is not int or not 0 <= value <= _MAX_ID:
         raise ValueError("cursor ids must be non-negative integers")
@@ -363,7 +329,7 @@ def decode_cursor(text: Any) -> Watermark:
         raise ValueError("cursor must be a non-empty base64url string")
     try:
         raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
-        body = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+        body = json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicate_keys)
     except (binascii.Error, UnicodeDecodeError, RecursionError, ValueError):
         raise ValueError("cursor is not base64url JSON") from None
     if not isinstance(body, dict) or sorted(body) != ["f", "k", "l", "t", "v"] or type(body["v"]) is not int \

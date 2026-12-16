@@ -10,7 +10,7 @@ from ...foundation.store_kanban import get_hermes_home_path, get_root_hermes_hom
 from ...foundation.vocabulary import WORKER_PROFILE
 
 
-def _ctx_profile_name(ctx: Any) -> Optional[str]:
+def ctx_profile_name(ctx: Any) -> Optional[str]:
     """``ctx.profile_name``: a ``@property`` string on Hermes's ``PluginContext``, a method on older / mock contexts."""
     try:
         value = getattr(ctx, "profile_name", None)
@@ -46,7 +46,7 @@ def is_worker_profile(ctx: Any = None) -> bool:
     """
     if (os.environ.get("HERMES_KANBAN_TASK") or "").strip():
         return True
-    names = (_ctx_profile_name(ctx), (os.environ.get("HERMES_PROFILE") or "").strip(), _current_profile_name())
+    names = (ctx_profile_name(ctx), (os.environ.get("HERMES_PROFILE") or "").strip(), _current_profile_name())
     return WORKER_PROFILE in names or _home_is_worker_profile()
 
 

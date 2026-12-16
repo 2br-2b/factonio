@@ -37,6 +37,36 @@ def sqlite_idle(path: Path) -> bool:
     return not any(os.path.lexists(f"{real}{suffix}") for suffix in ("-wal", "-shm"))
 
 
+class StoreChangedError(sqlite3.OperationalError):
+    """An idle store read ``immutable=1`` changed before its reads finished: the result may mix revisions (retry)."""
+
+
+def _file_token(path: Path) -> Optional[tuple[int, int, int, int]]:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+@contextmanager
+def guarded_ro(path: Path, opener: Callable[[Path, bool], Optional[sqlite3.Connection]]
+               ) -> Iterator[Optional[sqlite3.Connection]]:
+    """``opener(path, immutable)``: ``mode=ro``, plus ``immutable=1`` while the store is `sqlite_idle` so a GET leaves
+    no ``-wal`` / ``-shm`` behind. An immutable reader takes no lock, so when the file changed under it (a
+    checkpoint, a recreation) before the reads finished, `StoreChangedError` discards everything read."""
+    before = _file_token(path)
+    immutable = before is not None and sqlite_idle(path)
+    conn = opener(path, immutable)
+    try:
+        yield conn
+    finally:
+        if conn is not None:
+            conn.close()
+    if immutable and conn is not None and _file_token(path) != before:
+        raise StoreChangedError(f"{path.name} changed during an immutable read")
+
+
 def get_hermes_home_path() -> Path:
     """Resolve the active HERMES_HOME path via Hermes core."""
     from hermes_constants import get_hermes_home
@@ -536,6 +566,38 @@ def find_idempotent_task(db_path: Path, idempotency_key: Any) -> Optional[str]:
     except sqlite3.Error:
         return None
     return str(row["id"]) if row else None
+
+
+RunAttribution = tuple[Optional[dict[str, Any]], Optional[dict[str, Any]], Optional[dict[str, Any]], str]
+
+
+def board_generation(db_path: PathLike) -> str:
+    """Identity of one board file generation: its resolved path and inode. A board moved, or replaced at the same
+    path by a new file (e.g. an atomic restore), is a new generation. Raises `OSError`."""
+    path = Path(db_path).resolve(strict=True)
+    return json.dumps([str(path), os.stat(path).st_ino])
+
+
+def query_run_attribution(db_path: PathLike, task_id: str, run_id: int, *, timeout: float = 0.1) -> RunAttribution:
+    """``(task, run, admission, generation)`` of one Card run in one read transaction, strictly read-only: the task's
+    ``id`` / ``assignee`` / ``workstream`` / ``skills`` / ``created_at``, the run's ``id`` / ``task_id`` / ``profile``
+    / ``started_at`` / ``ended_at``, the newest ``owner_admitted`` event (``id`` / ``created_at`` / ``payload``) for
+    exactly that Card and run (each ``None`` when absent) and the `board_generation` read. Raises `sqlite3.Error` /
+    `OSError` when the board is missing or unreadable, or was replaced while it was read."""
+    generation = board_generation(db_path)
+    conn = open_kanban_ro(Path(db_path), timeout=timeout, strict=True)
+    if conn is None:
+        raise sqlite3.OperationalError("kanban.db is missing")
+    with closing(conn), read_snapshot(conn):
+        task = conn.execute(f"SELECT id, assignee, {WORKSTREAM_SELECT}, skills, created_at FROM tasks WHERE id = ?",
+                            (task_id,)).fetchone()
+        run = conn.execute("SELECT id, task_id, profile, started_at, ended_at FROM task_runs WHERE id = ?",
+                           (run_id,)).fetchone()
+        event = conn.execute("SELECT id, created_at, payload FROM task_events WHERE task_id = ? AND run_id = ? AND "
+                             "kind = 'owner_admitted' ORDER BY id DESC LIMIT 1", (task_id, run_id)).fetchone()
+    if board_generation(db_path) != generation:
+        raise sqlite3.OperationalError("kanban.db was replaced while it was read")
+    return (dict(task) if task else None, dict(run) if run else None, dict(event) if event else None, generation)
 
 
 def resolve_calling_session_id(explicit: Optional[str] = None) -> Optional[str]:

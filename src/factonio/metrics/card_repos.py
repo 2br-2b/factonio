@@ -28,6 +28,7 @@ from ..foundation.validators import (
     validate_repo_path,
 )
 from ..foundation.vocabulary import HOLDOUT_REDACTED, contains_holdout_reference
+from .observation import PHASES, RunContext
 from .workstream_summary.core import positive_int
 
 
@@ -170,6 +171,53 @@ def resolve_workstream_repo(
             return repo
     info = _workstream_prefix_repo(workstream.lower(), repos)
     return _repo_path(info.get("repo")) if info is not None else None
+
+
+def _observation_stamps(body: str) -> Iterable[str]:
+    for line in body.splitlines():
+        if line.startswith("- Repository:"):
+            stamp = _REPO_STAMP_RE.match(line)
+            yield stamp[1] if stamp else ""  # an invalid stamp must veto even a valid trail slug
+
+
+def _observation_repo(cards: Sequence[Mapping[str, Any]], trail_repo: Optional[str],
+                      repos: Mapping[str, Any]) -> Optional[str]:
+    """Strict variant of Workstream resolution: every explicit stamp must name the same registered slug."""
+    needles = [trail_repo] if trail_repo is not None else []
+    for card in cards:
+        body = card.get("body")
+        if isinstance(body, str):
+            needles.extend(_observation_stamps(body))
+        for target in (card.get("pr"), card.get("local_target")):
+            if target is not None:
+                if not isinstance(target, Mapping) or not isinstance(target.get("repo"), str):
+                    return None
+                needles.append(target["repo"])
+    selected = None
+    for needle in needles:
+        if not isinstance(needle, str) or not needle.strip() or contains_holdout_reference(needle):
+            return None
+        matches = [slug for slug, info in repos.items() if isinstance(info, Mapping)
+                   and _repo_path(info.get("repo")) and _registered_repo(needle, {slug: info}) is not None]
+        if len(matches) != 1 or selected not in (None, matches[0]):
+            return None
+        selected = matches[0]
+    return selected
+
+
+def observation_run_keys(contexts: Iterable[RunContext], cards: Iterable[Mapping[str, Any]],
+                         trail_repos: Mapping[str, str], repos: Mapping[str, Any], repo: Optional[str]) -> set[str]:
+    """Reader handoff: scope board-proven runs using the complete Card set, never a page or a name prefix."""
+    by_ws: dict[str, list[Mapping[str, Any]]] = {}
+    identities = set()
+    for card in cards:
+        ws = card.get("workstream")
+        if isinstance(ws, str) and isinstance(card.get("id"), str):
+            by_ws.setdefault(ws, []).append(card)
+            identities.add((ws, card["id"]))
+    matched = {ws: _observation_repo(group, trail_repos.get(ws), repos) for ws, group in by_ws.items()}
+    return {c.key for c in contexts if c.phase in PHASES and (c.workstream, c.task_id) in identities
+            and matched[c.workstream] is not None and repo in (None, matched[c.workstream])}
 
 
 def repo_inference_cards(snapshot: WorkstreamSnapshot, page_cards: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:

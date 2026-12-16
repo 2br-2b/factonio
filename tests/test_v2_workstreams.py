@@ -1628,13 +1628,13 @@ class TestV2WorkstreamRoutes(unittest.TestCase):
             self.assertEqual(sorted(str(p.relative_to(home)) for p in home.rglob("*")), before)
 
     def test_an_immutable_read_changed_by_every_attempt_fails_closed(self):
-        from factonio.projections import watermark
+        from factonio.foundation import store_kanban
 
         with _home() as home:
             enrichment = _seed(home)
             _, client = _client()
             tokens = iter(range(100))  # every stat differs: a checkpoint lands under each immutable read attempt
-            with mock.patch.object(watermark, "_file_token", side_effect=lambda _path: next(tokens)):
+            with mock.patch.object(store_kanban, "_file_token", side_effect=lambda _path: next(tokens)):
                 res = self._get(client, f"/v2/workstreams/{enrichment.WORKSTREAM}")
             self.assertEqual((res.status_code, res.json()["detail"]["code"]), (503, "store_unavailable"))
             self.assertEqual(memo.size(), 0)

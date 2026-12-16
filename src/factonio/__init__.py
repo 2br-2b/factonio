@@ -37,6 +37,7 @@ if UNSUPPORTED_PLATFORM_ERROR is None:
         on_otlp_worker_exited,
     )
     from .runtime.watchdog import run_watchdog_tick
+    from .metrics.worker_observation import ObservationHooks
     from .repos import worktree_hooks
     from .trail import add_written_listener
     from .adapters import register_builtin_adapters
@@ -260,6 +261,24 @@ def _register_worktree_hooks(ctx: Any) -> None:
     ctx.register_hook("on_kanban_worker_exited", worktree_hooks.on_worker_exited)
 
 
+def _register_worker_observation(ctx: Any, observer: Any = None) -> None:
+    """Best-effort worker model-call observer, all or nothing: a host without one of its public hooks leaves it off
+    (rather than miscounting), never failing load."""
+    try:
+        from hermes_cli.plugins import VALID_HOOKS
+
+        if not {"pre_llm_call", "post_compaction", "post_api_request"}.issubset(VALID_HOOKS):
+            return
+        hooks = ObservationHooks(ctx, observer)
+        handles = (ctx.register_hook("pre_llm_call", hooks.callback("pre_llm_call")),
+                   ctx.register_hook("post_compaction", hooks.callback("post_compaction")),
+                   ctx.register_hook("post_api_request", hooks.callback("post_api_request")))
+        if all(handle is not None and getattr(handle, "active", True) for handle in handles):
+            hooks.activate()
+    except Exception as exc:
+        logger.debug("factonio worker observation skipped: %s", type(exc).__name__)
+
+
 def _register_blueprints(ctx: Any) -> None:
     """Automation Blueprints; a host without blueprint support skips them individually."""
     for spec in _BLUEPRINT_SPECS:
@@ -299,7 +318,7 @@ def _register_unsupported_platform(ctx: Any, message: str) -> None:
 
 def register(ctx: Any) -> None:
     """Register Factonio's auxiliary model slots, skills, tools, merge/publish policy gate, CLI, watchdog, summary hooks,
-    live OTLP export hooks, card-exit worktree housekeeping hooks and blueprints."""
+    live OTLP export hooks, card-exit worktree housekeeping hooks, the worker model-call observer and blueprints."""
     if UNSUPPORTED_PLATFORM_ERROR is not None:
         _register_unsupported_platform(ctx, UNSUPPORTED_PLATFORM_ERROR)
         return
@@ -316,4 +335,5 @@ def register(ctx: Any) -> None:
     _register_summary_hooks(ctx)
     _register_otlp_hooks(ctx)
     _register_worktree_hooks(ctx)
+    _register_worker_observation(ctx)
     _register_blueprints(ctx)
