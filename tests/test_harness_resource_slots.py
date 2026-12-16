@@ -43,14 +43,14 @@ class TestHostResources(unittest.TestCase):
 
         with isolated_hermes_home() as home:
             _write_resources(home, "        stale_heartbeat_minutes: 30\n")
-            saved = save_host_resources({"browser": ["0"], "port": ["10001", "10002"]})
-            self.assertEqual(saved, {"browser": ("0",), "port": ("10001", "10002")})
+            saved = save_host_resources({"browser": ["0"], "Port": ["10001", "10002"]})
+            self.assertEqual(saved, {"browser": ("0",), "Port": ("10001", "10002")})
             self.assertEqual(resolve_host_resources(), saved)
             settings = load_settings(use_root=True)
             self.assertEqual((settings["resources"], settings["stale_heartbeat_minutes"]),
-                             ({"browser": 1, "port": ["10001", "10002"]}, 30))
+                             ({"browser": 1, "Port": ["10001", "10002"]}, 30))
             before = (home / "config.yaml").read_bytes()
-            for bad in ({"browser": []}, {"Bad": 1}, {"port": ["a,b"]}, ["x"]):
+            for bad in ({"browser": []}, {"bad-name": 1}, {"1st": 1}, {"gpu": 1, "GPU": 2}, {"port": ["a,b"]}, ["x"]):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     save_host_resources(bad)
             self.assertEqual((home / "config.yaml").read_bytes(), before)
@@ -77,7 +77,8 @@ class TestHookSchema(unittest.TestCase):
         from factonio.harness import schema as hs
 
         self.assertEqual(hs.validate_hooks([self.HOOK])[0]["resources"], {"browser": 1, "port": 1})
-        for bad in ({}, {"browser": 0}, {"Browser": 1}, [1]):
+        self.assertEqual(hs.validate_hooks([{**self.HOOK, "resources": {"GPU": 1}}])[0]["resources"], {"GPU": 1})
+        for bad in ({}, {"browser": 0}, {"bad-name": 1}, {"gpu": 1, "GPU": 1}, [1]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hs.validate_hooks([{**self.HOOK, "resources": bad}])
         self.assertIn("resources", hs.V3_ONLY_HOOK_KEYS)

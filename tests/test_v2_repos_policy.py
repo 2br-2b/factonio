@@ -767,7 +767,7 @@ class TestTelemetryPolicy(unittest.TestCase):
             self.assertFalse((config.repos_store_path().parent / "traces").exists())
 
 
-HINTS = ("Lowercase letters, digits and _, starting with a letter.", "Slot names are unique and contain no spaces or commas.")
+HINTS = ("Letters, digits and _, starting with a letter. Names may not differ only by case.", "Slot names are unique and contain no spaces or commas.")
 
 
 class TestSharedResources(unittest.TestCase):
@@ -814,7 +814,8 @@ class TestSharedResources(unittest.TestCase):
             _write_settings(home, {"resources": {"browser": 1}})
             before = (home / "config.yaml").read_bytes()
             for body in ({"resources": {"browser": ["0"]}}, {"resources": {"browser": ["0"]}, "confirmed": "yes"},
-                         {"resources": {"browser": []}, "confirmed": True}, {"resources": {"Bad": ["0"]}, "confirmed": True},
+                         {"resources": {"browser": []}, "confirmed": True}, {"resources": {"bad name": ["0"]}, "confirmed": True},
+                         {"resources": {"gpu": 1, "GPU": 1}, "confirmed": True},
                          {"resources": {"port": ["a,b"]}, "confirmed": True},
                          {"resources": {"b": ["0"]}, "confirmed": True, "extra": 1}, {"confirmed": True}, [1],
                          {"tab": "yes", "confirmed": True}, {"resources": {"b": ["0"]}, "tab": 1, "confirmed": True}):

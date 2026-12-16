@@ -11,7 +11,7 @@ import json
 import re
 import time
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, Callable, Optional
 
 from .vocabulary import OPT_IN_DEFAULT, OPT_IN_STATES, REPO_OPT_IN_FIELDS, contains_holdout_reference, is_utf8_text
@@ -51,12 +51,13 @@ ARENA_ID_RE = re.compile(r"\Aar_[0-9a-f]{6,32}\Z")
 UNIT_SLUG_RE = re.compile(r"\A[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\Z")
 # A toolkit tool id (`fullmatch`): a Stack Pack `toolkit` entry's `tool` and a harness.json `toolkit` list item.
 TOOLKIT_TOOL_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}", re.ASCII)
-# A host resource name becomes part of the env var `FACTONIO_RESOURCE_<NAME>`; a slot label goes into that var's
-# comma-separated value, so it may hold neither a comma nor whitespace.
-RESOURCE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*", re.ASCII)
+# A host resource name becomes part of the env var `FACTONIO_RESOURCE_<NAME>` (uppercased), so two names may not
+# differ only by case; a slot label goes into that var's comma-separated value, so it may hold neither a comma nor
+# whitespace.
+RESOURCE_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*", re.ASCII)
 RESOURCE_LABEL_RE = re.compile(r"[^,\s]+")
 # The same two rules in words, for the Desktop form to show next to its fields.
-RESOURCE_NAME_HINT = "Lowercase letters, digits and _, starting with a letter."
+RESOURCE_NAME_HINT = "Letters, digits and _, starting with a letter. Names may not differ only by case."
 RESOURCE_SLOT_HINT = "Slot names are unique and contain no spaces or commas."
 
 _GITHUB_URL_RE = re.compile(
@@ -764,6 +765,15 @@ def _resource_name(name: Any, label: str) -> str:
     return name
 
 
+def _unique_env_names(names: Iterable[str], label: str) -> None:
+    """Raise when two resource names share one `FACTONIO_RESOURCE_<NAME>` variable (they differ only by case)."""
+    seen: dict[str, str] = {}
+    for name in names:
+        other = seen.setdefault(name.upper(), name)
+        if other != name:
+            raise ValueError(f"{label}: resource names {other!r} and {name!r} differ only by case")
+
+
 def validate_host_resources(raw: Any) -> dict[str, tuple[str, ...]]:
     """The owner's ``settings.resources`` as ``{name: slot labels}``: an int ``n >= 1`` is labels ``"0".."n-1"``, a
     list is unique `RESOURCE_LABEL_RE` labels. ``None`` (absent) is ``{}``; anything else raises."""
@@ -782,6 +792,7 @@ def validate_host_resources(raw: Any) -> dict[str, tuple[str, ...]]:
         else:
             raise ValueError(f"settings.resources.{name} must be a positive integer or a list of unique slot names "
                              f"without commas or whitespace; got {_safe_repr(spec)}")
+    _unique_env_names(out, "settings.resources")
     return out
 
 
@@ -802,4 +813,5 @@ def validate_resource_claims(raw: Any, label: str) -> dict[str, int]:
         if type(count) is not int or count < 1:
             raise ValueError(f"{label}.{_resource_name(name, label)} must be a positive integer; got {_safe_repr(count)}")
         out[_resource_name(name, label)] = count
+    _unique_env_names(out, label)
     return out

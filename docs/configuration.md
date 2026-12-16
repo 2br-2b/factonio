@@ -747,7 +747,7 @@ A hook that cannot share the machine runs alone first ([Manual](https://factonio
 
 Hooks that need a scarce host resource (a browser, a fixed port, a test database or device) take turns across every Workstream on the host.
 
-- **Capacity (host owner only):** `settings.resources` in the root `config.yaml`. A positive integer `n` gives slots named `0` to `n-1`, and a list names each slot, e.g. ports. There is no cap on resources or slots. Names match `[a-z][a-z0-9_]*`. Slot names are unique and hold no comma or whitespace. A Repository can never raise capacity.
+- **Capacity (host owner only):** `settings.resources` in the root `config.yaml`. A positive integer `n` gives slots named `0` to `n-1`, and a list names each slot, e.g. ports. There is no cap on resources or slots. Names match `[A-Za-z][A-Za-z0-9_]*` and may not differ only by case, since each becomes `FACTONIO_RESOURCE_<NAME>` in capitals. A claim names a resource with the same case. Slot names are unique and hold no comma or whitespace. A Repository can never raise capacity.
 
   ```yaml
   plugins:

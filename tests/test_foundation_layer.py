@@ -1142,11 +1142,12 @@ class TestResourceValidators(unittest.TestCase):
         self.assertEqual(validate_host_resources({"db": 3})["db"], ("0", "1", "2"))
         self.assertEqual(len(validate_host_resources({"cpu": 512})["cpu"]), 512)
         self.assertEqual(len(validate_host_resources({f"r{i}": 1 for i in range(100)})), 100)
+        self.assertEqual(validate_host_resources({"GPU": 1, "Port_2": ["a"]}), {"GPU": ("0",), "Port_2": ("a",)})
 
     def test_host_resources_reject_bad_values(self):
         from factonio.foundation.validators import validate_host_resources
 
-        for bad in ({"browser": 0}, {"browser": -1}, {"browser": True}, {"browser": "1"}, {"Browser": 1},
+        for bad in ({"browser": 0}, {"browser": -1}, {"browser": True}, {"browser": "1"}, {"1st": 1}, {"gpu": 1, "GPU": 1},
                     {"port": []}, {"port": ["a", "a"]}, {"port": ["a,b"]}, {"port": ["a b"]}, {"port": [""]},
                     {"port": [1]}, [], "x"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -1165,7 +1166,8 @@ class TestResourceValidators(unittest.TestCase):
 
         self.assertEqual(list(validate_resource_claims({"port": 1, "browser": 2}, "h")), ["browser", "port"])
         self.assertEqual(validate_resource_claims({"cpu": 512}, "h"), {"cpu": 512})
-        for bad in ({}, {"browser": 0}, {"browser": True}, {"bad-name": 1}, ["browser"], None):
+        self.assertEqual(validate_resource_claims({"GPU": 1}, "h"), {"GPU": 1})
+        for bad in ({}, {"browser": 0}, {"browser": True}, {"bad-name": 1}, {"gpu": 1, "Gpu": 1}, ["browser"], None):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_resource_claims(bad, "h")
 

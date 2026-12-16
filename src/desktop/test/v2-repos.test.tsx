@@ -761,7 +761,7 @@ describe('Factory policy & Doctor (GET /v2/policy)', () => {
 
 // --- shared resources (GET /v2/policy resources, PUT /v2/resources, the Resources tab) ------------------------
 
-const NAME_HINT = 'Lowercase letters, digits and _, starting with a letter.'
+const NAME_HINT = 'Letters, digits and _, starting with a letter. Names may not differ only by case.'
 const SLOT_HINT = 'Slot names are unique and contain no spaces or commas.'
 const RESOURCES: PolicyResponse['resources'] = { tab: false, name_hint: NAME_HINT, slot_hint: SLOT_HINT, error: null, items: [
   { name: 'browser', slots: ['0'], in_use: 1, queued: 2 },
