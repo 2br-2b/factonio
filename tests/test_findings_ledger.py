@@ -1,11 +1,13 @@
 """Unit `findings-ledger`: the pure-core ledger (ids, lanes, rounds, kinds, statuses, the Behavior barrier), the generated
-`## Findings Ledger` on every Retry Build Card, the complete-round precondition and the implicit Unit's Retry budget."""
+`## Findings Ledger` on every Retry Build Card, the complete-round precondition, the implicit Unit's Retry budget, and
+the Verify handoff rules (`complete-verify-reports`; its Card and hook shell is tests/test_verify_reports.py)."""
 
 from __future__ import annotations
 
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import unittest
@@ -876,6 +878,281 @@ class TestMechanicalReceiptsInTrailOrder(unittest.TestCase):
             trail.trail_db_path().write_bytes(b"not a database" * 100)
             with self.assertRaisesRegex(ValueError, "trail.db is unreadable"):
                 mechanical_receipts(WS)
+
+
+# --- Verify reports: the Verdict schema, the Verify handoff rules and the Prior findings stamp -----------------
+
+COVERAGE = {"checked": ["the diff"], "unchecked": []}
+CODE = {"rule": "r", "kind": "code", "severity": "blocking", "location": "a.py:1", "issue": "bad",
+        "repro": "pytest -k bad -> fails", "attribution": "introduced by the PR", "fix": "check the bound"}
+SYMPTOMS = {"input": "POST /x", "observed": "500", "expected": "200"}
+BLOCKER, ADVISORY = ("code", "blocking"), ("code", "non-blocking")
+PRIOR_A = {"t_a#1": BLOCKER, "t_a#2": BLOCKER}
+PRIOR_1 = {"t_a#1": BLOCKER}
+
+
+def meta(verdict: str, findings: Optional[list[Any]] = None, prior: Optional[list[Any]] = None, **extra: Any
+         ) -> dict[str, Any]:
+    out: dict[str, Any] = {"verdict": verdict, "findings": findings or [], "coverage": COVERAGE, **extra}
+    return out if prior is None else {**out, "prior_findings": prior}
+
+
+def status(fid: str, value: str) -> dict[str, str]:
+    return {"id": fid, "status": value, "evidence": "ran the repro"}
+
+
+def fails(lane: str, prior: Optional[dict[str, tuple[str, str]]], metadata: Any) -> list[str]:
+    return fl.verify_handoff_failures(lane, prior, metadata)
+
+
+class TestHandoffUseCases(unittest.TestCase):
+    def test_reject_missing_a_listed_prior_id_is_blocked_naming_it(self):
+        out = fails("code", PRIOR_A, meta("reject", [CODE], [status("t_a#1", "fixed")]))
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("`t_a#2`", out[0])
+        self.assertNotIn("`t_a#1`", out[0])
+
+    def test_pass_with_a_prior_finding_reported_open_is_blocked(self):
+        out = fails("code", PRIOR_A, meta("pass", [], [status("t_a#1", "fixed"), status("t_a#2", "open")]))
+        self.assertEqual(out, ["pass allows no prior finding reported open (`t_a#2`)"])
+
+    def test_behavior_inconclusive_with_one_scenario_finding_is_accepted(self):
+        finding = {"rule": "r", "kind": "scenario", "severity": "non-blocking", **SYMPTOMS}
+        self.assertEqual(fails("behavior", None, meta("inconclusive", [finding])), [])
+
+    def test_behavior_reject_whose_only_finding_lacks_observed_is_blocked(self):
+        finding = {"rule": "r", "kind": "code", "severity": "blocking", "input": "POST /x", "expected": "200"}
+        self.assertEqual(fails("behavior", None, meta("reject", [finding])),
+                         ["findings[1].observed must be a non-blank string"])
+
+    def test_first_round_code_pass_with_empty_findings_and_coverage_is_accepted(self):
+        self.assertEqual(fails("code", None, meta("pass", [], coverage={"checked": [], "unchecked": []})), [])
+
+
+class TestHandoffVerdictSchema(unittest.TestCase):
+    def test_code_findings_are_code_kind_objects_with_rule_and_severity(self):
+        bad = [{**CODE, "kind": "scenario"}, {**CODE, "rule": "  "}, {**CODE, "severity": "major"}, "a string"]
+        out = fails("code", None, meta("reject", [CODE, *bad]))
+        self.assertEqual(out, ["findings[2].kind must be code", "findings[3].rule must be a non-blank string",
+                               "findings[4].severity must be blocking or non-blocking",
+                               "findings[5] must be an object with rule, severity and kind"])
+
+    def test_code_findings_need_every_evidence_field_as_non_blank_text(self):
+        self.assertEqual(fl.CODE_EVIDENCE, ("location", "issue", "repro", "attribution", "fix"))
+        for field in fl.CODE_EVIDENCE:
+            absent = {k: v for k, v in CODE.items() if k != field}
+            for item in (absent, *({**CODE, field: bad} for bad in ("", "  \n", None, 7, ["a.py:1"], {"x": "y"}))):
+                with self.subTest(field=field, value=item.get(field, "<absent>")):
+                    self.assertEqual(fails("code", None, meta("reject", [item])),
+                                     [f"findings[1].{field} must be a non-blank string"])
+        bare = {"rule": "promised behavior", "severity": "blocking", "kind": "code"}
+        self.assertEqual(fails("code", None, meta("reject", [bare])),
+                         [f"findings[1].{k} must be a non-blank string" for k in fl.CODE_EVIDENCE])
+        self.assertIn("non-blank `location`, `issue`, `repro`, `attribution` and `fix`", fl.verdict_report_section("code"))
+
+    def test_behavior_kinds_and_symptoms(self):
+        ok = [{"rule": "r", "kind": k, "severity": "non-blocking", **SYMPTOMS} for k in fl.FINDING_KINDS]
+        self.assertEqual(fails("behavior", None, meta("inconclusive", ok)), [])
+        out = fails("behavior", None, meta("inconclusive", [{"rule": "r", "kind": "flaky", "severity": "blocking",
+                                                             "input": 3, "observed": " ", "expected": "e"}]))
+        self.assertEqual(out[:3], ["findings[1].kind must be code | scenario | verification",
+                                   "findings[1].input must be a non-blank string",
+                                   "findings[1].observed must be a non-blank string"])
+
+    def test_coverage_must_hold_two_lists_of_strings(self):
+        for coverage in (None, [], {"checked": []}, {"checked": ["a"], "unchecked": [1]}, {"checked": "a",
+                                                                                           "unchecked": []}):
+            with self.subTest(coverage=coverage):
+                self.assertTrue(fails("code", None, meta("pass", coverage=coverage)))
+
+    def test_verdict_rules_per_lane(self):
+        scenario = {"rule": "r", "kind": "scenario", "severity": "blocking", **SYMPTOMS}
+        cases = [
+            ("code", meta("inconclusive"), ["verdict must be pass | reject"]),
+            ("code", meta("reject", [{**CODE, "severity": "non-blocking"}]),
+             ["reject needs at least one blocking code finding (new, or a blocking prior one reported open)"]),
+            ("code", meta("pass", [CODE]), ["pass allows no blocking finding"]),
+            ("code", meta("pass", [{**CODE, "severity": "non-blocking"}]), []),
+            ("behavior", meta("reject", [scenario]),
+             ["reject needs at least one blocking code finding (new, or a blocking prior one reported open)"]),
+            ("behavior", meta("pass", [scenario]), ["pass allows no blocking finding"]),
+            ("behavior", meta("inconclusive", [{**scenario, "kind": "code"}]),
+             ["inconclusive allows no blocking code finding (new, or a blocking prior one reported open)",
+              "inconclusive needs at least one scenario or verification finding (new, or a prior finding reported "
+              "open)"]),
+            ("behavior", meta("inconclusive"),
+             ["inconclusive needs at least one scenario or verification finding (new, or a prior finding reported "
+              "open)"]),
+        ]
+        for lane, metadata, expected in cases:
+            with self.subTest(lane=lane, verdict=metadata["verdict"]):
+                self.assertEqual(fails(lane, None, metadata), expected)
+
+    def test_prior_findings_reported_open_count_by_their_kind(self):
+        prior = {"t_b#1": BLOCKER, "t_b#2": ("verification", "non-blocking")}
+        reported = [status("t_b#1", "open"), status("t_b#2", "fixed")]
+        self.assertEqual(fails("behavior", prior, meta("reject", [], reported)), [])
+        reported = [status("t_b#1", "fixed"), status("t_b#2", "open")]
+        self.assertEqual(fails("behavior", prior, meta("inconclusive", [], reported)), [])
+        self.assertEqual(fails("code", PRIOR_1, meta("reject", [], [status("t_a#1", "open")])), [])
+
+    def test_an_open_prior_code_finding_counts_as_blocking_only_at_its_recorded_severity(self):
+        refused = "reject needs at least one blocking code finding (new, or a blocking prior one reported open)"
+        for lane in fl.VERIFY_LANES:
+            with self.subTest(lane=lane):
+                self.assertEqual(fails(lane, {"t_a#1": ADVISORY}, meta("reject", [], [status("t_a#1", "open")])),
+                                 [refused])
+                self.assertEqual(fails(lane, {"t_a#1": BLOCKER}, meta("reject", [], [status("t_a#1", "open")])), [])
+        scenario = {"rule": "r", "kind": "scenario", "severity": "non-blocking", **SYMPTOMS}
+        self.assertEqual(fails("behavior", {"t_a#1": ADVISORY},
+                               meta("inconclusive", [scenario], [status("t_a#1", "open")])), [])
+        self.assertEqual(fails("behavior", {"t_a#1": BLOCKER},
+                               meta("inconclusive", [scenario], [status("t_a#1", "open")])),
+                         ["inconclusive allows no blocking code finding (new, or a blocking prior one reported open)"])
+
+    def test_recorded_severity_downgrades_only_an_explicit_non_blocking_finding(self):
+        cases = [({"severity": "non-blocking"}, "non-blocking"), ({"severity": "blocking"}, "blocking"),
+                 ({"rule": "r"}, "blocking"), ({"severity": "major"}, "blocking"), ({"severity": None}, "blocking"),
+                 ("non-blocking", "blocking"), (None, "blocking"), (["non-blocking"], "blocking")]
+        for item, expected in cases:
+            with self.subTest(item=item):
+                self.assertEqual(fl.recorded_severity(item), expected)
+
+    def test_prior_findings_list_exactly_the_cards_ids_with_valid_statuses(self):
+        cases = [
+            (None, [status("t_a#1", "fixed")], ["prior_findings must be empty or absent: this Card has no "
+                                                "## Prior Findings section"]),
+            (None, [], []),
+            ({}, None, []),
+            (PRIOR_1, None, ["prior_findings is missing `t_a#1`: give every id of the Card's "
+                                       "## Prior Findings a status"]),
+            (PRIOR_1, [status("t_a#1", "fixed"), status("t_z#9", "fixed")],
+             ["prior_findings lists `t_z#9`, not in the Card's ## Prior Findings"]),
+            (PRIOR_1, [status("t_a#1", "fixed"), status("t_a#1", "fixed")],
+             ["prior_findings[2] lists `t_a#1` twice"]),
+            (PRIOR_1, [{"id": "t_a#1", "status": "gone", "evidence": ""}],
+             ["prior_findings[1].status must be fixed or open", "prior_findings[1].evidence must be a non-blank string"]),
+            (PRIOR_1, "t_a#1", ['prior_findings must be a list of {"id", "status", "evidence"} objects',
+                                          "prior_findings is missing `t_a#1`: give every id of the Card's "
+                                          "## Prior Findings a status"]),
+            (PRIOR_1, [status("t_a#1", "fixed"), {"status": "open"}],
+             ["prior_findings[2] must be an object with a string id"]),
+        ]
+        for prior, reported, expected in cases:
+            with self.subTest(prior=prior, reported=reported):
+                metadata = meta("pass") if reported is None else {**meta("pass"), "prior_findings": reported}
+                self.assertEqual(fails("code", prior, metadata), expected)
+
+    def test_failure_lines_never_echo_a_recorded_value(self):
+        secret = f"see {HIDDEN}"
+        metadata = {"verdict": secret, "findings": [{"rule": secret, "kind": secret, "severity": secret}],
+                    "coverage": {"checked": [secret], "unchecked": secret},
+                    "prior_findings": [{"id": secret, "status": secret, "evidence": secret}]}
+        out = fails("behavior", PRIOR_1, metadata)
+        self.assertTrue(out)
+        self.assertFalse([line for line in out if "holdout" in line or "login" in line], out)
+        self.assertIn("prior_findings lists an id that is not a finding id, not in the Card's ## Prior Findings", out)
+        message = fl.verify_handoff_message(out)
+        self.assertTrue(message.startswith(f"{fl.VERIFY_HANDOFF_PREFIX} {len(out)} check(s) failed.\n"))
+        self.assertEqual(len(message.splitlines()), len(out) + 2)
+
+    def test_metadata_must_be_an_object(self):
+        out = fails("code", None, None)
+        self.assertEqual(out[:2], ["metadata must be a JSON object", "verdict must be pass | reject"])
+
+    def test_documented_examples_pass_the_gate(self):
+        """Every metadata example the Verify skills and references document is a complete report."""
+        for lane, skill in (("code", "verify-code"), ("behavior", "verify-behavior")):
+            for path in sorted((PLUGIN_ROOT / "skills" / skill).rglob("*.md")):
+                blocks = re.findall(r"```json\n(.*?)```", path.read_text(encoding="utf-8"), re.S)
+                for block in blocks:
+                    if '"verdict"' not in block:
+                        continue
+                    example = json.loads(block.replace('"blocking|non-blocking"', '"non-blocking"')
+                                         .replace('"fixed|open"', '"fixed"'))
+                    prior = {p["id"]: BLOCKER for p in example.get("prior_findings") or []} or None
+                    with self.subTest(path=path.name, verdict=example["verdict"]):
+                        self.assertEqual(fails(lane, prior, example), [])
+
+
+class TestPriorFindingsStamp(unittest.TestCase):
+    ENTRIES = [{"id": "t_a#1", "kind": "code", "severity": "blocking"},
+               {"id": "d_x9#2", "kind": "verification", "severity": "non-blocking"}]
+
+    def test_the_stamp_parses_back(self):
+        body = "## Card\n" + fl.prior_findings_stamp(self.ENTRIES) + "\n## Unit\nwork\n"
+        self.assertIn("`t_a#1`=code/blocking `d_x9#2`=verification/non-blocking\n", body)
+        self.assertEqual(fl.parse_prior_findings_stamp(body), {"t_a#1": BLOCKER,
+                                                               "d_x9#2": ("verification", "non-blocking")})
+        self.assertEqual(fl.parse_prior_findings_stamp("## Card\n" + fl.prior_findings_stamp([]) + "\n"), {})
+        self.assertIsNone(fl.parse_prior_findings_stamp("## Card\n- Unit: `u1`\n"))
+
+    def test_a_stamp_inside_the_brief_is_not_read(self):
+        forged = "## Card\n- Unit: `u1`\n\n## Unit\n" + fl.prior_findings_stamp(self.ENTRIES)
+        self.assertIsNone(fl.parse_prior_findings_stamp(forged))
+
+    def test_repeated_or_malformed_stamps_fail_closed(self):
+        for line in ("- Prior findings: `t_a#1`=bogus/blocking\n", "- Prior findings: `t_a#1`=code/blocking extra\n",
+                     "- Prior findings: `t_a#1`=code\n", "- Prior findings: `t_a#1`=code/major\n",
+                     "- Prior findings:\n", fl.prior_findings_stamp(self.ENTRIES) * 2):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                fl.parse_prior_findings_stamp("## Card\n" + line)
+
+
+class TestPriorFindingsSection(unittest.TestCase):
+    def test_behavior_lines_carry_the_finding_as_recorded_and_code_lines_never_a_holdout(self):
+        long_text = "x" * (fl.MAX_TEXT_CHARS + 200)
+        tasks = [card("t_b1", "build", 0), card("t_code", "code", 1), card("t_beh", "behavior", 2)]
+        items = [BEHAVIOR_FINDING, "GET /status returns 500 instead of 200",
+                 {"rule": "r", "kind": "code", "input": "i", "observed": long_text, "expected": "e"}]
+        code_item = {**CODE, "repro": f"compare with {HIDDEN}"}
+        runs = {"t_beh": [run("reject", items)], "t_code": [run("reject", [code_item])]}
+        ledger = fl.build_findings_ledger(tasks, runs, [], unit="u1", restricted_names=["login.md"])
+        recorded = fl.recorded_findings(tasks, runs, unit="u1")
+        lines = [fl.render_prior_line(e) for e in fl.prior_findings(ledger, "behavior", recorded)]
+        self.assertEqual([json.loads(line.split(": recorded: ", 1)[1]) for line in lines], items)
+        self.assertTrue(all("\n" not in line for line in lines))
+        self.assertEqual(by_id(ledger)["t_beh#2"]["details"], {"finding": fl.WITHHELD_UNSTRUCTURED})
+        self.assertIn("[truncated: t_beh#3]", by_id(ledger)["t_beh#3"]["details"]["observed"])
+        code_line = fl.render_prior_line(fl.prior_findings(ledger, "code", recorded)[0])
+        self.assertNotIn("holdout", code_line)
+        self.assertIn(f"repro: {fl.WITHHELD_BARRIER}; attribution: introduced by the PR", code_line)
+
+    def test_round_two_inputs_are_the_open_entries_of_each_lane(self):
+        tasks, runs = round_two()
+        ledger = fl.build_findings_ledger(tasks, runs, [], unit="u1")
+        recorded = fl.recorded_findings(tasks, runs, unit="u1")
+        code = fl.prior_findings(ledger, "code", recorded)
+        self.assertEqual([e["id"] for e in code], ["t_code#2", "t_code2#1"])
+        self.assertEqual([e["recorded"] for e in code], ["plain string finding", {"rule": "r3", "kind": "code",
+                                                                                  "issue": "new"}])
+        self.assertEqual([e["severity"] for e in code], ["blocking", "blocking"])  # legacy: none recorded
+        self.assertEqual(fl.prior_findings(ledger, "behavior", recorded), [])
+        self.assertEqual(recorded["t_beh#1"], BEHAVIOR_FINDING)
+        with self.assertRaises(KeyError):
+            fl.prior_findings(ledger, "code", {})
+        self.assertEqual(fl.completed_verdict_lanes(tasks, runs, unit="u1"), frozenset({"code", "behavior"}))
+        self.assertEqual(fl.completed_verdict_lanes(tasks, runs, unit="u2"), frozenset())
+        self.assertEqual((fl.build_card_count(tasks, "u1"), fl.build_card_count(tasks, None)), (2, 0))
+        running = [{**t, "status": "running"} if t["id"] in ("t_beh", "t_beh2") else t for t in tasks]
+        self.assertEqual(fl.completed_verdict_lanes(running, runs, unit="u1"), frozenset({"code"}))
+
+    def test_each_line_starts_with_the_id_and_unknowns_are_named(self):
+        recorded = {"rule": "r\n  one", "issue": "multi\nline\u2028x"}
+        entry = {"id": "t_a#1", "lane": "code", "head_sha": SHA1, "round": 2, "kind": "code", "rule": "r one",
+                 "details": {"issue": "multi line"}, "recorded": recorded}
+        self.assertEqual(fl.render_prior_line(entry), f"`t_a#1` (round 2, head `{SHA1[:12]}`, kind `code`): "
+                                                      f"recorded: {json.dumps(recorded)}")
+        bare = {**entry, "head_sha": None, "round": None, "recorded": "legacy"}
+        self.assertEqual(fl.render_prior_line(bare),
+                         '`t_a#1` (round unknown, head `unknown`, kind `code`): recorded: "legacy"')
+        zero = fl.render_prior_line({**bare, "round": 0})
+        self.assertIn("(round 0,", zero)
+        section = fl.render_prior_findings([entry, bare])
+        self.assertTrue(section.startswith(f"\n{fl.PRIOR_FINDINGS_HEADING}\n"))
+        self.assertEqual([line for line in section.splitlines() if line.startswith("`")],
+                         [fl.render_prior_line(entry), fl.render_prior_line(bare)])
+        self.assertTrue(fl.render_prior_findings([]).endswith("\n\nnone\n"))
 
 
 if __name__ == "__main__":

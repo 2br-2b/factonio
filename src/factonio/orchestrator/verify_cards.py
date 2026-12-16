@@ -82,6 +82,7 @@ def diff_card_body(
     unit_line: str = "",
     local_only: bool = False,
     diff_command: Optional[str] = None,
+    prior_line: str = "",
 ) -> str:
     # Code Check: sees spec + approved design (if any) + PR diff; NEVER given holdout_dir.
     design_line = f"- Approved Design directory: `{design_dir}`\n" if design_dir else ""
@@ -105,6 +106,7 @@ def diff_card_body(
             f"{sha_line}"
             f"- Workstream: `{workstream}`\n"
             f"{unit_line}"
+            f"{prior_line}"
             f"{panel_line}"
             f"- Specification: `{spec_path}`\n"
             f"{design_line}\n"
@@ -127,6 +129,7 @@ def diff_card_body(
         f"{sha_line}"
         f"- Workstream: `{workstream}`\n"
         f"{unit_line}"
+        f"{prior_line}"
         f"{panel_line}"
         f"- Specification: `{spec_path}`\n"
         f"{design_line}\n"
@@ -210,6 +213,7 @@ def blackbox_card_body(
     local: Optional[dict[str, str]] = None,
     acceptance_path: Optional[Path] = None,
     unit_line: str = "",
+    prior_line: str = "",
 ) -> str:
     # Behavior Check: sees acceptance criteria + approved design previews (if any) + holdout + built app;
     # FORBIDDEN from reading git diff or source files. A linked acceptance.md replaces spec.md entirely.
@@ -226,6 +230,7 @@ def blackbox_card_body(
             f"{sha_line}"
             f"- Workstream: `{workstream}`\n"
             f"{unit_line}"
+            f"{prior_line}"
             f"{panel_line}"
             f"{acceptance_line}"
             f"{design_line}"
@@ -250,6 +255,7 @@ def blackbox_card_body(
         f"{sha_line}"
         f"- Workstream: `{workstream}`\n"
         f"{unit_line}"
+        f"{prior_line}"
         f"{panel_line}"
         f"{acceptance_line}"
         f"{design_line}"

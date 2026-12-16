@@ -15,7 +15,6 @@ import os
 import re
 import stat
 import threading
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -26,7 +25,7 @@ from ..foundation.git_cli import clean_git_env, parse_status_z, run_git_ro
 from ..foundation.store_kanban import (
     get_hermes_home_path,
     get_root_hermes_home_path,
-    open_kanban_ro,
+    read_task_row,
     resolve_kanban_db_path,
     task_workstream,
 )
@@ -149,16 +148,10 @@ def load_define_card(card_id: str) -> Optional[DefineCard]:
 
 @functools.lru_cache(maxsize=64)
 def _cached_define_card(db_path: str, hermes_home: str, card_id: str) -> Optional[DefineCard]:
-    conn = open_kanban_ro(db_path, strict=True)
-    if conn is None:
-        return None
-    with closing(conn):
-        row = conn.execute(
-            "SELECT id, title, body, skills, tenant AS workstream, workspace_path FROM tasks WHERE id = ?", (card_id,),
-        ).fetchone()
+    row = read_task_row(db_path, card_id, "id, title, body, skills, tenant AS workstream, workspace_path")
     if row is None:
         return None
-    return define_card_from_row(dict(row), scratch_root=Path(hermes_home) / "cache" / "scratch")
+    return define_card_from_row(row, scratch_root=Path(hermes_home) / "cache" / "scratch")
 
 
 clear_define_card_cache = _cached_define_card.cache_clear

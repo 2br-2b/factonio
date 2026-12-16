@@ -38,6 +38,7 @@ LEDGER_HEADING = "## Findings Ledger"
 FINDING_KINDS = ("code", "scenario", "verification")
 FINDING_STATUSES = ("fixed", "open")
 BEHAVIOR_SYMPTOMS = ("input", "observed", "expected")
+CODE_EVIDENCE = ("location", "issue", "repro", "attribution", "fix")
 RULE_NOT_STATED = "(not stated)"
 WITHHELD_BARRIER = "[withheld: barrier]"
 WITHHELD_UNSTRUCTURED = "[withheld: unstructured Behavior Check finding]"
@@ -411,3 +412,262 @@ def render_findings_ledger(ledger: Mapping[str, Any], *, retry_number: int, max_
         body = "\n".join(render_entry(e) for e in entries) if entries else "none"
         parts.append(f"\n### {title}\n{body}\n")
     return "".join(parts)
+
+
+# --- Verify Cards: Prior Findings and the Verify handoff ---------------------------------------------------------
+
+PRIOR_FINDINGS_HEADING = "## Prior Findings"
+PRIOR_FINDINGS_LABEL = "- Prior findings:"
+SURFACE_RULE = "no unrequested public surface"
+VERIFY_HANDOFF_PREFIX = "BLOCKED: kanban_complete verify handoff:"
+VERIFY_LANES = ("code", "behavior")
+LANE_VERDICTS = {"code": ("pass", "reject"), "behavior": ("pass", "reject", "inconclusive")}
+LANE_KINDS = {"code": ("code",), "behavior": FINDING_KINDS}
+SEVERITIES = ("blocking", "non-blocking")
+_FINDING_ID = r"[td]_[A-Za-z0-9_]+#[1-9][0-9]*"
+_FINDING_ID_RE = re.compile(_FINDING_ID)
+_PRIOR_STAMP_RE = re.compile(rf"`({_FINDING_ID})`=({'|'.join(FINDING_KINDS)})/({'|'.join(SEVERITIES)})")
+
+
+def completed_verdict_lanes(tasks: Any, runs_by_task: Any, *, unit: Optional[str]) -> frozenset[str]:
+    """The ledger lanes in which ``unit`` already has a completed (``done`` / ``archived``) Verdict."""
+    runs = runs_by_task if isinstance(runs_by_task, Mapping) else {}
+    cards = board_order(unit_cards(tasks, unit))
+    return frozenset(v["lane"] for v in _verdicts(cards, runs, _round_numbers(cards)) if v["completed"])
+
+
+def build_card_count(tasks: Any, unit: Optional[str]) -> int:
+    """How many Build Cards ``unit`` has (archived ones included): more than one means a Retry is being verified."""
+    return sum(1 for c in unit_cards(tasks, unit) if c["phase"] == "build")
+
+
+def recorded_findings(tasks: Any, runs_by_task: Any, *, unit: Optional[str]) -> dict[str, Any]:
+    """``{finding id: the finding exactly as its Verdict recorded it}`` for every Verify Card Verdict of ``unit`` (the
+    same Verdicts and ids as `build_findings_ledger`, before any barrier projection: Verify lanes only)."""
+    runs = runs_by_task if isinstance(runs_by_task, Mapping) else {}
+    cards = board_order(unit_cards(tasks, unit))
+    return {f"{v['card_id']}#{n}": item for v in _verdicts(cards, runs, _round_numbers(cards))
+            for n, item in enumerate(_findings(v["meta"]), start=1)}
+
+
+def recorded_severity(item: Any) -> str:
+    """The severity a finding was recorded with: ``non-blocking`` only when recorded so explicitly; a legacy finding
+    without one (or with an unknown value) stays ``blocking`` (fail closed)."""
+    return "non-blocking" if isinstance(item, Mapping) and item.get("severity") == "non-blocking" else "blocking"
+
+
+def prior_findings(ledger: Mapping[str, Any], lane: str, recorded: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The ledger's ``open`` entries of ``lane`` (``code`` or ``behavior``), in ledger order, each with its
+    ``recorded`` finding (`recorded_findings`; an id missing there raises ``KeyError``) and that finding's
+    ``severity`` (`recorded_severity`)."""
+    return [{**e, "recorded": recorded[e["id"]], "severity": recorded_severity(recorded[e["id"]])}
+            for e in ledger.get("entries") or [] if e["lane"] == lane and e["status"] == "open"]
+
+
+def _one_line(text: Any) -> str:
+    return " ".join(str(text).split())
+
+
+def _prior_text(entry: Mapping[str, Any]) -> str:
+    """The finding as recorded, as one line of JSON (ASCII-escaped, so it cannot break the line); a Code Check Card
+    whose recorded finding mentions a holdout gets the ledger's barrier-checked projection instead."""
+    recorded = json.dumps(entry["recorded"], sort_keys=False, default=str)
+    if entry["lane"] == "behavior" or not contains_holdout_reference(recorded):
+        return f"recorded: {recorded}"
+    details = "".join(f"; {_one_line(k)}: {_one_line(v)}" for k, v in entry["details"].items())
+    return f"rule: {_one_line(entry['rule'])}{details}"
+
+
+def render_prior_line(entry: Mapping[str, Any]) -> str:
+    """One prior finding on one line, starting with its id in backticks, then the finding as its lane recorded it."""
+    head = entry["head_sha"][:12] if entry.get("head_sha") else "unknown"
+    round_no = entry["round"] if entry.get("round") is not None else "unknown"
+    return f"`{entry['id']}` (round {round_no}, head `{head}`, kind `{entry['kind']}`): {_prior_text(entry)}"
+
+
+def prior_findings_stamp(entries: Sequence[Mapping[str, Any]]) -> str:
+    """The Card header stamp the Verify handoff gate reads: every listed id with its kind and severity, or
+    ``none``."""
+    tokens = " ".join(f"`{e['id']}`={e['kind']}/{e['severity']}" for e in entries)
+    return f"{PRIOR_FINDINGS_LABEL} {tokens or 'none'}\n"
+
+
+def parse_prior_findings_stamp(body: Any) -> Optional[dict[str, tuple[str, str]]]:
+    """``{finding id: (kind, severity)}`` from the Card header's one ``- Prior findings:`` stamp (``{}`` for
+    ``none``); ``None`` without a stamp. A repeated or malformed stamp raises ``ValueError`` (the gate fails
+    closed)."""
+    stamps = [line.strip() for line in card_header_block(body).splitlines()
+              if line.strip().startswith(PRIOR_FINDINGS_LABEL)]
+    if not stamps:
+        return None
+    rest = stamps[0][len(PRIOR_FINDINGS_LABEL):].strip()
+    found = _PRIOR_STAMP_RE.findall(rest)
+    if len(stamps) > 1 or (rest != "none" and (not found or " ".join(f"`{i}`={k}/{s}" for i, k, s in found) != rest)):
+        raise ValueError("the Card's Prior findings stamp is malformed")
+    return {i: (k, s) for i, k, s in found}
+
+
+def render_prior_findings(entries: Sequence[Mapping[str, Any]]) -> str:
+    """The generated ``## Prior Findings`` section of a Verify Card (one line per open finding of its lane)."""
+    lines = "\n".join(render_prior_line(e) for e in entries) or "none"
+    return (f"\n{PRIOR_FINDINGS_HEADING}\n"
+            "Generated by Factonio: the open findings of this lane from earlier Verdicts of this Unit. Report a status "
+            "for every id listed here in `metadata.prior_findings` as `{\"id\": \"<id>\", \"status\": \"fixed\" | "
+            "\"open\", \"evidence\": \"<what you ran or observed>\"}`, and no other id.\n\n"
+            f"{lines}\n")
+
+
+def surface_rule_section(builds: int) -> str:
+    """The Code Check section of a Retry round (decision 7)."""
+    return ("\n## Retry Round: No Unrequested Public Surface\n"
+            f"This Unit has {builds} Build Cards, so this Change is a Retry. Any public parameter, route, agent tool "
+            "or CLI flag the Change adds and `spec.md` does not ask for is a blocking `code` finding with rule "
+            f"`{SURFACE_RULE}`.\n")
+
+
+_LANE_FINDING_FIELDS = {
+    "code": "`kind: code` and non-blank `location`, `issue`, `repro`, `attribution` and `fix`",
+    "behavior": "`kind` (`code` | `scenario` | `verification`) and non-blank `input`, `observed` and `expected` "
+                "(observable symptoms only)",
+}
+_LANE_VERDICT_RULES = {
+    "code": "",
+    "behavior": " `inconclusive` allows no blocking `code` finding and needs at least one `scenario` or `verification` "
+                "finding (new, or a prior finding reported `open`).",
+}
+
+
+def verdict_report_section(lane: str) -> str:
+    """The ``## Verdict Report`` section of a ``lane`` Verify Card: the metadata the Verify handoff gate checks."""
+    verdicts = " | ".join(f"`{v}`" for v in LANE_VERDICTS[lane])
+    return ("\n## Verdict Report\n"
+            "Report every confirmed violation (after the first, keep checking the broken rule across the Change's other "
+            "inputs, paths and surfaces), plus what you checked and what you did not. `kanban_complete` is blocked "
+            "until its `metadata` holds:\n"
+            f"- `verdict`: {verdicts};\n"
+            "- `findings`: one object per confirmed violation, each with non-blank `rule`, `severity` (`blocking` | "
+            f"`non-blocking`) and {_LANE_FINDING_FIELDS[lane]}; only proven violations block;\n"
+            "- `coverage`: `{\"checked\": [...], \"unchecked\": [...]}` (lists of strings, possibly empty); unchecked "
+            "areas are never findings;\n"
+            "- `prior_findings`: `[{\"id\", \"status\": \"fixed\" | \"open\", \"evidence\"}]` for exactly the ids of "
+            f"this Card's `{PRIOR_FINDINGS_HEADING}` (empty or absent when it has none).\n"
+            "`reject` needs at least one blocking `code` finding (new, or a prior one the Card's `- Prior findings:` "
+            "stamp marks `code/blocking`, reported `open`); `pass` "
+            f"allows no blocking finding and no prior finding reported `open`.{_LANE_VERDICT_RULES[lane]}\n")
+
+
+def _nonblank(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _shown_id(value: str) -> str:
+    return f"`{value}`" if _FINDING_ID_RE.fullmatch(value) else "an id that is not a finding id"
+
+
+_LANE_TEXT_FIELDS = {"code": CODE_EVIDENCE, "behavior": BEHAVIOR_SYMPTOMS}
+
+
+def _finding_failures(lane: str, n: int, item: Any) -> list[str]:
+    if not isinstance(item, Mapping):
+        return [f"findings[{n}] must be an object with rule, severity and kind"]
+    out = [] if _nonblank(item.get("rule")) else [f"findings[{n}].rule must be a non-blank string"]
+    if item.get("severity") not in SEVERITIES:
+        out.append(f"findings[{n}].severity must be blocking or non-blocking")
+    if item.get("kind") not in LANE_KINDS[lane]:
+        out.append(f"findings[{n}].kind must be {' | '.join(LANE_KINDS[lane])}")
+    return out + [f"findings[{n}].{k} must be a non-blank string" for k in _LANE_TEXT_FIELDS[lane]
+                  if not _nonblank(item.get(k))]
+
+
+def _coverage_failures(coverage: Any) -> list[str]:
+    if not isinstance(coverage, Mapping):
+        return ['coverage must be {"checked": [...], "unchecked": [...]} (lists of strings, possibly empty)']
+    return [f"coverage.{key} must be a list of strings" for key in ("checked", "unchecked")
+            if not isinstance(coverage.get(key), list) or not all(isinstance(s, str) for s in coverage[key])]
+
+
+def _prior_item_failures(n: int, item: Mapping[str, Any]) -> list[str]:
+    out = [] if item.get("status") in FINDING_STATUSES else [f"prior_findings[{n}].status must be fixed or open"]
+    return out + ([] if _nonblank(item.get("evidence")) else [f"prior_findings[{n}].evidence must be a non-blank string"])
+
+
+def _reported_prior(items: Any) -> tuple[dict[str, Any], list[str]]:
+    """``({id: reported status}, failures)`` of a ``prior_findings`` list (absent: empty)."""
+    if not isinstance(items, list):
+        return {}, [] if items is None else ['prior_findings must be a list of {"id", "status", "evidence"} objects']
+    statuses: dict[str, Any] = {}
+    failures: list[str] = []
+    for n, item in enumerate(items, start=1):
+        fid = item.get("id") if isinstance(item, Mapping) else None
+        if not isinstance(item, Mapping) or not isinstance(fid, str):
+            failures.append(f"prior_findings[{n}] must be an object with a string id")
+        elif fid in statuses:
+            failures.append(f"prior_findings[{n}] lists {_shown_id(fid)} twice")
+        else:
+            statuses[fid] = item.get("status")
+            failures += _prior_item_failures(n, item)
+    return statuses, failures
+
+
+def _prior_id_failures(prior: Optional[Mapping[str, Any]], statuses: Mapping[str, Any]) -> list[str]:
+    if prior is None:
+        return [f"prior_findings must be empty or absent: this Card has no {PRIOR_FINDINGS_HEADING} section"] \
+            if statuses else []
+    missing = [f"`{i}`" for i in prior if i not in statuses]
+    extra = sorted({_shown_id(i) for i in statuses if i not in prior})
+    out = [f"prior_findings is missing {', '.join(missing)}: give every id of the Card's {PRIOR_FINDINGS_HEADING} "
+           "a status"] if missing else []
+    return out + ([f"prior_findings lists {', '.join(extra)}, not in the Card's {PRIOR_FINDINGS_HEADING}"]
+                  if extra else [])
+
+
+_NEW_OR_PRIOR = "(new, or a prior finding reported open)"
+_NEW_OR_PRIOR_BLOCKER = "(new, or a blocking prior one reported open)"
+
+
+def _verdict_failures(verdict: Optional[str], findings: Sequence[Any], open_prior: Mapping[str, tuple[str, str]]
+                      ) -> list[str]:
+    """The verdict rules over the object findings and the prior ids reported ``open`` (id -> (kind, severity))."""
+    items = [f for f in findings if isinstance(f, Mapping)]
+    code = ("code", "blocking") in open_prior.values() \
+        or any(f.get("severity") == "blocking" and f.get("kind") == "code" for f in items)
+    non_code = any(k != "code" for k, _ in open_prior.values()) \
+        or any(f.get("kind") in FINDING_KINDS[1:] for f in items)
+    listed = ", ".join(f"`{i}`" for i in open_prior)
+    checks = {
+        "reject": [(not code, f"reject needs at least one blocking code finding {_NEW_OR_PRIOR_BLOCKER}")],
+        "pass": [(any(f.get("severity") == "blocking" for f in items), "pass allows no blocking finding"),
+                 (bool(open_prior), f"pass allows no prior finding reported open ({listed})")],
+        "inconclusive": [(code, f"inconclusive allows no blocking code finding {_NEW_OR_PRIOR_BLOCKER}"),
+                         (not non_code, f"inconclusive needs at least one scenario or verification finding "
+                                        f"{_NEW_OR_PRIOR}")],
+    }
+    return [line for failed, line in checks.get(verdict or "", []) if failed]
+
+
+def verify_handoff_failures(lane: str, prior: Optional[Mapping[str, tuple[str, str]]], metadata: Any) -> list[str]:
+    """Why a Code Check (``lane="code"``) or Behavior Check (``"behavior"``) Verdict cannot be handed off, one line per
+    failed check (``[]``: it can). ``prior`` is the Card's Prior findings stamp (`parse_prior_findings_stamp`). Lines
+    name fields, indexes and listed finding ids only, never a recorded value."""
+    meta = metadata if isinstance(metadata, Mapping) else {}
+    failures = [] if isinstance(metadata, Mapping) else ["metadata must be a JSON object"]
+    verdict = meta.get("verdict") if meta.get("verdict") in LANE_VERDICTS[lane] else None
+    if verdict is None:
+        failures.append(f"verdict must be {' | '.join(LANE_VERDICTS[lane])}")
+    findings = meta.get("findings")
+    if not isinstance(findings, list):
+        failures.append("findings must be a list of finding objects (empty when there is none)")
+        findings = []
+    failures += [line for n, item in enumerate(findings, start=1) for line in _finding_failures(lane, n, item)]
+    failures += _coverage_failures(meta.get("coverage"))
+    statuses, prior_failures = _reported_prior(meta.get("prior_findings"))
+    failures += prior_failures + _prior_id_failures(prior, statuses)
+    open_prior = {i: ks for i, ks in (prior or {}).items() if statuses.get(i) == "open"}
+    return failures + _verdict_failures(verdict, findings, open_prior)
+
+
+def verify_handoff_message(failures: Sequence[str]) -> str:
+    """The ``kanban_complete`` block message: the prefix, then one line per failed check."""
+    lines = "\n".join(f"- {line}" for line in failures)
+    return (f"{VERIFY_HANDOFF_PREFIX} {len(failures)} check(s) failed.\n{lines}\n"
+            "Fix each one in the kanban_complete metadata, then call kanban_complete again.")

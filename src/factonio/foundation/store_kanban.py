@@ -102,6 +102,17 @@ def open_kanban_ro(db_path: PathLike, *, timeout: float = 3.0, strict: bool = Fa
     return conn
 
 
+def read_task_row(db_path: PathLike, card_id: str, columns: str) -> Optional[dict[str, Any]]:
+    """``columns`` (a trusted SELECT list) of one ``tasks`` row, read-only and strict (`open_kanban_ro`); ``None``
+    when the database file or the row is absent."""
+    conn = open_kanban_ro(db_path, strict=True)
+    if conn is None:
+        return None
+    with closing(conn):
+        row = conn.execute(f"SELECT {columns} FROM tasks WHERE id = ?", (card_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
 def chunked_in_query(
     conn: sqlite3.Connection,
     sql_template: str,

@@ -206,7 +206,7 @@ For example, a Python Repository (cite the Repository's own runner, such as `npm
 ```json
 {
   "phase": "verify-code",
-  "verdict": "pass",
+  "verdict": "reject",
   "repo": "owner/repo",
   "pr_number": 42,
   "head_sha": "<40-char commit sha>",
@@ -219,6 +219,8 @@ For example, a Python Repository (cite the Repository's own runner, such as `npm
   ],
   "findings": [
     {
+      "rule": "retries back off up to max_delay_seconds",
+      "kind": "code",
       "severity": "blocking",
       "location": "src/webhooks.py:84",
       "issue": "Retry delay overflows when attempt > 30.",
@@ -226,6 +228,10 @@ For example, a Python Repository (cite the Repository's own runner, such as `npm
       "attribution": "introduced by PR",
       "fix": "Cap backoff at max_delay_seconds before exponentiation."
     }
+  ],
+  "coverage": {"checked": ["backoff() for attempts 0-40", "send_webhook retry path"], "unchecked": ["live forge delivery"]},
+  "prior_findings": [
+    {"id": "t_a1b2c3#1", "status": "fixed", "evidence": "python3 -m pytest tests/test_webhooks.py -k timeout -q -> 3 passed"}
   ]
 }
 ```

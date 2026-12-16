@@ -46,6 +46,7 @@ from .verify_cards import (
 )
 from .contracts import format_journey_section
 from .mechanical_verify import mv_blocked, mv_spawn_inputs, mv_spawned, mv_summary, mechanical_verify_sections
+from .verify_prior import lane_body, verify_round_inputs
 from .specialists import policy_reviewers, spawn_specialist_cards, specialist_plan
 
 
@@ -129,6 +130,7 @@ def verify_context(repo: dict[str, Any], workstream: str, pr: Optional[int], loc
         "harness_path": str(Path(repo_path) / HARNESS_DIR_NAME / VERIFY_MD_NAME) if harness_section else None,
         "target_why": target_why,
         "unit": unit,
+        "round": verify_round_inputs(workstream, board, unit),
         "mv_stamps": stamps,
         "mv_evidence": {"mechanical_verify_decision_id": gate.get("decision_id"), "mechanical_verify": mv_summary(gate)} if gate else {},
         "diff_forge": diff_forge_kwargs(repo, pr),
@@ -221,10 +223,8 @@ def spawn_standard_verify(ctx: dict[str, Any], mode: Optional[dict[str, Any]],
     code_lane_model = phase_model_kwargs("verify", ctx["slug"], subphase="verify_code")
     behavior_lane_model = None if receipt is not None else phase_model_kwargs("verify", ctx["slug"], subphase="verify_behavior")
     bb_id: Optional[str] = None
-    diff_body = diff_card_body(**ctx["common"], **ctx["diff_forge"]) + ctx["code_journeys"] + diff_suffix
-    bb_body = None if behavior_lane_model is None else blackbox_card_body(
-        **ctx["common"], holdout_dir=ctx["holdout_dir"], hint_section=ctx["hint_section"],
-        acceptance_path=ctx["acceptance_path"]) + bb_suffix
+    diff_body = code_lane_body(ctx, diff_suffix)
+    bb_body = None if behavior_lane_model is None else behavior_lane_body(ctx, bb_suffix)
     require_verify_unit_stamps(ctx, [diff_body] + ([bb_body] if bb_body is not None else []))
     require_reasoning_effort_support([code_lane_model["reasoning_effort"], (behavior_lane_model or {}).get("reasoning_effort")])
     with connect_closing(board=ctx["board"]) as conn:
@@ -278,20 +278,27 @@ def require_verify_unit_stamps(ctx: dict[str, Any], bodies: list[str]) -> None:
         require_unit_stamp(body, ctx.get("unit"), "Generated Verification card body")
 
 
+def code_lane_body(ctx: dict[str, Any], suffix: str, *, panel_line: str = "", panel_note: str = "") -> str:
+    """The Code Check body: it ends with the `## Verdict Report` and, when the Unit has an earlier Code Check Verdict,
+    the stamped `## Prior Findings` (in a Retry round also the public-surface rule); the stamp must parse back."""
+    return lane_body(ctx["round"], "code", lambda stamp: diff_card_body(
+        **ctx["common"], **ctx["diff_forge"], panel_line=panel_line, prior_line=stamp),
+        ctx["code_journeys"] + panel_note + suffix)
+
+
+def behavior_lane_body(ctx: dict[str, Any], suffix: str, *, panel_line: str = "", panel_note: str = "") -> str:
+    """The Behavior Check body, with its `## Verdict Report` and (after an earlier Behavior Check Verdict) its stamped
+    `## Prior Findings`; the stamp must parse back."""
+    return lane_body(ctx["round"], "behavior", lambda stamp: blackbox_card_body(
+        **ctx["common"], holdout_dir=ctx["holdout_dir"], hint_section=ctx["hint_section"], panel_line=panel_line,
+        acceptance_path=ctx["acceptance_path"], prior_line=stamp), panel_note + suffix)
+
+
 def panel_lane_bodies(ctx: dict[str, Any], panel_id: str, entry: dict[str, Any],
                       suffixes: tuple[str, str]) -> tuple[str, str]:
     panel_line = panel_card_line(panel_id, entry)
-    diff_body = (
-        diff_card_body(**ctx["common"], **ctx["diff_forge"], panel_line=panel_line) + ctx["code_journeys"]
-        + PANEL_LANE_NOTE + suffixes[0]
-    )
-    bb_body = (
-        blackbox_card_body(**ctx["common"], holdout_dir=ctx["holdout_dir"], hint_section=ctx["hint_section"],
-                           panel_line=panel_line, acceptance_path=ctx["acceptance_path"])
-        + PANEL_LANE_NOTE
-        + suffixes[1]
-    )
-    return diff_body, bb_body
+    return (code_lane_body(ctx, suffixes[0], panel_line=panel_line, panel_note=PANEL_LANE_NOTE),
+            behavior_lane_body(ctx, suffixes[1], panel_line=panel_line, panel_note=PANEL_LANE_NOTE))
 
 
 def spawn_panel_lane(ctx: dict[str, Any], conn: Any, panel: dict[str, Any], entry: dict[str, Any],

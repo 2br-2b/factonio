@@ -1455,7 +1455,7 @@ class TestRoleDriftGuard(unittest.TestCase):
             return self.hook(tool_name="read_file", args={})  # `_call` patches os.environ, which is not thread-safe
 
         with mock.patch.object(self.tools, "log_decision", side_effect=slow_log), \
-                mock.patch.object(self.dg, "open_kanban_ro", wraps=self.dg.open_kanban_ro) as opened, \
+                mock.patch.object(self.dg, "read_task_row", wraps=self.dg.read_task_row) as opened, \
                 mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": card}), ThreadPoolExecutor(n) as pool:
             results = list(pool.map(detect, range(n)))
         self.assertEqual([r["action"] for r in results], ["block"] * n)
@@ -1734,7 +1734,7 @@ class TestRoleDriftGuard(unittest.TestCase):
         (self.workspace / "README.md").write_text("edited\n")
         self._scratch(build)
         with mock.patch.object(self.dg, "run_git_ro", side_effect=AssertionError("git ran")), \
-                mock.patch.object(self.dg, "open_kanban_ro", wraps=self.dg.open_kanban_ro) as opened:
+                mock.patch.object(self.dg, "read_task_row", wraps=self.dg.read_task_row) as opened:
             for card in (build, self._start("quick"), "t_missing"):
                 for tool in ("terminal", "read_file", "kanban_complete"):
                     self.assertIsNone(self._call(card, tool), (card, tool))
