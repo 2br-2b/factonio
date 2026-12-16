@@ -1450,7 +1450,8 @@ class TestGapWaiverApproval(unittest.TestCase):
 class TestJourneyLooseningAcceptanceCli(unittest.TestCase):
     """`hermes factonio harness approve --accept-journey-loosening` (owner context: `isolated_hermes_home`)."""
 
-    def _repo(self, home: Path) -> tuple[Path, str, str]:
+    def _repo(self, home: Path, companions: tuple[str, ...] = ()) -> tuple[Path, str, str]:
+        """``(repo, base, head)``: ``head`` raises the journey target and also changes each of ``companions``."""
         from tests._mechanical_verify import _register_repo
         from tests.test_journey_receipts import _journey_feature_repo
 
@@ -1459,6 +1460,8 @@ class TestJourneyLooseningAcceptanceCli(unittest.TestCase):
         _git(repo, "checkout", "-q", "-b", "relax")
         path = repo / ".factonio/harness.json"
         path.write_text(path.read_text().replace('"target": 2000', '"target": 2500'))
+        for companion in companions:
+            _write(repo, companion, "pins the relaxed target\n")
         return repo, base, _commit_all(repo, "relax the target")
 
     def _rows(self) -> list[dict[str, Any]]:
@@ -1540,6 +1543,66 @@ class TestJourneyLooseningAcceptanceCli(unittest.TestCase):
             self.assertEqual(get_harness_approval_status("acme/svc")["approved_digest"], approved)
             self.assertEqual(sorted(p.relative_to(home) for p in home.rglob("*") if "trail.db" not in p.name), before)
 
+    COMPANIONS = ("docs/contract.md", "tests/test_pin.py")
+
+    def test_accepts_a_change_naming_every_companion_file_exactly(self):
+        with isolated_hermes_home() as home:
+            _, base, head = self._repo(home, self.COMPANIONS)
+            run = harness_cli()
+            argv = ("harness", "approve", "acme/svc", "--ref", head, "--base", "main", "--accept-journey-loosening",
+                    "--why", "owner relaxes the bound", "--allow-path", "tests/test_pin.py", "--allow-path",
+                    "docs/contract.md", "--allow-path", "docs/contract.md")
+            code, out, err = run(*argv, "--json")
+            self.assertEqual(code, 0, out + err)
+            accepted = json.loads(out)["journey_acceptance"]
+            self.assertEqual((accepted["status"], accepted["allowed_paths"]), ("written", list(self.COMPANIONS)))
+            [row] = self._rows()
+            self.assertEqual((row["evidence"]["base_sha"], row["evidence"]["head_sha"],
+                              row["evidence"]["allowed_paths"]), (base, head, list(self.COMPANIONS)))
+            code, out, _ = run(*argv)
+            self.assertEqual(code, 0)
+            self.assertIn("allowed paths: docs/contract.md, tests/test_pin.py", out)
+            self.assertEqual(len(self._rows()), 1)
+
+    def test_companion_refusals_write_nothing(self):
+        from factonio.harness import get_harness_approval_status
+
+        with isolated_hermes_home() as home:
+            repo, _, head = self._repo(home, self.COMPANIONS)
+            _git(repo, "checkout", "-q", "main")
+            run = harness_cli()
+            accept = ("harness", "approve", "acme/svc", "--ref", head, "--base", "main", "--accept-journey-loosening",
+                      "--why", "w")
+            named = ("--allow-path", "docs/contract.md")
+            cases = {
+                "none named": (accept, "outside .factonio/"),
+                "one missing": ((*accept, *named), "tests/test_pin.py"),
+                "unchanged": ((*accept, *named, "--allow-path", "tests/test_pin.py", "--allow-path", "README.md"),
+                              "README.md"),
+                "harness file": ((*accept, *named, "--allow-path", "tests/test_pin.py", "--allow-path",
+                                  ".factonio/harness.json"), ".factonio"),
+                "pinned probe": ((*accept, *named, "--allow-path", "tests/test_pin.py", "--allow-path",
+                                  "tools/probe.py"), "tools/probe.py"),
+                "directory": ((*accept, *named, "--allow-path", "tests/test_pin.py", "--allow-path", "tests"), "names no file this Change changes"),
+                "directory slash": ((*accept, *named, "--allow-path", "tests/"), "normalized"),
+                "glob": ((*accept, *named, "--allow-path", "tests/*.py"), "normalized"),
+                "dot segment": ((*accept, *named, "--allow-path", "./tests/test_pin.py"), "normalized"),
+                "absolute": ((*accept, *named, "--allow-path", str(repo / "tests/test_pin.py")), "normalized"),
+                "nul": ((*accept, *named, "--allow-path", "tests/test_pin.py\x00"), "normalized"),
+                "blank": ((*accept, *named, "--allow-path", " "), "normalized"),
+                "without accept": (("harness", "approve", "acme/svc", *named), "--allow-path applies only"),
+            }
+            approved = get_harness_approval_status("acme/svc")["approved_digest"]
+            before = sorted(p.relative_to(home) for p in home.rglob("*") if "trail.db" not in p.name)
+            for label, (argv, why) in cases.items():
+                with self.subTest(label):
+                    code, out, err = run(*argv, "--json")
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn(why, json.loads(out)["error"])
+            self.assertEqual(self._rows(), [])
+            self.assertEqual(get_harness_approval_status("acme/svc")["approved_digest"], approved)
+            self.assertEqual(sorted(p.relative_to(home) for p in home.rglob("*") if "trail.db" not in p.name), before)
+
     def test_every_worker_origin_is_refused_with_zero_writes(self):
         from factonio.config import config
         from factonio.harness.approval import HarnessOwnerOnlyError
@@ -1559,8 +1622,16 @@ class TestJourneyLooseningAcceptanceCli(unittest.TestCase):
                                        "--accept-journey-loosening", "--why", "w", "--json")
                     self.assertEqual(code, 1)
                     self.assertIn("owner-only", json.loads(out)["error"])
+                    code, out, _ = run("harness", "approve", "acme/svc", "--ref", head, "--base", "main",
+                                       "--accept-journey-loosening", "--why", "w", "--allow-path", "README.md",
+                                       "--json")
+                    self.assertEqual(code, 1)
+                    self.assertIn("owner-only", json.loads(out)["error"])
                     with self.assertRaises(HarnessOwnerOnlyError):
                         accept_journey_loosening_change("acme/svc", ref=head, base_ref="main", why="w")
+                    with self.assertRaises(HarnessOwnerOnlyError):
+                        accept_journey_loosening_change("acme/svc", ref=head, base_ref="main", why="w",
+                                                        allowed_paths=["README.md"])
             self.assertEqual(sorted(p.relative_to(home) for p in home.rglob("*")), before)
             self.assertEqual(self._rows(), [])
 

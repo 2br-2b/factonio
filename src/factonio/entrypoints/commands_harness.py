@@ -263,6 +263,8 @@ def _print_harness_approve(res: dict[str, Any]) -> None:
               f"{accepted['base_sha'][:12]} head {accepted['head_sha'][:12]} digest {accepted['findings_digest'][:12]}")
         for j in accepted["loosened_journeys"]:
             print(f"    {j['journey']} [{j['hook']}]: {j['reason']}")
+        if accepted.get("allowed_paths"):
+            print(f"    allowed paths: {', '.join(accepted['allowed_paths'])}")
 
 
 _AUDIT_LIST_KEYS = (
@@ -505,7 +507,10 @@ def build_harness_parser(p: Any) -> Any:
                    help="approve (owner only): with --ref <full head SHA>, --base <ref> and --why, record one reserved "
                    "journey_contract_acceptance of exactly that head's journey-contract loosening against the base, "
                    "then approve the head's harness; refused for a head without journey loosening or one that changes "
-                   "any file outside .factonio/ and its journeys' probe / fixtures.")
+                   "any file outside .factonio/ and its journeys' probe / fixtures not named by --allow-path.")
+    p.add_argument("--allow-path", dest="allow_paths", action="append", default=None, metavar="PATH",
+                   help="approve --accept-journey-loosening (repeatable): one exact repository-relative companion file "
+                   "the Change also changes (no glob or directory); every such file must be named.")
     p.add_argument("--why", default=None, help="approve --accept-journey-loosening: the owner's rationale (required).")
     p.add_argument("--evidence", default=None,
                    help="journeys: evaluate this journey_perf evidence file (a regular, non-symlink file of at most "

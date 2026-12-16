@@ -14,7 +14,7 @@ import json
 import re
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, TypeGuard
 
-from ..foundation.validators import is_full_sha, validate_repo_path
+from ..foundation.validators import is_full_sha, validate_repo_path, validate_runner_rel_path
 from ..foundation.vocabulary import JOURNEY_ACCEPTANCE_SCHEMA_VERSION, redact_holdout_text
 
 ACCEPTED_KEY = "accepted_journey_loosening"
@@ -105,20 +105,56 @@ def upgrade_path_violations(changed: Iterable[str], pinned: Sequence[str], match
                    if not (p == ".factonio" or p.startswith(".factonio/") or match(pinned, p))})
 
 
+MAX_LISTED_PATHS = 5
+
+
+def _listed(paths: Sequence[str]) -> str:
+    more = f" (+{len(paths) - MAX_LISTED_PATHS} more)" if len(paths) > MAX_LISTED_PATHS else ""
+    return ", ".join(paths[:MAX_LISTED_PATHS]) + more
+
+
+def validate_allowed_paths(paths: Optional[Sequence[Any]]) -> list[str]:
+    """The owner's ``--allow-path`` values, sorted and distinct: each an exact normalized repository-relative file path
+    (`validate_runner_rel_path`: no glob, ``.`` / ``..`` segment, absolute path or trailing ``/``); ``ValueError``
+    otherwise."""
+    if paths is None:
+        return []
+    if not isinstance(paths, (list, tuple)):
+        raise ValueError("--allow-path values must be a list of repository-relative file paths")
+    return sorted({validate_runner_rel_path(p, "--allow-path") for p in paths})
+
+
+def companion_path_errors(outside: Sequence[str], allowed: Sequence[str]) -> Optional[str]:
+    """Why the owner-named ``allowed`` companion files do not cover the Change's ``outside`` paths
+    (`upgrade_path_violations`) exactly, ``None`` when they do. Every outside path must be named, and every named
+    path must be one of them, so a directory, an unchanged file or a yardstick path never widens the acceptance."""
+    unnamed = sorted(set(outside) - set(allowed))
+    if unnamed:
+        return (f"the Change also changes files outside .factonio/ and its journeys' probe / fixtures "
+                f"({_listed(unnamed)}): a product Change can never accept its own yardstick change")
+    extra = sorted(set(allowed) - set(outside))
+    if extra:
+        return (f"--allow-path names no file this Change changes outside .factonio/ and its journeys' probe / "
+                f"fixtures ({_listed(extra)}): name each changed companion file exactly")
+    return None
+
+
 def build_acceptance_evidence(*, repo: str, base_sha: str, head_sha: str, loosened_journeys: Sequence[Mapping[str, Any]],
-                              approval_digest: str) -> dict[str, Any]:
-    """The reserved acceptance row's evidence; ``ValueError`` on any malformed field (never coerced)."""
+                              approval_digest: str, allowed_paths: Sequence[str] = ()) -> dict[str, Any]:
+    """The reserved acceptance row's evidence, plus the owner-named ``allowed_paths`` companion files when any;
+    ``ValueError`` on any malformed field (never coerced)."""
     for name, sha in (("base_sha", base_sha), ("head_sha", head_sha)):
         if not is_full_sha(sha):
             raise ValueError(f"{name} must be a full commit SHA")
     if not (isinstance(approval_digest, str) and _DIGEST_RE.fullmatch(approval_digest)):
         raise ValueError("approval_digest must be a 64-character lowercase hex SHA-256 digest")
     entries = _entries(loosened_journeys) or []
+    allowed = {"allowed_paths": validate_allowed_paths(allowed_paths)} if allowed_paths else {}
     return {
         "schema_version": JOURNEY_ACCEPTANCE_SCHEMA_VERSION, "repo": validate_repo_path(repo), "base_sha": base_sha.lower(),
         "head_sha": head_sha.lower(), "findings_digest": journey_findings_digest(loosened_journeys),
         "loosened_journeys": [dict(zip(_ENTRY_KEYS, e, strict=True)) for e in entries],
-        "approval_digest": approval_digest,
+        "approval_digest": approval_digest, **allowed,
     }
 
 

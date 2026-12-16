@@ -47,12 +47,13 @@ Every contract is part of the owner's approval digest, so every edit needs a fre
 A loosening merges only through an owner acceptance of that exact Change:
 
 ```bash
-hermes factonio harness approve <repo> --ref <full head sha> --base <ref> --accept-journey-loosening --why "<rationale>" --json
+hermes factonio harness approve <repo> --ref <full head sha> --base <ref> --accept-journey-loosening --why "<rationale>" [--allow-path <file>]... --json
 ```
 
 - Only the owner can run it. In the `factonio` worker profile or a Kanban worker run it exits 1 and writes nothing.
 - The Change may touch only `.factonio/` and the journeys' `probe` / `fixtures` files. A product Change never accepts its own yardstick change, so ship the contract change first as its own Change.
-- The acceptance binds the Repository, base SHA, head SHA and journey-findings digest. A new commit, a moved base or any extra finding voids it.
+- Companion files that must change with the contract, such as tests or docs pinning the old numbers, are allowed only when the owner names each one exactly with a repeatable `--allow-path <file>`. Every other changed file must be named, and every named path must be a changed file: a glob, a directory, an unchanged file or a yardstick path refuses.
+- The acceptance binds the Repository, base SHA, head SHA, journey-findings digest and the named `allowed_paths`. A new commit, a moved base or any extra finding voids it.
 - Agent tools, Specification text and countersign rows never count. [Owner acceptance](configuration.md#owner-acceptance) has the full rules.
 
 A **ceiling** is the owner's dated exception for a known miss: `value` above `target`, an `owner`, a `reason` and a `review_by` date at most 90 days ahead. A miss within it passes as `within_ceiling` and is still listed under `target_misses`. Nothing renews or relaxes a ceiling automatically, and an overdue one fails the journey.

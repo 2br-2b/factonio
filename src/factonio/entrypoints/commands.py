@@ -590,13 +590,16 @@ def _run_harness_approve(args: Any) -> dict[str, Any]:
     accept = bool(getattr(args, "accept_journey_loosening", False))
     if getattr(args, "why", None) is not None and not accept:
         raise ValueError("--why applies only to harness approve --accept-journey-loosening")
+    if getattr(args, "allow_paths", None) and not accept:
+        raise ValueError("--allow-path applies only to harness approve --accept-journey-loosening")
     if not accept:
         return approve_harness(args.repo, ref=getattr(args, "ref", None), revoke=bool(getattr(args, "revoke", False)))
     if getattr(args, "revoke", False):
         raise ValueError("--accept-journey-loosening cannot be combined with --revoke")
     if getattr(args, "ref", None) is None or getattr(args, "base_ref", None) is None:
         raise ValueError("harness approve --accept-journey-loosening requires --ref <full head SHA> and --base <ref>")
-    return accept_journey_loosening_change(args.repo, ref=args.ref, base_ref=args.base_ref, why=args.why)
+    return accept_journey_loosening_change(args.repo, ref=args.ref, base_ref=args.base_ref, why=args.why,
+                                           allowed_paths=getattr(args, "allow_paths", None))
 
 
 def _run_harness_migrate(args: Any) -> dict[str, Any]:
