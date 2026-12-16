@@ -108,6 +108,17 @@ A high-Rigor Verify runs one isolated check pair per model of a multi-vendor `ve
 - It adds a `disagreement_summary` and findings, and logs `verify_panel_consensus` to `trail.db`.
 - One multi-vendor router can supply every lane (see [Configuration](configuration.md#phase-models)).
 
+## Specialist reviewers
+
+A Repository owner can add reviewers for one concern each, such as SDK compatibility or maintainability. [Configuration](configuration.md#specialist-reviewers) documents the policy, its commands and the API.
+
+- The policy lives only in the Repository registry under the Hermes home. Only the owner writes it, never a worker, an agent tool or a checkout.
+- After Mechanical Verification passes, every Verify round spawns one isolated `factonio:verify-specialist` Card per reviewer beside the built-in checks. This includes a docs-only Change, an earned fast path and `rigor: high`.
+- A specialist Card reads the Code Check inputs and its own brief. It never reads `holdout/`, another reviewer's brief or other findings, and its Verdict never counts as a Code Check, Behavior Check or Panel lane.
+- A `required` reviewer gates publication and landing at the exact head, base and required policy revision. A `reject` or `inconclusive` passes only through its own owner countersign (`hermes factonio countersign --specialist`).
+- An `advisory` reviewer is shown and never waited for.
+- The [example briefs and offline walkthrough](examples/specialist-reviewers/README.md) show an advisory duplication finding, a countersigned intentional SDK break, a docs-only review and a missing baseline.
+
 ## Arena (opt-in)
 
 An Arena runs rival candidates for a contested Specification or Design. The [Manual](https://factonio.omnim.ai/docs/learn/retries-panels-stacking-and-trail/#the-arena) explains the judge.

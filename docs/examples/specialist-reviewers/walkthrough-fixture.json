@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "about": "Offline walkthrough fixture for the example specialist reviewers. tests/test_specialist_examples.py builds a disposable local Git Repository per entry of `repositories` (branch `main`), then commits each case's `changes` on its own branch.",
+  "repositories": {
+    "acme-sdk": {
+      "README.md": "# Acme SDK\n\nCreate a `Client` with the API base URL, call `get`, then `close` it.\n",
+      "acme_sdk/__init__.py": "\"\"\"Acme SDK.\"\"\"\n\nfrom acme_sdk.client import Client\n\n__all__ = [\"Client\"]\n",
+      "acme_sdk/client.py": "\"\"\"Acme SDK client.\"\"\"\n\n\nclass Client:\n    \"\"\"Talks to the Acme API.\"\"\"\n\n    def __init__(self, base_url: str) -> None:\n        self.base_url = base_url.rstrip(\"/\")\n\n    def get(self, path: str) -> str:\n        return f\"GET {self.base_url}/{path.lstrip('/')}\"\n\n    def close(self) -> None:\n        self.base_url = \"\"\n",
+      "api/public-api.txt": "acme_sdk.Client\nacme_sdk.client.Client\nacme_sdk.client.Client.close\nacme_sdk.client.Client.get\n"
+    },
+    "legacy-sdk": {
+      "README.md": "# Acme SDK\n\nCreate a `Client` with the API base URL, call `get`, then `close` it.\n",
+      "acme_sdk/__init__.py": "\"\"\"Acme SDK.\"\"\"\n\nfrom acme_sdk.client import Client\n\n__all__ = [\"Client\"]\n",
+      "acme_sdk/client.py": "\"\"\"Acme SDK client.\"\"\"\n\n\nclass Client:\n    \"\"\"Talks to the Acme API.\"\"\"\n\n    def __init__(self, base_url: str) -> None:\n        self.base_url = base_url.rstrip(\"/\")\n\n    def get(self, path: str) -> str:\n        return f\"GET {self.base_url}/{path.lstrip('/')}\"\n\n    def close(self) -> None:\n        self.base_url = \"\"\n"
+    }
+  },
+  "cases": [
+    {
+      "id": "advisory-duplication",
+      "repository": "acme-sdk",
+      "branch": "feat/json-helpers",
+      "message": "Add JSON request helpers",
+      "changes": {
+        "acme_sdk/client.py": "\"\"\"Acme SDK client.\"\"\"\n\n\nclass Client:\n    \"\"\"Talks to the Acme API.\"\"\"\n\n    def __init__(self, base_url: str) -> None:\n        self.base_url = base_url.rstrip(\"/\")\n\n    def get(self, path: str) -> str:\n        return f\"GET {self.base_url}/{path.lstrip('/')}\"\n\n    def get_json(self, path: str) -> dict[str, str]:\n        url = f\"{self.base_url}/{path.lstrip('/')}\"\n        body = {\"method\": \"GET\", \"url\": url}\n        return body\n\n    def fetch_json(self, path: str) -> dict[str, str]:\n        url = f\"{self.base_url}/{path.lstrip('/')}\"\n        body = {\"method\": \"GET\", \"url\": url}\n        return body\n\n    def close(self) -> None:\n        self.base_url = \"\"\n"
+      }
+    },
+    {
+      "id": "removed-public-method",
+      "repository": "acme-sdk",
+      "branch": "feat/drop-close",
+      "message": "Drop Client.close for 2.0: the client holds no connection",
+      "changes": {
+        "acme_sdk/client.py": "\"\"\"Acme SDK client.\"\"\"\n\n\nclass Client:\n    \"\"\"Talks to the Acme API.\"\"\"\n\n    def __init__(self, base_url: str) -> None:\n        self.base_url = base_url.rstrip(\"/\")\n\n    def get(self, path: str) -> str:\n        return f\"GET {self.base_url}/{path.lstrip('/')}\"\n",
+        "api/public-api.txt": "acme_sdk.Client\nacme_sdk.client.Client\nacme_sdk.client.Client.get\n"
+      }
+    },
+    {
+      "id": "docs-only",
+      "repository": "acme-sdk",
+      "branch": "docs/usage",
+      "message": "Document the client lifecycle",
+      "changes": {
+        "README.md": "# Acme SDK\n\nCreate a `Client` with the API base URL, call `get`, then `close` it.\n\nCall `close` once per client. A closed client builds no further requests.\n"
+      }
+    },
+    {
+      "id": "missing-baseline",
+      "repository": "legacy-sdk",
+      "branch": "feat/ping",
+      "message": "Add Client.ping",
+      "changes": {
+        "acme_sdk/client.py": "\"\"\"Acme SDK client.\"\"\"\n\n\nclass Client:\n    \"\"\"Talks to the Acme API.\"\"\"\n\n    def __init__(self, base_url: str) -> None:\n        self.base_url = base_url.rstrip(\"/\")\n\n    def get(self, path: str) -> str:\n        return f\"GET {self.base_url}/{path.lstrip('/')}\"\n\n    def ping(self) -> str:\n        return f\"HEAD {self.base_url}/\"\n\n    def close(self) -> None:\n        self.base_url = \"\"\n"
+      }
+    }
+  ]
+}
