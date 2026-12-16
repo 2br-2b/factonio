@@ -13,7 +13,8 @@ from typing import Any, Optional
 CONFIRMATIONS: tuple[str, ...] = ("none", "hold_or_sha", "confirm")
 ACTION_KINDS: tuple[str, ...] = (
     "land_change", "publish_change", "countersign", "revoke_countersign", "approve_design", "request_design_revision",
-    "approve_harness", "revoke_harness", "add_evidence", "refresh_gate", "recheck_panel", "recheck_blocker",
+    "approve_harness", "revoke_harness", "add_evidence", "refresh_gate", "recheck_panel", "countersign_specialists",
+    "recheck_blocker",
 )
 WHY_MAX_LENGTH = 4000
 OVERRIDE_TARGET_REASON = "An override cannot be corrected; record a new override instead."
@@ -102,6 +103,25 @@ def countersign_action(*, repo: str, change_id: Any, expected_head_sha: str, ver
         "land.", "/countersign",
         pins={"repo": repo, "change_id": change_id, "expected_head_sha": expected_head_sha,
               "verify_card_ids": list(verify_card_ids), "panel_id": panel_id, "workstream": workstream},
+        inputs=[_why()], disabled_reason=disabled_reason,
+    )
+
+
+def countersign_specialists_action(*, repo: str, change_id: Any, expected_head_sha: str,
+                                   specialist_reviewer_ids: list[str], policy_revision: str,
+                                   base_branch: Optional[str] = None, disabled_reason: Optional[str] = None
+                                   ) -> dict[str, Any]:
+    """The owner countersign of exactly the failing required specialist reviewers of ``change_id`` (a Change number
+    or a branch) at ``expected_head_sha`` under ``policy_revision`` (`POST /countersign` specialist fields)."""
+    ids = list(specialist_reviewer_ids)
+    target = f"branch {change_id}" if isinstance(change_id, str) else f"change {change_id}"
+    return action(
+        "countersign_specialists", f"Countersign {len(ids)} specialist review{'s' if len(ids) != 1 else ''}",
+        f"Accepts the failing required specialist reviews ({', '.join(ids)}) of {target} at "
+        f"{_short(expected_head_sha)} under required revision {policy_revision[:12]}. It covers only this {target}; "
+        "it is not publish approval and never covers a built-in check.", "/countersign",
+        pins={"repo": repo, "change_id": change_id, "expected_head_sha": expected_head_sha,
+              "specialist_reviewer_ids": ids, "policy_revision": policy_revision, "base_branch": base_branch},
         inputs=[_why()], disabled_reason=disabled_reason,
     )
 

@@ -9,6 +9,7 @@ header (Repository, Change or branch, base, head, Workstream); a gate also binds
 built-in checks judged. Publication (`publish_change`), every landing path
 (`publish_merge`) and `hermes factonio specialists status` call this function and nothing else decides it. Strictly
 read-only: an unreadable store, an invalid policy or a malformed roster is a ``blocked`` review, never "no policy".
+The `/v2` projection reads a merged target's review through `landed_review`, pinned to its landing's record.
 Every landing path also reads here, through the same publication links, whether Factonio's stores still hold the
 Change's Verification (`land_store_refusal`) and the deferred Merge Gate criteria of the Behavior Checks bound to the
 landed target (`deferral_gate`).
@@ -20,11 +21,12 @@ import re
 import sqlite3
 import subprocess
 from contextlib import closing
-from typing import Any, Mapping, Optional, Sequence
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from ..config.config import get_repo
 from ..config.config.specialists import brief_sha256, parse_roster, required_policy_revision, stored_policy, validate_policy
-from ..foundation.store_kanban import load_runs_by_task, open_kanban_ro, resolve_kanban_db_path, select_list, table_columns
+from ..foundation.store_kanban import chunked_in_query, load_runs_by_task, open_kanban_ro, resolve_kanban_db_path, select_list, table_columns
 from ..foundation.vocabulary import MECHANICAL_VERIFY_DECISION, VERIFY_PHASES
 from ..foundation.validators import FULL_SHA_LOWER_PATTERN, validate_branch_field, validate_full_sha, validate_pr_number
 from ..trail.audit import ACTIVE_DV_SQL, evidence_rowids
@@ -34,7 +36,9 @@ from ..trail.countersign import (
     covering_specialist_countersign_id,
 )
 from ..trail.gate_snapshots import read_gate_snapshot
-from ..trail.store import query_trail_ro, read_trail_snapshot, resolve_db_path, row_to_dict, trail_db_exists
+from ..trail.store import (
+    decode_evidence, query_trail_ro, read_trail_snapshot, resolve_db_path, row_to_dict, trail_db_exists,
+)
 from .forge import entry_checkout, repo_forge_id
 from .git_ops import verify_commit
 from ..verification.land_gate import (
@@ -54,6 +58,7 @@ from ..verification.panel_parts.stamps import (
 
 Target = Mapping[str, Any]  # {"pr_number": int} or {"branch": str}
 _UNBOUND: Any = object()  # `specialists status`: no built-in round to bind to
+_OWN: Any = object()  # no lent connection: the reader opens (and closes) its own
 _WORKSTREAM_RE = re.compile(r"^- Workstream: `([^`\n]+)`$", re.MULTILINE)
 _PR_LINE_RE = re.compile(r"^- Pull Request: `([^`\n]+)#([1-9][0-9]*)`$", re.MULTILINE)
 _HEAD_LINE_RE = re.compile(r"^- Expected HEAD SHA: `(" + FULL_SHA_LOWER_PATTERN + r")`$", re.MULTILINE)
@@ -75,23 +80,29 @@ def _policy(entry: Optional[Mapping[str, Any]]) -> tuple[Optional[str], list[dic
     return None, [dict(r) for r in reviewers], required_policy_revision(reviewers)
 
 
-def _trail_rows(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _trail_rows(entry: Mapping[str, Any], conn: Any = _OWN) -> list[dict[str, Any]]:
     """Every active ``spawn_verify``, ``publish_change`` and ``countersign_specialist`` row of the Repository, newest
-    first, from one snapshot (``[]`` without a `trail.db`; read errors propagate)."""
+    first, from one snapshot (``[]`` without a `trail.db`; read errors propagate). A lent ``conn`` (inside the
+    caller's read snapshot; ``None``: no `trail.db`) serves the read and is never closed."""
+    if conn is not _OWN:
+        return [] if conn is None else _query_rows(conn, entry)
     path = resolve_db_path(None)
     if not trail_db_exists(path):
         return []
-    repo = str(entry.get("repo") or "")
-    with closing(query_trail_ro(path)) as conn, read_trail_snapshot(conn):
-        try:
-            cursor = conn.execute(_ROUND_SQL, ["spawn_verify", "publish_change", SPECIALIST_COUNTERSIGN_DECISION,
-                                               str(entry.get("slug") or ""), repo, repo.lower()])
-        except sqlite3.OperationalError as exc:
-            # A `trail.db` whose schema is not created yet holds no round; any other error is unreadable.
-            if str(exc) == "no such table: decisions":
-                return []
-            raise
-        return [row_to_dict(r) for r in cursor]
+    with closing(query_trail_ro(path)) as own, read_trail_snapshot(own):
+        return _query_rows(own, entry)
+
+
+def _query_rows(conn: sqlite3.Connection, entry: Mapping[str, Any]) -> list[dict[str, Any]]:
+    try:
+        cursor = conn.execute(_ROUND_SQL, ["spawn_verify", "publish_change", SPECIALIST_COUNTERSIGN_DECISION,
+                                           *repo_spellings(entry)])
+    except sqlite3.OperationalError as exc:
+        # A `trail.db` whose schema is not created yet holds no round; any other error is unreadable.
+        if str(exc) == "no such table: decisions":
+            return []
+        raise
+    return [row_to_dict(r) for r in cursor]
 
 
 def _published_branches(rows: list[dict[str, Any]], pr_number: int) -> dict[str, list[tuple[str, str]]]:
@@ -121,15 +132,154 @@ def target_rounds(rows: list[dict[str, Any]], target: Target) -> list[dict[str, 
     """The target's active ``spawn_verify`` rows among ``rows`` (`_trail_rows`), newest first: a local branch's own
     rows; a numbered Change's rows plus the rows of a branch a ``published`` ``publish_change`` row links to it at
     the same head and base."""
-    links = _published_branches(rows, target["pr_number"]) if "pr_number" in target else {}
-    return [r for r in rows if r["decision"] == "spawn_verify" and _round_matches(r["evidence"], target, links)]
+    return [row for row, _ in RepoRounds(rows).rounds_of(target)]
 
 
-def _owners(rows: list[dict[str, Any]]) -> dict[str, set[str]]:
-    """Card id -> the ids of every active ``spawn_verify`` round of the Repository whose roster names it."""
+def repo_spellings(entry: Mapping[str, Any]) -> tuple[str, str, str]:
+    """The ``repo_slug`` values a Repository's rows may carry (its slug, ``owner/repo`` and that lowercased)."""
+    repo = str(entry.get("repo") or "")
+    return str(entry.get("slug") or ""), repo, repo.lower()
+
+
+@dataclass(frozen=True)
+class RosterIndex:
+    """Every target a ``spawn_verify`` row of any Workstream recorded a specialist roster for (``(repo_slug,
+    ("pr", n) | ("branch", b))``) and every ``published`` ``publish_change`` link (``(repo_slug, n, branch)``), from
+    `roster_index`. A superset of the targets `target_rounds` can find a roster for (superseded rows and any head or
+    base count), so a target outside it has none."""
+
+    rostered: frozenset[tuple[str, tuple[str, Any]]] = frozenset()
+    links: frozenset[tuple[str, Any, str]] = frozenset()
+
+    def of(self, spellings: Sequence[str]) -> tuple[frozenset[Any], frozenset[Any]]:
+        """The entries of the Repository spelled ``spellings`` (`repo_spellings`): empty when it has no roster."""
+        keys = set(spellings) - {""}
+        rostered = frozenset(r for r in self.rostered if r[0] in keys)
+        return rostered, frozenset(link for link in self.links if link[0] in keys) if rostered else frozenset()
+
+    def covers(self, spellings: Sequence[str], target: Target) -> bool:
+        """Whether the Repository spelled ``spellings`` may hold a roster of ``target``: its own rounds or, for a
+        Change, a rostered branch a published link names (`_round_matches`)."""
+        rostered, links = self.of(spellings)
+        own = {t for _, t in rostered}
+        if "branch" in target:
+            return ("branch", target["branch"]) in own
+        number = target["pr_number"]
+        return ("pr", number) in own or any(n == number and ("branch", b) in own for _, n, b in links)
+
+    def merged(self, newer: RosterIndex) -> RosterIndex:
+        return RosterIndex(self.rostered | newer.rostered, self.links | newer.links)
+
+
+_SCALAR = (int, float)  # a ``pr_number`` / ``change_id`` `_round_matches` may find equal to a Change number
+
+
+def index_rosters(rows: Iterable[tuple[str, Any, Any, Mapping[str, Any]]]) -> RosterIndex:
+    """The `RosterIndex` of ``(repo_slug, decision, result, evidence)`` rows (pure). Any non-null ``specialists``
+    value counts (a malformed roster blocks a review too)."""
+    rostered: set[tuple[str, tuple[str, Any]]] = set()
+    links: set[tuple[str, Any, str]] = set()
+    for repo, decision, result, ev in rows:
+        pr, branch = ev.get("pr_number"), ev.get("branch")
+        if decision == "spawn_verify" and ev.get("specialists") is not None:
+            if isinstance(pr, _SCALAR):
+                rostered.add((repo, ("pr", pr)))
+            elif pr is None and isinstance(branch, str):
+                rostered.add((repo, ("branch", branch)))
+        elif decision == "publish_change" and result == "published" and isinstance(branch, str) \
+                and isinstance(ev.get("change_id"), _SCALAR):
+            links.add((repo, ev["change_id"], branch))
+    return RosterIndex(frozenset(rostered), frozenset(links))
+
+
+# Only a row that may carry a roster or a published link (`index_rosters` checks each exactly).
+_INDEX_SQL = ("SELECT repo_slug, decision, result, evidence_json FROM decisions WHERE rowid > ? AND rowid <= ? AND "
+              "(decision = 'spawn_verify' AND instr(evidence_json, '\"specialists\"') > 0 OR "
+              "decision = 'publish_change' AND result = 'published')")
+
+
+def roster_index(conn: Optional[sqlite3.Connection], *, after: int = 0, upto: int) -> RosterIndex:
+    """The `RosterIndex` of every Repository's `trail.db` rows ``after < rowid <= upto``, in one read over the
+    caller's lent connection inside its read snapshot (``None`` or no ``decisions`` table: empty); read errors
+    propagate. ``decisions`` is append-only, so an index of the rows up to ``after`` plus this one is the whole."""
+    if conn is None:
+        return RosterIndex()
+    try:
+        rows = conn.execute(_INDEX_SQL, (after, upto)).fetchall()
+    except sqlite3.OperationalError as exc:
+        if str(exc) == "no such table: decisions":
+            return RosterIndex()
+        raise
+    return index_rosters((str(r[0] or ""), r[1], r[2], decode_evidence(r[3])) for r in rows)
+
+
+def _hashable(value: Any) -> bool:
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
+
+
+class RepoRounds:
+    """One pass over a Repository's active rows (`_trail_rows`): its rounds by Change number and by local branch, its
+    ``published`` links by Change and its owner countersign rows; each round's roster is parsed at most once. A batch
+    looks every target up here, so it scans the Repository's rows once however many targets it decides."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.countersigns: list[dict[str, Any]] = []  # `_ROUND_SQL` reads only unsuperseded rows
+        self._rounds: list[int] = []
+        self._by_pr: dict[Any, list[int]] = {}
+        self._by_branch: dict[str, list[int]] = {}
+        self._links: dict[Any, dict[str, list[tuple[str, str]]]] = {}
+        self._rosters: dict[int, Any] = {}
+        self._owners: Optional[dict[str, set[str]]] = None
+        for at, row in enumerate(rows):
+            ev = row["evidence"]
+            pr, branch = ev.get("pr_number"), ev.get("branch")
+            if row["decision"] == "spawn_verify":
+                self._rounds.append(at)
+                if pr is None and isinstance(branch, str):
+                    self._by_branch.setdefault(branch, []).append(at)
+                elif pr is not None and _hashable(pr):
+                    self._by_pr.setdefault(pr, []).append(at)
+            elif row["decision"] == "publish_change" and row.get("result") == "published" \
+                    and isinstance(branch, str) and _hashable(ev.get("change_id")):
+                self._links.setdefault(ev.get("change_id"), {}).setdefault(branch, []).append(
+                    (str(ev.get("head_sha") or "").lower(), str(ev.get("base_branch") or "")))
+            elif row["decision"] == SPECIALIST_COUNTERSIGN_DECISION:
+                self.countersigns.append({**row, "is_superseded": False})
+
+    def _roster(self, at: int) -> Any:
+        if at not in self._rosters:
+            self._rosters[at] = parse_roster(self.rows[at]["evidence"].get("specialists"))
+        return self._rosters[at]
+
+    def rounds_of(self, target: Target) -> list[tuple[dict[str, Any], Any]]:
+        """``[(round row, parsed roster)]`` of ``target`` (the rows `target_rounds` finds), newest first."""
+        links: Mapping[str, list[tuple[str, str]]] = {}
+        if "branch" in target:
+            found = self._by_branch.get(target["branch"], []) if _hashable(target["branch"]) else []
+        else:
+            number = target["pr_number"]
+            own = self._by_pr.get(number, []) if _hashable(number) else []
+            links = self._links.get(number, {}) if _hashable(number) else {}
+            found = sorted({*own, *(at for branch in links for at in self._by_branch.get(branch, []))})
+        return [(self.rows[at], self._roster(at)) for at in found
+                if _round_matches(self.rows[at]["evidence"], target, links)]
+
+    def owners(self) -> dict[str, set[str]]:
+        """Card id -> the ids of every active ``spawn_verify`` round of the Repository whose roster names it."""
+        if self._owners is None:
+            self._owners = round_owners([(self.rows[at], self._roster(at)) for at in self._rounds])
+        return self._owners
+
+
+def round_owners(rounds: Iterable[tuple[Mapping[str, Any], Any]]) -> dict[str, set[str]]:
+    """Card id -> the ids of the ``rounds`` (``[(round row, parsed roster)]``) whose roster names it."""
     owners: dict[str, set[str]] = {}
-    for row in rows:
-        roster = parse_roster(row["evidence"].get("specialists")) if row["decision"] == "spawn_verify" else None
+    for row, roster in rounds:
         for r in (roster or {}).get("reviewers", []):
             if r["card_id"]:
                 owners.setdefault(str(r["card_id"]), set()).add(str(row["id"]))
@@ -168,26 +318,37 @@ def round_identity(repo: str, row: Mapping[str, Any], roster: Mapping[str, Any])
     return {"repo": repo.lower(), "workstream": row.get("workstream"), "target": target, "round_id": str(row["id"])}
 
 
-def _read_cards(card_ids: list[str], owners: Mapping[str, set[str]]) -> dict[str, dict[str, Any]]:
+def _read_cards(card_ids: list[str], owners: Mapping[str, set[str]], conn: Any = _OWN) -> dict[str, dict[str, Any]]:
     """``{card_id: {status, phase, stamp, identity, outcome, metadata}}`` of the rostered Cards still on the board
-    (latest run only); read errors propagate."""
-    if not card_ids:
+    (latest run only); read errors propagate. A lent ``conn`` (``None``: no `kanban.db`) is never closed."""
+    if not card_ids or conn is None:
         return {}
-    conn = open_kanban_ro(resolve_kanban_db_path(), strict=True)
-    if conn is None:
-        return {}
-    with closing(conn):
-        available = table_columns(conn, "tasks", strict=True)
-        marks = ",".join("?" for _ in card_ids)
-        tasks = [dict(r) for r in conn.execute(
-            f"SELECT {select_list(_CARD_COLUMNS, available)} FROM tasks WHERE id IN ({marks})", card_ids)]
-        runs = load_runs_by_task(conn, [t["id"] for t in tasks])
+    if conn is _OWN:
+        own = open_kanban_ro(resolve_kanban_db_path(), strict=True)
+        if own is None:
+            return {}
+        with closing(own):
+            tasks, runs = _card_rows(own, card_ids)
+    else:
+        tasks, runs = _card_rows(conn, card_ids)
+    return _cards_of(tasks, runs, owners)
+
+
+def _cards_of(tasks: list[dict[str, Any]], runs: Mapping[str, Any], owners: Mapping[str, set[str]]
+              ) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for task in tasks:
         owner = owners.get(str(task["id"])) or set()
         out[str(task["id"])] = card_facts(task, runs.get(task["id"]) or [],
                                           round_id=next(iter(owner)) if len(owner) == 1 else None)
     return out
+
+
+def _card_rows(conn: sqlite3.Connection, card_ids: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    available = table_columns(conn, "tasks", strict=True)
+    tasks = [dict(r) for r in chunked_in_query(
+        conn, f"SELECT {select_list(_CARD_COLUMNS, available)} FROM tasks WHERE id IN ({{placeholders}})", card_ids)]
+    return tasks, load_runs_by_task(conn, [t["id"] for t in tasks])
 
 
 def card_facts(task: Mapping[str, Any], runs: Sequence[Mapping[str, Any]], *, round_id: Optional[str]) -> dict[str, Any]:
@@ -200,9 +361,10 @@ def card_facts(task: Mapping[str, Any], runs: Sequence[Mapping[str, Any]], *, ro
             "outcome": last.get("outcome"), "metadata": parse_json_dict(last.get("metadata"))}
 
 
-def _round_view(row: Mapping[str, Any], roster: Mapping[str, Any]) -> dict[str, Any]:
+def _round_view(row: Mapping[str, Any], roster: Mapping[str, Any], index: Optional[int] = None) -> dict[str, Any]:
+    """One round of a target; ``index`` is its 1-based position among the target's rounds, oldest first."""
     ev = row["evidence"]
-    return {"id": row["id"], "ts": row.get("ts"), "head_sha": ev.get("head_sha"), "base_branch": roster["base_branch"],
+    return {"id": row["id"], "index": index, "ts": row.get("ts"), "head_sha": ev.get("head_sha"), "base_branch": roster["base_branch"],
             "policy_revision": roster["policy_revision"], "pr_number": ev.get("pr_number"), "branch": ev.get("branch"),
             "workstream": row.get("workstream"), "rostered": bool(roster["reviewers"])}
 
@@ -212,44 +374,51 @@ def _reviewer_row(entry: Mapping[str, Any], card: Optional[Mapping[str, Any]], *
     state = specialist_reviewer_state(entry, card, role=role, policy_revision=revision, head_sha=head,
                                       round_identity=identity)
     meta = ((card or {}).get("metadata") or {}) if state in SPECIALIST_VERDICTS else {}
-    return {"id": entry.get("id"), "role": role, "state": state, "verdict": meta.get("verdict"),
+    return {"id": entry.get("id"), "name": entry.get("name"), "role": role, "state": state,
+            "verdict": meta.get("verdict"),
             "reason": meta.get("reason"), "findings": meta.get("findings") or [], "model": entry.get("model"),
             "card_id": entry.get("card_id"), "head_sha": meta.get("head_sha"), "brief_sha256": entry.get("brief_sha256")}
 
 
-def _history(repo: str, rounds: list[tuple[dict[str, Any], dict[str, Any]]],
+def _history(repo: str, rounds: list[tuple[dict[str, Any], dict[str, Any], int]],
              cards: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Rounds of the target with each rostered reviewer's result as reviewed (its own identity, head, revision and
     brief digest), so a late advisory result or a Verdict of a removed reviewer stays visible under its round."""
-    return [{**_round_view(row, roster), "reviewers": [
+    return [{**_round_view(row, roster, index), "reviewers": [
         _reviewer_row(r, cards.get(str(r.get("card_id"))), role=str(r["role"]), revision=roster["policy_revision"],
                       head=row["evidence"].get("head_sha"), identity=round_identity(repo, row, roster))
         for r in roster["reviewers"]]}
-        for row, roster in rounds]
+        for row, roster, index in rounds]
 
 
 Gathered = tuple[Optional[str], bool, list[tuple[dict[str, Any], Any]], dict[str, Any], list[dict[str, Any]]]
+_TRAIL_UNREADABLE = "trail.db could not be read"
+_KANBAN_UNREADABLE = "kanban.db could not be read"
+
+
+def _card_ids(rounds: list[tuple[dict[str, Any], Any]]) -> list[str]:
+    return sorted({str(r["card_id"]) for _, roster in rounds if roster for r in roster["reviewers"] if r["card_id"]})
+
+
+def _gathered(index: RepoRounds, rounds: list[tuple[dict[str, Any], Any]], cards: dict[str, Any]) -> Gathered:
+    if rounds and rounds[0][1] is None:
+        return "the newest Verify round's specialist roster is malformed", False, rounds, cards, []
+    return None, False, rounds, cards, index.countersigns
 
 
 def _gather(entry: Mapping[str, Any], target: Target) -> Gathered:
     """``(evidence error, whether a store was unreadable, [(round row, parsed roster)] newest first, rostered Cards,
     active countersign rows)``."""
     try:
-        every = _trail_rows(entry)
-        rows = target_rounds(every, target)
+        index = RepoRounds(_trail_rows(entry))
+        rounds = index.rounds_of(target)
     except (sqlite3.Error, OSError, ValueError):
-        return "trail.db could not be read", True, [], {}, []
-    # `_ROUND_SQL` reads only unsuperseded rows.
-    countersigns = [{**r, "is_superseded": False} for r in every if r["decision"] == SPECIALIST_COUNTERSIGN_DECISION]
-    rounds = [(row, parse_roster(row["evidence"].get("specialists"))) for row in rows]
-    ids = sorted({str(r["card_id"]) for _, roster in rounds if roster for r in roster["reviewers"] if r["card_id"]})
+        return _TRAIL_UNREADABLE, True, [], {}, []
     try:
-        cards = _read_cards(ids, _owners(every))
+        cards = _read_cards(_card_ids(rounds), index.owners())
     except (sqlite3.Error, OSError):
-        return "kanban.db could not be read", True, rounds, {}, []
-    if rounds and rounds[0][1] is None:
-        return "the newest Verify round's specialist roster is malformed", False, rounds, cards, []
-    return None, False, rounds, cards, countersigns
+        return _KANBAN_UNREADABLE, True, rounds, {}, []
+    return _gathered(index, rounds, cards)
 
 
 def _repo_policy(repo_spec: str) -> tuple[Optional[dict[str, Any]], Optional[str], list[dict[str, Any]],
@@ -288,15 +457,195 @@ def specialist_review(repo_spec: str, target: Target, *, live_head: Any, target_
     With ``raise_unavailable``, an unreadable store raises `SpecialistStoreUnavailableError` instead. Strictly
     read-only."""
     entry, error, reviewers, revision = _repo_policy(repo_spec)
-    unavailable = entry is None  # `_repo_policy` returns no entry only for an unreadable registry
-    rounds: list[tuple[dict[str, Any], Any]] = []
-    cards: dict[str, Any] = {}
-    countersigns: list[dict[str, Any]] = []
+    gathered: Gathered = (error, entry is None, [], {}, [])  # `_repo_policy` returns no entry only when unreadable
     if error is None and entry is not None:
-        error, unavailable, rounds, cards, countersigns = _gather(entry, target)
-    if unavailable and raise_unavailable:
-        raise SpecialistStoreUnavailableError(f"specialist review evidence is unavailable: {error}")
-    repo = str((entry or {}).get("repo") or repo_spec)
+        gathered = _gather(entry, target)
+    if gathered[1] and raise_unavailable:
+        raise SpecialistStoreUnavailableError(f"specialist review evidence is unavailable: {gathered[0]}")
+    return _assemble(entry or {"repo": repo_spec}, target, reviewers, revision, gathered, live_head=live_head,
+                     target_base=target_base, verify_round_id=verify_round_id)
+
+
+def specialist_reviews(requests: Mapping[str, Mapping[str, Any]], registry: Mapping[str, Any], *, trail_conn: Any,
+                       kanban_conn: Any) -> dict[str, dict[str, Any]]:
+    """`specialist_review` (no built-in round binding) of each request ``{repo, target, live_head, target_base}``
+    over an already read ``registry`` and lent `trail.db` / `kanban.db` connections inside the caller's read
+    snapshots (``None``: that store is absent): one row read per Repository and one Card read for every request,
+    so every review of a read describes one store state. An unreadable store blocks the reviews it feeds. A request
+    with ``landed`` gets the read-only `landed_review` of its merged target instead."""
+    plans = {}
+    for key, req in requests.items():
+        entry = get_repo(str(req["repo"]), dict(registry)) or {"repo": str(req["repo"]), "slug": ""}
+        plans[key] = (entry, *_policy(entry))
+    landed = [plans[k][0] for k, req in requests.items() if req.get("landed")]
+    rows_by_repo = _repo_trail_rows([p[0] for p in plans.values() if p[1] is None or p[0] in landed], trail_conn)
+    indexes = {repo: RepoRounds(rows) for repo, rows in rows_by_repo.items() if rows is not None}
+    landings = _repo_trail_rows(landed, trail_conn, read=_landing_rows)
+    rounds = {key: index.rounds_of(requests[key]["target"]) for key, (entry, error, _, _) in plans.items()
+              if (error is None or requests[key].get("landed")) and (index := indexes.get(_repo_key(entry))) is not None}
+    for key in rounds.keys() & {k for k, req in requests.items() if req.get("landed")}:  # the landing before Cards
+        rounds[key] = _pinned_rounds(rounds[key], _landing(requests[key]["target"], landings[_repo_key(plans[key][0])]))
+    tasks, runs, cards_error = _lent_cards(kanban_conn, sorted({i for r in rounds.values() for i in _card_ids(r)}))
+    by_id = {str(t["id"]): t for t in tasks}
+    out = {}
+    for key, (entry, error, reviewers, revision) in plans.items():
+        req = requests[key]
+        lent = (indexes.get(_repo_key(entry)), rounds.get(key, []), by_id, runs, cards_error)
+        if req.get("landed"):  # a landed review reads neither the current policy nor the newest round's roster
+            out[key] = landed_review(entry, req["target"], _recorded_evidence(*lent, owners=round_owners(lent[1])),
+                                     landings[_repo_key(entry)])
+            continue
+        gathered: Gathered = (error, False, [], {}, [])
+        if error is None:
+            gathered = _request_gathered(*lent)
+        out[key] = _assemble(entry, req["target"], reviewers, revision, gathered,
+                             live_head=req["live_head"], target_base=req["target_base"])
+    return out
+
+
+def _repo_key(entry: Mapping[str, Any]) -> str:
+    return str(entry.get("repo") or "").lower()
+
+
+def _repo_trail_rows(entries: Sequence[Mapping[str, Any]], trail_conn: Any,
+                     read: Optional[Callable[..., list[dict[str, Any]]]] = None,
+                     ) -> dict[str, Optional[list[dict[str, Any]]]]:
+    """One ``read`` (default `_trail_rows`) per Repository of ``entries`` (``None``: that read failed)."""
+    rows_by_repo: dict[str, Optional[list[dict[str, Any]]]] = {}
+    for entry in entries:
+        if _repo_key(entry) not in rows_by_repo:
+            try:
+                rows_by_repo[_repo_key(entry)] = (read or _trail_rows)(entry, trail_conn)
+            except (sqlite3.Error, OSError, ValueError):
+                rows_by_repo[_repo_key(entry)] = None
+    return rows_by_repo
+
+
+_LANDED_SQL = ACTIVE_DV_SQL.format(decisions="?", where="AND d.result = 'merged' AND d.repo_slug IN (?, ?, ?)")
+LANDED_REASON = "the Change landed on this review; results that arrive later are shown read-only"
+NOT_RECORDED_REASON = "the landing recorded no specialist review; none is inferred"
+UNAVAILABLE_REASON = ("the landing's recorded specialist round is missing, superseded or malformed; no other round is "
+                      "shown in its place")
+
+
+def _landing_rows(entry: Mapping[str, Any], conn: Optional[sqlite3.Connection]) -> list[dict[str, Any]]:
+    """Every active merged ``land_change`` row of the Repository on the lent ``conn``, newest first."""
+    if conn is None:
+        return []
+    try:
+        cursor = conn.execute(_LANDED_SQL, ["land_change", *repo_spellings(entry)])
+    except sqlite3.OperationalError as exc:
+        if str(exc) == "no such table: decisions":
+            return []
+        raise
+    return [row_to_dict(r) for r in cursor]
+
+
+def _landed_round(rounds: list[tuple[dict[str, Any], Any]], recorded: Mapping[str, Any]) -> Optional[int]:
+    """Position (newest first) of the rostered round the landing's ``recorded`` review names, else ``None``."""
+    for i, (row, roster) in enumerate(rounds):
+        if str(row["id"]) == recorded.get("round_id") and roster is not None:
+            return i
+    return None
+
+
+def _landing(target: Target, landings: Optional[list[dict[str, Any]]]) -> Mapping[str, Any]:
+    """The evidence of ``target``'s newest merged ``land_change`` row among ``landings`` (``{}``: none)."""
+    key = target.get("pr_number", target.get("branch"))
+    return next((r["evidence"] for r in landings or () if r["evidence"].get("change_id") == key
+                 and type(r["evidence"].get("change_id")) is type(key)), {})
+
+
+def _pinned_rounds(rounds: list[tuple[dict[str, Any], Any]], landing: Mapping[str, Any]
+                   ) -> list[tuple[dict[str, Any], Any]]:
+    """The rounds a ``landing`` may read, newest first: its recorded round and the target's earlier rounds; none when
+    it recorded no review or its recorded round is missing, superseded or malformed."""
+    recorded = landing.get("specialist_review")
+    at = _landed_round(rounds, recorded) if isinstance(recorded, Mapping) else None
+    return [] if at is None else rounds[at:]
+
+
+def landed_review(entry: Mapping[str, Any], target: Target, gathered: Gathered,
+                  landings: Optional[list[dict[str, Any]]]) -> dict[str, Any]:
+    """The read-only review of a merged ``target`` from its newest merged ``land_change`` row among ``landings``
+    (``None``: unreadable): the round, revision, state and countersign that row recorded, that round's reviewers as
+    reviewed (a result arriving after landing included; its Cards bound only by the rounds `_pinned_rounds` keeps)
+    and the earlier rounds in ``history``. A landing that recorded no review is ``not_recorded``: no round is inferred
+    from its head, the current policy or a later round. A recorded round that is missing, superseded or malformed is
+    ``blocked``, never replaced by another round. Never a live head; never countersignable."""
+    error, _, rounds, cards, _ = gathered
+    error = error or (_TRAIL_UNREADABLE if landings is None else None)
+    review: dict[str, Any] = {"state": "not_applicable", "reason": "no specialist reviewer is required",
+                              "policy_revision": None, "round": None, "countersignable": False,
+                              "failing_reviewer_ids": [], "countersign_id": None, "reviewers": [], "history": []}
+    if error is not None:
+        return {**review, "state": "blocked", "reason": f"specialist review evidence is unusable: {error}"}
+    landing = _landing(target, landings)
+    recorded = landing.get("specialist_review")
+    if not isinstance(recorded, Mapping):
+        return {**review, "state": "not_recorded", "reason": NOT_RECORDED_REASON}
+    at = _landed_round(rounds, recorded)
+    if at is None:
+        return {**review, "state": "blocked", "reason": UNAVAILABLE_REASON}
+    state = recorded.get("state")
+    review.update(state=state if isinstance(state, str) else "blocked", reason=LANDED_REASON,
+                  policy_revision=recorded.get("policy_revision"),
+                  countersign_id=landing.get("specialist_countersign_decision_id"))
+    repo = str(entry.get("repo") or "")
+    indexed = [(row, roster, len(rounds) - i) for i, (row, roster) in enumerate(rounds)]
+    row, roster, index = indexed[at]
+    shown = _history(repo, [indexed[at]], cards)[0]
+    decision = specialist_gate(
+        evidence_error=None, policy_revision=roster["policy_revision"],
+        reviewers=tuple((r["id"], r["role"]) for r in roster["reviewers"]), round_=shown,
+        live_head=shown["head_sha"], target_base=shown["base_branch"],
+        reviewer_states={r["id"]: r["state"] for r in shown["reviewers"]}, countersigned=False)
+    return {**review, "round": _round_view(row, roster, index), "failing_reviewer_ids": list(decision.failing),
+            "reviewers": [{**r, "action": None} for r in shown["reviewers"]],
+            "history": _history(repo, [r for r in indexed[at + 1:] if r[1] is not None], cards)}
+
+
+def _lent_cards(kanban_conn: Any, wanted: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any], Optional[str]]:
+    """The ``wanted`` Cards and their runs from the lent `kanban.db` (none when nothing is wanted or it is absent),
+    plus the read error, if any."""
+    if not wanted or kanban_conn is None:
+        return [], {}, None
+    try:
+        return (*_card_rows(kanban_conn, wanted), None)
+    except (sqlite3.Error, OSError):
+        return [], {}, _KANBAN_UNREADABLE
+
+
+def _recorded_evidence(index: Optional[RepoRounds], rounds: list[tuple[dict[str, Any], Any]],
+                       tasks: Mapping[str, dict[str, Any]], runs: Mapping[str, Any], cards_error: Optional[str],
+                       *, owners: Optional[Mapping[str, set[str]]] = None) -> Gathered:
+    """A request's evidence from its Repository's `RepoRounds` (``None``: unreadable) and the Card read (``tasks``
+    by id; its error blocks only a request whose rounds roster Cards, as `_gather` reads Cards only then): every
+    round as recorded, with no check of the newest one's roster and no countersign rows. ``owners`` binds Cards to
+    rounds (default: every round of the Repository, `RepoRounds.owners`)."""
+    if index is None:
+        return (_TRAIL_UNREADABLE, True, [], {}, [])
+    ids = _card_ids(rounds)
+    if cards_error and ids:
+        return (cards_error, True, rounds, {}, [])
+    return None, False, rounds, _cards_of([tasks[i] for i in ids if i in tasks], runs,
+                                          index.owners() if owners is None else owners), []
+
+
+def _request_gathered(index: Optional[RepoRounds], rounds: list[tuple[dict[str, Any], Any]],
+                      tasks: Mapping[str, dict[str, Any]], runs: Mapping[str, Any], cards_error: Optional[str]
+                      ) -> Gathered:
+    """One valid-policy live request's `_recorded_evidence` checked like `_gather`."""
+    recorded = _recorded_evidence(index, rounds, tasks, runs, cards_error)
+    return recorded if recorded[0] is not None or index is None else _gathered(index, rounds, recorded[3])
+
+
+def _assemble(entry: Mapping[str, Any], target: Target, reviewers: list[dict[str, Any]], revision: Optional[str],
+              gathered: Gathered, *, live_head: Any, target_base: Any, verify_round_id: Any = _UNBOUND
+              ) -> dict[str, Any]:
+    """The review object of the gathered evidence (pure; `specialist_review`)."""
+    error, _, rounds, cards, countersigns = gathered
+    repo = str(entry.get("repo") or "")
     newest = rounds[0] if rounds and rounds[0][1] is not None else None
     if error is None and verify_round_id is not _UNBOUND and (
             revision is not None or newest is not None and newest[1]["policy_revision"] is not None):
@@ -307,9 +656,10 @@ def specialist_review(repo_spec: str, target: Target, *, live_head: Any, target_
     rows = {r["id"]: _reviewer_row(roster[r["id"]], cards.get(str(roster[r["id"]].get("card_id"))), role=r["role"],
                                    revision=revision, head=head, identity=identity)
             for r in reviewers if r["id"] in roster}
+    newest_view = _round_view(newest[0], newest[1], len(rounds)) if newest else None
     facts = {"evidence_error": error, "policy_revision": revision,
              "reviewers": tuple((r["id"], r["role"]) for r in reviewers),
-             "round_": _round_view(*newest) if newest else None, "live_head": live_head, "target_base": target_base,
+             "round_": newest_view, "live_head": live_head, "target_base": target_base,
              "reviewer_states": {rid: row["state"] for rid, row in rows.items()}}
     decision = specialist_gate(**facts, countersigned=False)
     by_id = {r["id"]: r for r in reviewers}
@@ -325,12 +675,13 @@ def specialist_review(repo_spec: str, target: Target, *, live_head: Any, target_
                          "action": SPECIALIST_ACTIONS.get(state) if role == "required" and state != "pass" else None})
     fresh = {r["id"] for r in out_rows if r["state"] != "stale"}
     keep_newest = newest is not None and any(r["id"] not in fresh for r in newest[1]["reviewers"])
+    indexed = [(r, ro, len(rounds) - i) for i, (r, ro) in enumerate(rounds)]
     review = {"state": decision.state, "reason": decision.reason, "policy_revision": revision,
-              "round": _round_view(*newest) if newest else None, "countersignable": decision.countersignable,
+              "round": newest_view, "countersignable": decision.countersignable,
               "failing_reviewer_ids": list(decision.failing), "countersign_id": None, "reviewers": out_rows,
-              "history": _history(repo, [(r, ro) for r, ro in rounds[0 if keep_newest else 1:] if ro is not None],
-                                  cards)}
-    expected = countersign_expectation(entry or {}, target, review, live_head=live_head, target_base=target_base)
+              "history": _history(repo, [(r, ro, i) for r, ro, i in indexed[0 if keep_newest else 1:]
+                                         if ro is not None], cards)}
+    expected = countersign_expectation(entry, target, review, live_head=live_head, target_base=target_base)
     covering = covering_specialist_countersign_id(countersigns, expected) if expected is not None else None
     if covering is not None:
         signed = specialist_gate(**facts, countersigned=True)

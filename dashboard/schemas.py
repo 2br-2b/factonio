@@ -11,14 +11,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 __all__ = [
     "API_VERSION", "StatusResponse", "ActionDescriptor", "ActionInputV2", "ActionV2", "V2ErrorDetail", "V2Error",
     "TaxonomyDecisionType", "TaxonomyResult", "TaxonomyEntry", "TaxonomyPhase", "TaxonomyResponse", "ChangeEvent",
-    "EventsResponse", "PolicyFieldV2", "ModelFieldV2", "PolicyDefaultsV2", "RepoHarnessV2", "RepoV2", "ReposResponse",
+    "EventsResponse", "PolicyFieldV2", "ModelFieldV2", "PolicyDefaultsV2", "RepoHarnessV2", "SpecialistPolicySummaryV2", "SpecialistModelV2",
+    "SpecialistResolvedModelV2", "SpecialistPolicyReviewerV2", "SpecialistPolicyV2", "RepoV2", "RepoDetailV2", "ReposResponse",
     "VerifyPanelMemberV2", "VerifyPanelV2", "WatchdogPolicyV2", "OtlpEndpointV2", "TelemetryPolicyV2", "DoctorCheckV2",
     "DoctorSummaryV2", "PolicyResponse", "LedgerItem", "LedgerFacets", "LedgerResponse", "TrailDecisionResponseV2",
     "InsightsPassTally", "InsightsEscapes", "InsightsRetries", "InsightsBucket", "InsightsTile",
     "InsightsPhaseDuration", "InsightsResponse", "FramingV2", "UnitNeedRefV2", "FramingActiveV2", "FramingLatestV2",
     "FramingStepV2", "UnitSummaryV2", "WorkstreamNeedV2", "WorkstreamSummaryV2", "WorkstreamListResponse", "StageV2",
     "CheckV2", "MergeGateCellV2", "MergeGateV2", "ChangeV2", "CardV2", "RoundV2", "PanelLaneV2", "PanelV2",
-    "CountersignV2", "RetryV2", "UnitDetailV2", "ArenaV2", "WorkstreamDetailResponse", "AttentionPreviewV2",
+    "CountersignV2", "SpecialistReviewerV2", "SpecialistRoundV2", "SpecialistHistoryV2", "SpecialistReviewV2", "RetryV2", "UnitDetailV2", "ArenaV2", "WorkstreamDetailResponse", "AttentionPreviewV2",
     "AttentionSummaryV2", "InboxItemV2", "InboxResponse", "V2RefreshResponse", "EvidenceDraftFlagV2",
     "EvidenceDraftRequest", "EvidenceDraftRowV2", "UnverifiedClaimV2", "DraftSourceV2", "EvidenceDraftV2",
     "DraftModelV2", "EvidenceDraftResponse", "InterventionOptionV2", "InterventionRecommendationV2",
@@ -71,7 +72,7 @@ def _check_disabled_reason(enabled: bool, reason: Optional[str]) -> None:
 
 
 InboxKindV2 = Literal["land_change", "approve_design", "approve_harness", "reply_blocked", "review_rejection",
-                      "publish_change", "audit_finding"]
+                      "publish_change", "audit_finding", "specialist_rejection"]
 InboxLaneV2 = Literal["needs_you", "handled", "maintenance"]
 INBOX_PREVIEW_MAX: Final = 5
 
@@ -139,9 +140,7 @@ class ActionDescriptor(_Wire):
 class ActionInputV2(_Wire):
     """A value the human supplies before posting an `ActionV2` (posted under ``name`` beside the pins)."""
 
-    name: str
-    label: str
-    type: Literal["text", "multiline"]
+    name: str; label: str; type: Literal["text", "multiline"]
     required: bool
     max_length: int = Field(ge=1)
 
@@ -224,18 +223,14 @@ class TaxonomyResponse(_Wire):
 
 
 class ChangeEvent(_Wire):
-    seq: int
-    entity: str  # open enum: workstream | inbox | trail | repos | policy | insights | status
-    id: str  # a workstream slug, a repo slug or "*"
-    version: str
+    seq: int; entity: str  # open enum: workstream | inbox | trail | repos | policy | insights | status
+    id: str; version: str  # id: a workstream slug, a repo slug or "*"
 
 
 class EventsResponse(_Wire):
     """`GET /v2/events`: changes after ``since`` in strictly increasing ``seq`` order, plus the next cursor."""
 
-    cursor: str
-    reset: bool
-    events: list[ChangeEvent]
+    cursor: str; reset: bool; events: list[ChangeEvent]
 
     @model_validator(mode="after")
     def _increasing(self) -> "EventsResponse":
@@ -329,8 +324,18 @@ class RepoHarnessV2(_Wire):
         return self
 
 
+# Specialist reviewer policy (#471): counts on every `GET /v2/repos` item, the full policy on `GET /v2/repos/{slug}`.
+class SpecialistPolicySummaryV2(_Wire): required_count: int = Field(ge=0); advisory_count: int = Field(ge=0); required_policy_revision: Optional[str]; valid: bool
+class SpecialistModelV2(_Wire): selection: Literal["inherit", "chosen"]; provider: Optional[str] = None; model: Optional[str] = None; reasoning_effort: Optional[str] = None
+class SpecialistResolvedModelV2(_Wire): provider: Optional[str]; model: Optional[str]; reasoning_effort: Optional[str]; source: Optional[str]
+class SpecialistPolicyReviewerV2(_Wire): id: str; name: str; role: Literal["required", "advisory"]; brief: str; brief_sha256: str; model: SpecialistModelV2; resolved_model: SpecialistResolvedModelV2
+class SpecialistPolicyV2(_Wire):  # an invalid stored policy is ``valid: false`` with its ``error`` and no reviewers, never empty
+    valid: bool; error: Optional[str]; policy_digest: Optional[str]; required_policy_revision: Optional[str]; editable: bool
+    edit_disabled_reason: Optional[str]; reviewers: list[SpecialistPolicyReviewerV2]
+
+
 class RepoV2(_PolicyFieldsV2):
-    """`GET /v2/repos/{slug}`: one registered repository (never its checkout path), its settings first."""
+    """`GET /v2/repos` item: one registered repository (never its checkout path), its settings first."""
 
     slug: str
     repo: Optional[str]
@@ -341,33 +346,32 @@ class RepoV2(_PolicyFieldsV2):
     has_required_checks: bool
     models: dict[str, ModelFieldV2]
     harness: RepoHarnessV2
+    specialist_policy_summary: Optional[SpecialistPolicySummaryV2] = None  # absent from an older backend
+
+
+class RepoDetailV2(RepoV2):
+    """`GET /v2/repos/{slug}`: the `GET /v2/repos` item plus the full specialist reviewer policy."""
+
+    specialist_policy: Optional[SpecialistPolicyV2] = None  # absent from an older backend
 
 
 class ReposResponse(_Wire):
     """`GET /v2/repos`: every registered repository plus the global defaults they inherit."""
 
-    repos: list[RepoV2]
-    defaults: PolicyDefaultsV2
+    repos: list[RepoV2]; defaults: PolicyDefaultsV2
 
 
 class VerifyPanelMemberV2(_Wire): label: str; vendor: Optional[str]; model_short: Optional[str]; reasoning_effort: Optional[str]
 class VerifyPanelV2(_Wire): source: PolicySource; valid: bool; warning: Optional[str]; advisories: list[str]; members: list[VerifyPanelMemberV2]
 class WatchdogPolicyV2(_Wire): interval_minutes: int; stale_heartbeat_minutes: int; initial_progress_minutes: int
 class DoctorCheckV2(_Wire): name: str; ok: bool
-
-
-class DoctorSummaryV2(_Wire):
-    """Path-free Doctor summary: no ``detail`` text."""
-
-    ok: bool; failing: list[str]; warnings_count: int; checks: list[DoctorCheckV2]
+class DoctorSummaryV2(_Wire): ok: bool; failing: list[str]; warnings_count: int; checks: list[DoctorCheckV2]  # path-free: no ``detail``
 
 
 class OtlpEndpointV2(_Wire):
     """Global OTLP collector: ``value`` only when valid (an invalid one is never echoed), ``effective`` its traces URL."""
 
-    value: Optional[str]
-    effective: Optional[str]
-    source: Literal["global", "default", "invalid"]
+    value: Optional[str]; effective: Optional[str]; source: Literal["global", "default", "invalid"]
 
 
 class TelemetryPolicyV2(_Wire):
@@ -431,10 +435,7 @@ class LedgerItem(_Wire):
 class LedgerFacets(_Wire):
     """Counts over the whole filtered ledger (one read snapshot); rows without a repository are not in ``by_repo``."""
 
-    by_category: dict[str, int]
-    by_repo: dict[str, int]
-    by_result_tone: dict[str, int]
-    by_actor_kind: dict[str, int]
+    by_category: dict[str, int]; by_repo: dict[str, int]; by_result_tone: dict[str, int]; by_actor_kind: dict[str, int]
 
 
 class EvidenceDraftFlagV2(_Wire): model_configured: bool  # whether `Draft from session` may call a model
@@ -460,9 +461,7 @@ class LedgerResponse(_Wire):
 class TrailDecisionResponseV2(_Wire):
     """`POST /v2/trail/decisions`: the recorded row (``201``), or the stored row of a replayed idempotency key."""
 
-    ok: bool
-    decision: LedgerItem
-    replayed: bool
+    ok: bool; decision: LedgerItem; replayed: bool
 
 
 # `POST /v2/trail/evidence-draft` (read-only): grounded rows only, every ``value`` literally in its ``quote``.
@@ -576,8 +575,7 @@ STATUS_LINE_MAX: Final = 80
 class UnitNeedRefV2(_Wire):
     """A needs-you `GET /v2/inbox` item a unit or a workstream's framing links to: ``item_id`` is that item's ``id``."""
 
-    item_id: str
-    kind: InboxKindV2
+    item_id: str; kind: InboxKindV2
 
     _text = field_validator("item_id")(staticmethod(_non_blank_text))
 
@@ -776,9 +774,7 @@ class StageV2(_Wire):
 
 
 class CheckV2(_Wire):
-    group: str
-    name: str
-    state: StageStatusV2
+    group: str; name: str; state: StageStatusV2
     url: Optional[str]  # a forge-reported https: link (CI rows only)
     repro_command: Optional[str]
     duration_seconds: Optional[float] = Field(ge=0)
@@ -792,8 +788,6 @@ class CheckV2(_Wire):
 
 
 class MergeGateCellV2(_Wire): key: str; label: str; state: ToneV2; value: Optional[str]  # the cell's word ("Approved", ...)
-
-
 class MergeGateV2(_Wire):
     state: StageStatusV2; method: Optional[str]; head_sha: Optional[str]; cells: list[MergeGateCellV2]
     snapshot_ms: Optional[int]; stale: bool
@@ -813,8 +807,7 @@ class RoundV2(_Wire):
     verdicts: dict[str, str]; cards: list[CardV2]
 
 
-class PanelLaneV2(_Wire):
-    card_id: str; phase: Optional[str]; status: str; verdict: Optional[str]; vendor: Optional[str]; model_short: Optional[str]
+class PanelLaneV2(_Wire): card_id: str; phase: Optional[str]; status: str; verdict: Optional[str]; vendor: Optional[str]; model_short: Optional[str]
 
 
 class PanelV2(_Wire):
@@ -831,9 +824,19 @@ class PanelV2(_Wire):
 
 
 class CountersignV2(_Wire): id: str; panel_id: Optional[str]
-class RetryV2(_Wire):  # a queued or running Build retry: its 1-based ``round`` of ``max_rounds`` (null: unconfigured)
-    round: int = Field(ge=1)
-    max_rounds: Optional[int] = Field(ge=1)
+# A Unit's specialist review (#471): server-decided states, labels, tones and `ActionV2` pins; open enums for clients.
+class SpecialistReviewerV2(_Wire):
+    id: str; name: str; role: str; state: str; label: str; tone: ToneV2; verdict: Optional[str]; reason: Optional[str]; findings: list[str]
+    model: Optional[SpecialistResolvedModelV2]; card_id: Optional[str]; head_sha: Optional[str]; brief_sha256: Optional[str]; action: Optional[str]
+class SpecialistRoundV2(_Wire):
+    id: str; index: Optional[int]; ts: Optional[str]; head_sha: Optional[str]; base_branch: Optional[str]; policy_revision: Optional[str]
+    pr_number: Optional[int]; branch: Optional[str]; workstream: Optional[str]; rostered: bool
+class SpecialistHistoryV2(SpecialistRoundV2): reviewers: list[SpecialistReviewerV2]  # the round's results as reviewed
+class SpecialistReviewV2(_Wire):
+    state: str; label: str; tone: ToneV2; reason: str; policy_revision: Optional[str]; head_sha: Optional[str]; base_branch: Optional[str]
+    round: Optional[SpecialistRoundV2]; countersignable: bool; failing_reviewer_ids: list[str]; countersign_id: Optional[str]
+    reviewers: list[SpecialistReviewerV2]; history: list[SpecialistHistoryV2]; actions: list[ActionV2]
+class RetryV2(_Wire): round: int = Field(ge=1); max_rounds: Optional[int] = Field(ge=1)  # a queued or running Build retry (null max: unconfigured)
 
 
 class UnitDetailV2(_UnitFieldsV2):
@@ -848,6 +851,7 @@ class UnitDetailV2(_UnitFieldsV2):
     active_seconds: Optional[int]; wall_seconds: int = Field(ge=0); anchor_epoch_ms: Optional[int]; live_anchors_ms: list[int]
     status_line: str  # the served phase sentence (non-blank, <= 80 chars), the unit summary's own
     need: Optional[UnitNeedRefV2]  # the unit's first needs-you inbox item
+    specialist_review: Optional[SpecialistReviewV2] = None  # null when nothing applies; absent from an older backend
 
     @model_validator(mode="after")
     def _consistent(self) -> "UnitDetailV2":
@@ -867,8 +871,7 @@ class ArenaV2(_Wire): arena_id: str; title: Optional[str]; status: str; target: 
 class WorkstreamDetailResponse(_WorkstreamFieldsV2):
     """`GET /v2/workstreams/{workstream}`: the list summary fields plus unit detail, arenas and design actions."""
 
-    units: list[UnitDetailV2]
-    arenas: list[ArenaV2]
+    units: list[UnitDetailV2]; arenas: list[ArenaV2]
     framing_cards: list[CardV2]  # every Define / Design card outside every unit, oldest first
     actions: list[ActionV2]
 
@@ -959,10 +962,7 @@ class InboxItemV2(_Wire):
 class InboxResponse(_Wire):
     """`GET /v2/inbox`: every attention item in scope (needs-you first) and its summary."""
 
-    scope: Literal["global", "session"]
-    summary: AttentionSummaryV2
-    items: list[InboxItemV2]
-    version: str
+    scope: Literal["global", "session"]; summary: AttentionSummaryV2; items: list[InboxItemV2]; version: str
 
     @model_validator(mode="after")
     def _summary_matches_items(self) -> "InboxResponse":
@@ -994,5 +994,4 @@ class V2RefreshResponse(_Wire):
     """`POST /v2/refresh` (``202``): which background refreshers this request started (``false``: none was due, one
     is already running, or no ``workstream`` was given for the Merge Gate refresher)."""
 
-    summaries_kicked: bool
-    gate_refresh_kicked: bool
+    summaries_kicked: bool; gate_refresh_kicked: bool

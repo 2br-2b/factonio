@@ -424,6 +424,16 @@ class TestChangeLifecycleAndActive(unittest.TestCase):
         branch = ws.project_workstream(_facts([_card("t_b1", "build", "done", T0, local_target=local)]))
         self.assertEqual(branch["units"][0]["change"]["state"], "open")
 
+    def test_a_reply_on_a_forge_merged_change_is_settled_and_never_needs_you(self):
+        merged = _gate() | {"state": "merged"}
+        asking = [*_verified_pr_unit(), _card("t_q", "build", "blocked", T0 + 20, block_kind="needs_input", pr=_pr())]
+        detail, attention = ws.project_view(_facts(asking, meta={"change_gates": [merged]}))
+        self.assertEqual((detail["needs_you_count"], attention["reply"]), (0, []))
+        self.assertNotEqual(detail["status"], "needs_you")
+        self.assertEqual(_kinds(detail["units"][0])["land_change"]["enabled"], False)
+        open_ = ws.project_view(_facts(asking, meta={"change_gates": [_gate()]}))
+        self.assertEqual((open_[0]["needs_you_count"], len(open_[1]["reply"])), (1, 1))
+
     def test_active_needs_a_live_card_on_an_open_workstream_and_closed_needs_nothing(self):
         for status in ("running", "ready", "todo", "blocked", "triage"):
             with self.subTest(status):
@@ -438,6 +448,18 @@ class TestChangeLifecycleAndActive(unittest.TestCase):
         self.assertEqual((closed["active"], closed["needs_you_count"]), (False, 0))
         self.assertNotEqual(closed["status"], "needs_you")
         self.assertEqual(ws.needs_you_counts([], waiting, [], closed=True), dict.fromkeys(ws.NEEDS_YOU_KINDS, 0))
+
+    def test_a_trail_merged_unit_without_a_servable_change_stays_settled_and_never_actionable(self):
+        from factonio.projections.workstream_units import lifecycle_unit
+
+        asking = _card("t_q", "build", "blocked", T0, block_kind="needs_input", pr=_pr())
+        facts = _facts([asking])
+        row = {"key": "pr:acme/api#?", "kind": "pr", "number": None, "repo": "acme/api", "merged": True,
+               "state": "merged", "cards": [asking], "actions": [], "specialist_review": None}
+        self.assertFalse(lifecycle_unit(row, facts)["merged"])  # served non-merged: no Change to rest it on
+        self.assertEqual(ws.needs_you_counts([row], [asking], [])["reply_blocked"], 0)
+        self.assertEqual(ws.attention_facts(facts, [row], [])["reply"], [])
+        self.assertEqual(ws.needs_you_counts([{**row, "merged": False}], [asking], [])["reply_blocked"], 1)
 
 
 class TestListQueryAndPaging(unittest.TestCase):

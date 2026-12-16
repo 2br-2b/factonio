@@ -46,6 +46,7 @@ GATE_WHO: dict[str, str] = {
     "publish_change": "The Repository owner. The publish policy of {repo} is \u201cask\u201d.",
     "land_change": "The Repository owner. The landing policy of {repo} is \u201cask\u201d.",
     "review_rejection": "The Repository owner, by countersigning the round.",
+    "specialist_rejection": "The Repository owner, by countersigning the failing specialist reviews.",
     "approve_harness": "The Repository owner. Workers cannot approve a harness.",
 }
 ROLE_DRIFT_TEXT: dict[bool, tuple[str, str]] = {  # copies reported -> (headline, why), both about the past report

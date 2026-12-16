@@ -42,7 +42,7 @@ from ..harness import approval
 from ..harness.approval import APPROVALS_FILE
 from ..metrics import otlp
 from ..setup.profile_setup import run_doctor
-from . import memo
+from . import memo, specialists
 from .actions import approve_harness_action, revoke_harness_action
 from .watermark import StoreUnavailableError
 
@@ -373,10 +373,11 @@ def _text(entry: Mapping[str, Any], key: str) -> Optional[str]:
 
 
 def repo_view(slug: str, entry: Mapping[str, Any], settings: Mapping[str, Any], *,
-              models: dict[str, dict[str, Any]], harness: dict[str, Any], aliases: Iterable[str] = ()
-              ) -> dict[str, Any]:
-    """One registered repository: identity (no checkout path), every policy field with its source, per-phase models
-    and harness trust."""
+              models: dict[str, dict[str, Any]], harness: dict[str, Any], aliases: Iterable[str] = (),
+              specialist_policy: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """One registered repository: identity (no checkout path), every policy field with its source, per-phase models,
+    harness trust, the specialist reviewer counts and (detail only, `list_view` drops it) the full
+    ``specialist_policy``."""
     aliases = tuple(aliases)
     url = _text(entry, "url")
     policy = {}
@@ -389,6 +390,7 @@ def repo_view(slug: str, entry: Mapping[str, Any], settings: Mapping[str, Any], 
         "default_branch": _text(entry, "default_branch") if "default_branch" in entry else "main",
         "has_required_checks": entry.get("has_required_checks") is True,
         **policy, "models": models, "harness": harness,
+        "specialist_policy_summary": specialists.policy_summary(entry), "specialist_policy": specialist_policy,
     }
 
 
@@ -555,8 +557,12 @@ def _compute_repos(settings: dict[str, Any], registry: dict[str, dict[str, Any]]
     for slug, entry in registry.items():
         aliases = _aliases(entry)
         harness = harness_view(slug, read_harness_facts(slug, entry), worker=worker, aliases=aliases)
+        try:
+            policy = specialists.policy_view(slug, entry, worker=worker, reads=reads)
+        except (OSError, ValueError):
+            raise StoreUnavailableError(SETTINGS_UNAVAILABLE) from None
         repos.append(repo_view(slug, entry, settings, models=repo_models(_models(slug, reads), global_models),
-                               harness=harness, aliases=aliases))
+                               harness=harness, aliases=aliases, specialist_policy=policy))
     return public_tree({"repos": repos, "defaults": _public_defaults(settings)}, _all_aliases(registry))
 
 
@@ -567,7 +573,8 @@ def _public_defaults(settings: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def load_repos() -> dict[str, Any]:
-    """`GET /v2/repos`: ``{repos[], defaults}`` (memoized until a read input's ``os.stat`` version changes)."""
+    """``{repos[], defaults}``, each repository with its full ``specialist_policy`` (`GET /v2/repos/{slug}`;
+    `list_view` serves `GET /v2/repos`), memoized until a read input's ``os.stat`` version changes."""
     return load_repos_versioned()[1]
 
 
@@ -576,6 +583,13 @@ def load_repos_versioned() -> tuple[tuple[Any, ...], dict[str, Any]]:
     settings, registry = _read_inputs()
     version = _version(registry)
     return version, memo.get_or_compute(("v2.repos",), version, lambda: _compute_repos(settings, registry, version[-1]))
+
+
+def list_view(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """`GET /v2/repos`: the `load_repos` payload with each repository's full ``specialist_policy`` dropped (its
+    counts stay in ``specialist_policy_summary``)."""
+    return {**payload, "repos": [{k: v for k, v in r.items() if k != "specialist_policy"}
+                                 for r in payload.get("repos") or ()]}
 
 
 def find_repo(payload: Mapping[str, Any], slug: str) -> Optional[dict[str, Any]]:

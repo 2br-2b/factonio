@@ -434,6 +434,8 @@ class TestSingleSources(unittest.TestCase):
         self.assertEqual(callers("specialist_review"), ["repos.countersign", "repos.publish_change",
                                                          "repos.publish_merge", "repos.specialist_gate"])
         self.assertEqual(callers("specialist_status"), ["entrypoints.commands_specialists"])
+        # The `/v2` projection serves the same decision through the same reader (lent read snapshots).
+        self.assertEqual(callers("specialist_reviews"), ["projections.specialists"])
         self.assertEqual(callers("countersign_expectation"), ["repos.countersign", "repos.specialist_gate"])
         self.assertEqual(callers("covering_specialist_countersign_id"), ["repos.countersign",
                                                                           "repos.specialist_gate"])
@@ -1264,7 +1266,7 @@ TEST_SUITE_DOMAIN: dict[str, str] = {
     **_domain("dashboard-api", "dashboard_identity_and_settings", "mechanical_verify_dashboard", "v2_interventions",
               "mechanical_verify_live_progress", "v2_foundation", "v2_insights", "v2_taxonomy",
               "v2_repos_policy", "v2_trail_ledger", "v2_workstreams", "v2_inbox", "v2_evidence_draft",
-              "v2_unit_rail", "projection_store"),
+              "v2_unit_rail", "projection_store", "v2_specialists"),
     **_domain("desktop-ui", "desktop_plugin", "desktop_rail_chromium"),
     **_domain("eval", "eval_skills", "eval_portability", "eval_outcomes"),
     **_domain("formal-verification", "formal_verification", "formal_backend_contracts", "formal_starters"),

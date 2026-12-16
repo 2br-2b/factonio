@@ -130,6 +130,7 @@ _CAPABILITY_ROUTES: dict[str, tuple[str, str]] = {
     "v2_trail": ("GET", "/v2/trail"),
     "v2_trail_decisions": ("POST", "/v2/trail/decisions"),
     "v2_workstreams": ("GET", "/v2/workstreams"),
+    "specialist_reviewers": ("PATCH", "/repos/{slug}"),
 }
 
 
@@ -559,7 +560,7 @@ def v2_repos(request: Request):
     """Registered repositories (policy fields with their inheritance source, phase models, harness trust) plus the
     global defaults; ``503`` when `config.yaml` or `repos.json` is corrupt (never an empty registry)."""
     _v2_query(request, ())
-    return _v2_public(_schemas.ReposResponse, _v2_store(_projection_repos.load_repos))
+    return _v2_public(_schemas.ReposResponse, _projection_repos.list_view(_v2_store(_projection_repos.load_repos)))
 
 
 def _v2_repo(request: Request, slug: str) -> dict[str, Any]:
@@ -572,8 +573,9 @@ def _v2_repo(request: Request, slug: str) -> dict[str, Any]:
 
 @router.get("/v2/repos/{slug}")
 def v2_repo(slug: str, request: Request):
-    """One registered repository (same shape as a `GET /v2/repos` item); ``404`` when not registered."""
-    return _v2_public(_schemas.RepoV2, _v2_repo(request, slug))
+    """One registered repository (a `GET /v2/repos` item plus its full ``specialist_policy``); ``404`` when not
+    registered."""
+    return _v2_public(_schemas.RepoDetailV2, _v2_repo(request, slug))
 
 
 @router.get("/v2/repos/{slug}/harness")

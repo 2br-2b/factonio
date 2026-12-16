@@ -79,6 +79,12 @@ def _home(*, harness: bool = True) -> Iterator[tuple[Path, Any, Path]]:
     proj.clear_doctor_memo()
 
 
+def _list_item(detail: dict[str, Any]) -> dict[str, Any]:
+    """A `GET /v2/repos/{slug}` body without the full ``specialist_policy`` only the detail serves."""
+    assert "specialist_policy" in detail, sorted(detail)
+    return {k: v for k, v in detail.items() if k != "specialist_policy"}
+
+
 def _snapshot(home: Path) -> dict[str, bytes]:
     return {str(p.relative_to(home)): p.read_bytes() for p in sorted(home.rglob("*"))
             if p.is_file() and ".git" not in p.relative_to(home).parts}
@@ -227,7 +233,7 @@ class TestRepoOptInPolicy(unittest.TestCase):
             self.assertEqual(repo["o11y_check"], {"value": "on", "inherited": "off", "effective": "on", "source": "repo"})
             self.assertEqual(repo["flag_audit"], {"value": "maybe", "inherited": "off", "effective": "off",
                                                   "source": "invalid"})
-            self.assertEqual(client.get(f"{API}/v2/repos/{SLUG}").json(), repo)
+            self.assertEqual(_list_item(client.get(f"{API}/v2/repos/{SLUG}").json()), repo)
             for defaults in (listing["defaults"], client.get(f"{API}/v2/policy").json()["defaults"]):
                 self.assertEqual((defaults["o11y_check"], defaults["flag_audit"]), (self.UNSET, self.UNSET))
 
@@ -361,7 +367,7 @@ class TestReposRoutes(unittest.TestCase):
             body = listing.json()
             self.assertEqual([r["slug"] for r in body["repos"]], [SLUG])
             detail = client.get(f"{API}/v2/repos/{SLUG}").json()
-            self.assertEqual(detail, body["repos"][0])
+            self.assertEqual(_list_item(detail), body["repos"][0])  # the list item is a slice of the detail
             self.assertEqual(client.get(f"{API}/v2/repos/{SLUG.upper()}").json(), detail)
             self.assertEqual(client.get(f"{API}/v2/repos/{SLUG}/harness").json(), detail["harness"])
             self.assertEqual(set(body["defaults"]), set(proj.POLICY_FIELDS))

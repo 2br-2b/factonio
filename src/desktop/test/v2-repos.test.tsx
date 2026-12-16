@@ -30,7 +30,7 @@ const WORKER_REASON = 'Harness approval is owner-only.'
 const API: RepoV2 = {
   slug: 'acme-api', repo: 'acme/api', forge: 'github', host: null, url: null, default_branch: 'main', has_required_checks: true,
   ...repoDefaults, merge_method: pf('rebase', 'repo', 'rebase', 'squash'), publish_policy: pf('ask', 'invalid', 'sometimes', 'ask'), max_retries: pf(5, 'repo', 5, 3),
-  models: {},
+  models: {}, specialist_policy_summary: null,
   harness: {
     present: true, approved: false, reason: 'the harness commands changed since the approval', live_digest: DIGEST, approved_digest: '0123abcd9999',
     approved_at: '2026-12-01T10:00:00Z', approved_by: 'tozes', commands: ['bun test', 'bunx oxlint .'], added_commands: ['bunx oxlint .'],

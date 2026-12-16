@@ -98,6 +98,9 @@ class TestWorkstreamItems(unittest.TestCase):
         landed = [*cards, fx._card("t_b0", "build", "done", T0 - 5, pr=fx._pr())]
         merged = _view(landed, meta={"merged_prs": [{"repo": "acme/api", "number": 7}]})
         self.assertEqual(self.assert_parity(merged), [])
+        forge = _view(landed, meta={"change_gates": [fx._gate() | {"state": "merged"}]})  # merged outside Factonio
+        self.assertNotIn("reply_blocked", _kinds(self.assert_parity(forge)))
+        self.assertEqual(forge[0]["needs_you_count"], 0)
 
     def test_a_triaged_needs_input_card_is_a_reply_and_makes_the_workstream_need_you(self):
         cards = [fx._card("t_t1", "build", "triage", T0, block_kind="needs_input", block_reason="Which owner?")]

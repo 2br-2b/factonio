@@ -106,6 +106,9 @@ def _all_actions(**disabled: Any) -> list[dict[str, Any]]:
         actions.add_evidence_action(supersedes_id="d_9", phase="build", **disabled),
         actions.refresh_gate_action(slug="acme", change_id=7, expected_head_sha=SHA, workstream="ws-a", **disabled),
         actions.recheck_panel_action(panel_id="vp_0123abcdef", workstream="ws-a", **disabled),
+        actions.countersign_specialists_action(repo="acme", change_id=7, expected_head_sha=SHA,
+                                               specialist_reviewer_ids=["sdk"], policy_revision="e" * 64,
+                                               base_branch="main", **disabled),
     ]
 
 
@@ -135,7 +138,7 @@ class TestActions(unittest.TestCase):
         for land in (built[0], _all_actions(disabled_reason="Not yet.")[0]):  # enabled or not, it names its Change
             self.assertEqual(land["label"], "Land #7")
         self.assertEqual([a["accepts_idempotency_key"] for a in built],
-                         [False, False, True, True, True, True, False, False, True, False, False, False])
+                         [False, False, True, True, True, True, False, False, True, False, False, True, False])
         self.assertEqual(actions.IDEMPOTENT_ENDPOINTS, {"/trail/decisions", "/countersign", "/v2/trail/decisions"})
         for endpoint, accepts in (("/trail/decisions", True), ("/countersign", True), ("/v2/trail/decisions", True),
                                   ("/land-change", False), ("/publish-change", False), ("/trail/decisions/x", False),
@@ -162,7 +165,7 @@ class TestActions(unittest.TestCase):
                          ("/panels/evaluate", {"panel_id": "vp_0123abcdef", "workstream": "ws-a"}, "none",
                           "Re-evaluate panel"))
         self.assertEqual(api.PANEL_ID_RE, actions.PANEL_ID_RE)
-        self.assertEqual((built[11]["pins"], built[11]["confirmation"], built[11]["label"], built[11]["inputs"]),
+        self.assertEqual((built[12]["pins"], built[12]["confirmation"], built[12]["label"], built[12]["inputs"]),
                          ({}, "none", "Check again", []))
         for bad in ("reply_blocked-" + "A" * 16, "x", "../reply_blocked-" + "a" * 16, None):
             with self.assertRaisesRegex(ValueError, "inbox item id"):

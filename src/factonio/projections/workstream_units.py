@@ -179,6 +179,7 @@ class WorkstreamFacts:
     audit: Sequence[Mapping[str, Any]] = ()  # this workstream's open `trail --audit` rows (`ledger.flagged_on`)
     gate_targets: Sequence[Mapping[str, Any]] = ()  # `metrics.open_gate_targets` of the workstream's remote Changes
     human_decisions: Optional[int] = None  # `ledger.human_counts_on` of the workstream (``None``: no trail store)
+    specialist_reviews: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # `specialists.with_reviews`
 
     @cached_property
     def landings(self) -> LandingIndex:
@@ -479,24 +480,42 @@ def _round_head(current: Optional[Card]) -> Optional[str]:
     return head if FULL_SHA_RE.fullmatch(head) else None
 
 
+def has_change(unit: Mapping[str, Any]) -> bool:
+    """Whether `change_view` serves a Change for ``unit``: a numbered PR unit or a local unit with a branch."""
+    if unit["kind"] == "pr":
+        return unit["number"] is not None
+    return unit["kind"] == "local" and bool(str(unit["key"])[len("local:"):].strip())
+
+
 def change_view(unit: Mapping[str, Any], facts: WorkstreamFacts) -> Optional[dict[str, Any]]:
     """``{forge, change_id, url, head_sha, state, merged_ms}`` of a PR unit (forge / URL from the registry) or a
     local unit's branch; ``state`` is its `change_lifecycle`, ``merged_ms`` its recorded landing (`merged_ms`). A
     local unit's head and landing are both its current round's (`local_round_current`); a withheld branch name is
     served as `HOLDOUT_REDACTED`, never dropping the Change its merge truth rests on."""
+    if not has_change(unit):
+        return None
     state = change_lifecycle(unit, facts.meta.get("change_gates"))
-    if unit["kind"] == "pr" and unit["number"] is not None:
+    if unit["kind"] == "pr":
         hit = facts.changes.get((str(unit["repo"]).lower(), unit["number"])) or {}
         return {"forge": hit.get("forge"), "change_id": unit["number"], "url": hit.get("url"),
                 "head_sha": unit_head(unit["cards"]), "state": state,
                 "merged_ms": merged_ms(unit, facts.landings) if state == "merged" else None}
     raw = str(unit["key"])[len("local:"):]
-    if unit["kind"] != "local" or not raw.strip():
-        return None
     current, _ = local_round_current(unit["cards"])
     return {"forge": "local", "change_id": served_text(raw, 200, facts.host_roots) or HOLDOUT_REDACTED, "url": None,
             "head_sha": _round_head(current), "state": state,
             "merged_ms": merged_ms(unit, facts.landings, current) if state == "merged" else None}
+
+
+def lifecycle_unit(unit: Mapping[str, Any], facts: WorkstreamFacts) -> Mapping[str, Any]:
+    """``unit`` with ``merged`` as its Change's resolved lifecycle: the Trail fold, or merged on the forge outside
+    Factonio (its stored Merge Gate snapshot, `change_lifecycle`); never merged without a servable Change
+    (`has_change`, fail closed). The one resolution both its specialist review request and its detail read."""
+    if not unit["merged"] and change_lifecycle(unit, facts.meta.get("change_gates")) == "merged":
+        unit = {**unit, "merged": True}
+    if unit["merged"] and not has_change(unit):
+        unit = {**unit, "merged": False}
+    return unit
 
 
 # --- served unit truth: Merge Gate state, word and activity (`UnitSummaryV2` / `UnitDetailV2`) ----------------

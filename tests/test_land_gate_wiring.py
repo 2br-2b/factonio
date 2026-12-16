@@ -457,7 +457,7 @@ def _specialist_card(reviewer: dict[str, Any], revision: Any, target: str, *, ti
             f"{specialist_stamp_line(reviewer['id'], reviewer['role'], revision, brief_sha256(reviewer['brief']))}")
     with connect_closing() as conn:
         return kb.create_task(conn, title=title or f"[specialist:{reviewer['id']}] {repo}", body=body,
-                              assignee="factonio", tenant="t-sp", skills=["factonio:verify-specialist"])
+                              assignee="factonio", tenant=workstream, skills=["factonio:verify-specialist"])
 
 
 def _pr_lines(pr: int = 21, head: str = SHA, repo: str = REPO) -> str:
@@ -598,6 +598,53 @@ class TestSpecialistReviewEvidence(unittest.TestCase):
             self.assertEqual(_review({"pr_number": 21})["reason"],
                              "specialist review evidence is unusable: trail.db could not be read")
 
+    def test_a_failed_card_read_blocks_only_the_batched_requests_that_roster_cards(self):
+        # PR #516 review: one batch must decide each request exactly as its independent review does.
+        from factonio.config.config import list_repos
+        from factonio.foundation.store_kanban import open_kanban_ro, resolve_kanban_db_path
+        from factonio.repos import specialist_gate as sg
+        from factonio.trail.store import query_trail_ro, resolve_db_path
+
+        _round(POLICY)
+        requests: dict[str, dict[str, Any]] = {
+            "a": {"repo": REPO, "target": {"pr_number": 21}, "live_head": SHA, "target_base": "main"},
+            "b": {"repo": "other/repository", "target": {"pr_number": 7}, "live_head": SHA, "target_base": "main"}}
+        kconn = open_kanban_ro(resolve_kanban_db_path(), strict=True)
+        assert kconn is not None
+        with mock.patch.object(sg, "_card_rows", side_effect=sqlite3.DatabaseError("malformed")), \
+                closing(query_trail_ro(resolve_db_path(None))) as tconn, closing(kconn):
+            batch = sg.specialist_reviews(requests, list_repos(), trail_conn=tconn, kanban_conn=kconn)
+            alone = {k: sg.specialist_review(r["repo"], r["target"], live_head=SHA, target_base="main")
+                     for k, r in requests.items()}
+        self.assertEqual(batch, alone)
+        self.assertEqual((batch["a"]["state"], batch["b"]["state"]), ("blocked", "not_applicable"))
+        self.assertIn("kanban.db could not be read", batch["a"]["reason"])
+
+    def test_a_batch_rostering_more_cards_than_the_bind_limit_decides_each_target_as_alone(self):
+        # PR #516 review: the cross-target Card read must chunk its ids, never exceed SQLite's bind-variable limit.
+        from factonio.config.config import list_repos
+        from factonio.foundation.store_kanban import open_kanban_ro, resolve_kanban_db_path
+        from factonio.repos import specialist_gate as sg
+        from factonio.trail.store import query_trail_ro, resolve_db_path
+
+        limit, rounds = 500, 140  # per target 2 * 140 = 280 ids fit the limit; both targets (560) exceed it
+        for pr in (21, 22):
+            for n in range(rounds - 1):
+                _round(POLICY, pr=pr, ids={"sdk": f"t_old{pr}_{n}a", "maint": f"t_old{pr}_{n}b"})
+            _finish(_round(POLICY, pr=pr)["sdk"], "pass", "sdk")
+        requests: dict[str, dict[str, Any]] = {
+            str(pr): {"repo": REPO, "target": {"pr_number": pr}, "live_head": SHA, "target_base": "main"}
+            for pr in (21, 22)}
+        kconn = open_kanban_ro(resolve_kanban_db_path(), strict=True)
+        assert kconn is not None
+        kconn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+        with closing(query_trail_ro(resolve_db_path(None))) as tconn, closing(kconn):
+            batch = sg.specialist_reviews(requests, list_repos(), trail_conn=tconn, kanban_conn=kconn)
+        alone = {k: sg.specialist_review(REPO, r["target"], live_head=SHA, target_base="main")
+                 for k, r in requests.items()}
+        self.assertEqual([(r["state"], len(r["history"])) for r in batch.values()], [("pass", rounds - 1)] * 2)
+        self.assertEqual(batch, alone)
+
     def test_titles_and_built_in_cards_never_stand_in(self):
         from tests.test_merge_method_and_ask_defaults import _verify_card
 
@@ -725,6 +772,37 @@ class TestSpecialistReviewEvidence(unittest.TestCase):
         advisory = {**good, "policy_revision": None, "reviewers": [{**row, "role": "advisory"}]}
         self.assertIsNotNone(parse_roster(advisory))
         self.assertIsNotNone(parse_roster({**good, "policy_revision": None, "reviewers": []}))
+
+
+class TestRepoRoundsIndex(unittest.TestCase):
+    def test_indexed_lookup_finds_exactly_the_rows_the_matching_rule_finds(self):
+        from itertools import product
+
+        from factonio.repos import specialist_gate as sg
+
+        rows: list[dict[str, Any]] = []
+        for pr, branch, head, base in product((21, 21.0, True, 22, None, [21], "21"), ("feat/a", None, 5),
+                                              (SHA, OTHER.upper()), ("main", "release")):
+            rows.append({"id": f"d_{len(rows)}", "decision": "spawn_verify", "evidence": {
+                "pr_number": pr, "branch": branch, "head_sha": head, "base_branch": base}})
+        for change, result, base in product((21, 1, 22, [21], None), ("published", "refused"), ("main", "release")):
+            rows.append({"id": f"d_{len(rows)}", "decision": "publish_change", "result": result, "evidence": {
+                "change_id": change, "branch": "feat/a", "head_sha": SHA, "base_branch": base}})
+        rows.insert(9, {"id": "d_cs", "decision": "countersign_specialist", "evidence": {}})
+        index = sg.RepoRounds(rows)
+        targets: list[dict[str, Any]] = [{"pr_number": 21}, {"pr_number": 1}, {"pr_number": 22}, {"pr_number": 23},
+                                         {"branch": "feat/a"}, {"branch": "feat/b"}, {"branch": "feat/a", "pr_number": 21}]
+        found, by_id = {}, {r["id"]: r for r in rows}
+        for target in targets:
+            links = sg._published_branches(rows, target["pr_number"]) if "pr_number" in target else {}
+            expected = [r["id"] for r in rows if r["decision"] == "spawn_verify"
+                        and sg._round_matches(r["evidence"], target, links)]
+            self.assertEqual([r["id"] for r, _ in index.rounds_of(target)], expected, target)
+            self.assertEqual([r["id"] for r in sg.target_rounds(rows, target)], expected, target)
+            found[json.dumps(target)] = [by_id[i]["evidence"]["pr_number"] for i in expected]
+        self.assertEqual(sorted(set(map(str, found['{"pr_number": 21}']))), ["21", "21.0", "None"])  # linked too
+        self.assertEqual(set(map(str, found['{"branch": "feat/a"}'])), {"None"})
+        self.assertEqual([r["id"] for r in index.countersigns], ["d_cs"])
 
 
 class TestGatesObeyTheSpecialistReview(unittest.TestCase):

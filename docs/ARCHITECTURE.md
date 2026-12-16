@@ -217,6 +217,13 @@ contract: every label, state, eligibility and change notification a `/v2` client
   regular file, no outward pointer, within an entry budget. `git_cli.inert_status_paths` then reads it pinned to that
   storage with checkout-configured code, locks and lazy fetches off. A gitlink in the index or `HEAD` makes it `unavailable`. One `blocker_recheck` Trail row records the verdict (`interventions.recheck_verdict`), and the throttle
   check shares its write transaction. The list brief projects the newest row into `condition.check`.
+- `specialists.py` serves a Unit's `specialist_review`, the `specialist_rejection` inbox item and the Repository
+  policy view. It never decides a review. Its shell calls `repos/specialist_gate.specialist_reviews`, the reader the
+  publication and landing gates use, over the Workstream read's lent `trail.db` / `kanban.db` snapshots. It reads
+  only for a Unit whose Repository stores a policy or whose exact target any Workstream recorded a roster for (one
+  roster index per `trail.db` revision). Its pure core adds served labels,
+  tones and the pinned `countersign_specialists` / `revoke_countersign` actions. `GET /status` advertises
+  `specialist_reviewers`.
 - `/v2` routes in `dashboard/plugin_api.py` parse the raw query (errors are `{"detail": {"code", "message"}}`, never
   FastAPI's list-shaped 422), validate through `dashboard/schemas.py` (the source of `api.generated.ts`) and scrub.
 - `repos.py` serves `GET /v2/repos*` and `GET /v2/policy`. It computes pure Repository > global > default inheritance

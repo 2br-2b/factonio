@@ -180,6 +180,7 @@ One decision (`land_gate.specialist_gate`, read by `repos/specialist_gate.py`) g
 - A local-first round counts for a numbered Change only through a `published` `publish_change` row linking that branch, head and base to the Change.
 - An invalid stored policy, a malformed roster or an unreadable `trail.db` or `kanban.db` blocks both gates. It is never read as "no policy".
 - With no policy and no roster, both gates are exactly as before. A round with an advisory-only roster is still recorded on the gate's trail row.
+- `specialists status` (JSON and text) withholds a review reason or reviewer name, reason or finding (history included) naming a host path, such as the Hermes home, as `[redacted]`, as the Dashboard API does. Ids, digests, heads and revisions are kept.
 
 ### Owner countersign of failing specialist reviewers
 
@@ -196,6 +197,18 @@ One decision (`land_gate.specialist_gate`, read by `repos/specialist_gate.py`) g
 - It never covers a built-in Code Check, Behavior Check or Panel rejection, and a `countersign_rejection` never covers a specialist. `--specialist` excludes `--card` and `--panel`.
 - `--revoke <decision_id>` supersedes an active specialist countersign with a `revoked` row, as for a built-in one. A countersign already cited by a merged `land_change` or published `publish_change` row cannot be revoked.
 - `publish_change` and `land_change` rows record `specialist_review` and, when a countersign decided it, `specialist_countersign_decision_id`.
+
+### Specialist reviews in the Dashboard API
+
+The `/v2` read models serve the same decision as the gates. They never decide it again and never write.
+
+- `GET /v2/repos` items carry `specialist_policy_summary` (`required_count`, `advisory_count`, `required_policy_revision`, `valid`). An invalid stored policy counts nothing and reads `valid: false`.
+- `GET /v2/repos/{slug}` adds `specialist_policy`: the `specialists list` view (`valid`, `error`, `policy_digest`, `required_policy_revision`, `reviewers[]` with brief, digests, model selection and `resolved_model`) plus `editable` and `edit_disabled_reason` (`false` and the owner-only reason in a worker context).
+- `GET /v2/workstreams/{workstream}` Units carry `specialist_review`, the `specialists status` fields of the Unit's open Change or branch, read in the same snapshot as the rest of the Workstream. A numbered Change is judged at the head and base of its newest Merge Gate snapshot while that snapshot is `ok` and fresh for the Unit's head. Otherwise its base is unknown. A branch is judged at its current round: the newest Card its own Repository stamped at a new head. A late result for an earlier head never replaces it. Another Repository's stamp of the same branch name never counts. An unknown head or base blocks as `stale`. A merged Unit keeps the review it landed on, read-only: the round, state, revision and countersign its merged `land_change` row recorded. Never the merge SHA, the current policy or a later round: that round's results stay current, so an advisory result that arrives after landing is shown. A landing that recorded none is served as `not_recorded` with no round, reviewers or history: nothing is inferred from its head, the merge SHA, the current policy or a later round. A landing whose recorded round is missing, superseded or malformed is `blocked`, with no round, reviewers or history: no other round is shown in its place. Later rounds naming the same Cards never change the landed reviewers' results. A merged Unit's specialist review serves no action and no `specialist_rejection` inbox item. It is `null` when no policy is stored and no round recorded a roster. Then nothing extra is read.
+- The review carries a served `label` and `tone`: `Blocked`, `Passed`, `Countersigned`, `Not required` or (a merged Unit's unrecorded landing) `Not recorded`. Each reviewer row carries one too: `Running`, `Not started`, `No result`, `Stale`, `Crashed`, `Unreadable`, `Passed`, `Rejected` or `Inconclusive`. The `round` and each `history[]` round carry their 1-based `index`, head, base and required revision, and each `history[]` round keeps its reviewers' results as reviewed.
+- `actions[]` holds `countersign_specialists` only when the server judged the review countersignable. It is pinned to `change_id`, `expected_head_sha`, the exact `specialist_reviewer_ids`, `policy_revision` and `base_branch` and posts to `POST /countersign`. It is disabled while a Build retry runs. A countersigned review serves `revoke_countersign` instead.
+- `GET /v2/inbox` lists a `specialist_rejection` item (needs-you on a Change confirmed open, `handled` while a Build retry runs) with that same action. Pending, unfinished and advisory-only reviews are never items.
+- `GET /status` `capabilities` includes `specialist_reviewers`. A client without it shows no editor or panel.
 
 ## Harness (schema v4)
 

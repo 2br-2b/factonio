@@ -12,6 +12,8 @@ from ..config.config.specialists import (
     ROLES, remove_reviewer, specialist_policy_view, stored_policy, upsert_reviewer,
 )
 from ..foundation.vocabulary import REASONING_EFFORT_LEVELS
+from ..projections.specialists import redacted_review
+from ..projections.watermark import host_roots
 from ..repos.registry import (
     SPECIALIST_POLICY_OWNER_ONLY_ERROR, RepoNotFoundError, SpecialistPolicyConflictError,
     SpecialistPolicyOwnerOnlyError, SpecialistPolicyUnavailableError, write_specialist_policy,
@@ -177,6 +179,7 @@ def handle_specialists(args: Any, as_json: bool, plugin_dir: Path) -> None:
         if args.action == "status":
             res = specialist_status(args.repo, change=args.change, branch=args.branch, head_sha=args.head_sha,
                                     base_branch=args.base_branch)
+            res = {**res, "specialist_review": redacted_review(res["specialist_review"], host_roots(list_repos()))}
         else:
             if args.change is not None or args.branch is not None or args.head_sha or args.base_branch:
                 raise ValueError("list takes no target flags")

@@ -37,6 +37,8 @@ SENTENCES: dict[str, str] = {
     "review_rejection": "Verification did not pass this unit; countersign the round to accept it.",
     "approve_harness": "The live .factonio/ harness is not approved; Mechanical Verification waits for you.",
     "audit_finding": "The trail audit flagged this decision; add evidence to close it.",
+    "specialist_rejection": "A required specialist reviewer rejected this unit or was inconclusive; countersign the "
+                            "failing reviews to accept them.",
 }
 CLOSED_REASON = "The workstream is closed."
 IDLE_HARNESS_REASON = "No workstream is waiting on this harness."
@@ -156,8 +158,9 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 def unit_items(unit: Mapping[str, Any], detail: Mapping[str, Any], base: Mapping[str, Any],
                roots: Sequence[str] = ()) -> list[Item]:
     """``publish_change`` (a publishable unit), ``land_change`` (an enabled land action: verified, Merge Gate green at
-    head, policy ``ask``) and ``review_rejection`` (a countersign action, in its `rejection_lane`: while a Build retry
-    runs, its disabled reason is the retry context and sentence)."""
+    head, policy ``ask``), ``review_rejection`` (a countersign action, in its `rejection_lane`: while a Build retry
+    runs, its disabled reason is the retry context and sentence) and ``specialist_rejection`` (the served
+    ``countersign_specialists`` action of its ``specialist_review``, in the same lanes; pending reviews have none)."""
     ident = (detail["workstream"], unit["key"])
     common: dict[str, Any] = {**base, "unit_key": unit["key"], "created_ms": _unit_ms(unit), "title": unit["title"], "roots": roots}
     out = []
@@ -176,6 +179,14 @@ def unit_items(unit: Mapping[str, Any], detail: Mapping[str, Any], base: Mapping
         item = make_item("review_rejection", ident, lane=lane, lane_reason=why, context=reason or unit["badge"],
                          reason=rejection_reason(unit), actions_=[*sign, *_of_kind(unit, "revoke_countersign")],
                          **common)
+        out.append({**item, "sentence": f"{reason.rstrip('.')}."} if reason else item)
+    review = unit.get("specialist_review") or {}
+    sign = [a for a in review.get("actions", ()) if a["kind"] == "countersign_specialists"]
+    if sign:
+        reason = sign[0]["disabled_reason"]
+        lane, why = rejection_lane(unit.get("change"), None if sign[0]["enabled"] else reason)
+        item = make_item("specialist_rejection", ident, lane=lane, lane_reason=why, context=review["reason"],
+                         actions_=sign, **common)
         out.append({**item, "sentence": f"{reason.rstrip('.')}."} if reason else item)
     return out
 
@@ -357,6 +368,7 @@ def countersign_refresh_targets(views: Iterable[WorkstreamView]) -> list[Mapping
     out: list[Mapping[str, Any]] = []
     for view in views:
         pins = {(_lower(a["pins"]["repo"]), a["pins"]["change_id"]) for i in workstream_items(view)
-                if i["kind"] == "review_rejection" for a in i["actions"] if a["kind"] == "countersign"}
+                if i["kind"] in ("review_rejection", "specialist_rejection") for a in i["actions"]
+                if a["kind"] in ("countersign", "countersign_specialists")}
         out += [t for t in view[1]["gate_targets"] if (_lower(t["repo_slug"]), t["change_id"]) in pins]
     return out
