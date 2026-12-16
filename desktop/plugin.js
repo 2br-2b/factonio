@@ -1290,6 +1290,7 @@ function fromBody(status, body) {
   return { status, code: statusCode(status), message: `Factonio answered HTTP ${status}.` };
 }
 var HOST_MESSAGE_RE = /^(\d{3}):\s?([\s\S]*)$/;
+var IPC_PREFIX_RE = /^Error invoking remote method '[^']+': (?:Error:\s*)?/;
 function parseV2Error(err) {
   if (!isRecord(err))
     return NETWORK;
@@ -1300,7 +1301,7 @@ function harnessRejection(status, raw) {
   return fromBody(status, isRecord(body) ? body : { detail: body });
 }
 function hostError(err) {
-  const match = typeof err["message"] === "string" ? HOST_MESSAGE_RE.exec(err["message"]) : null;
+  const match = typeof err["message"] === "string" ? HOST_MESSAGE_RE.exec(err["message"].replace(IPC_PREFIX_RE, "")) : null;
   const fromMessage = match ? Number(match[1]) : null;
   const status = isHttpStatus(err["statusCode"]) ? err["statusCode"] : fromMessage;
   if (!isHttpStatus(status))

@@ -64,6 +64,14 @@ describe('parseV2Error', () => {
     expect(parseV2Error(hostError(409, '{"detail":{"code":"conflict","message":"   "}}')).code).toBe('conflict')
   })
 
+  test('the Electron IPC wrapper around the host Error message still yields the HTTP status and detail', () => {
+    const ipc = (message: string) => new Error(`Error invoking remote method 'hermes:api': Error: ${message}`)
+    expect(parseV2Error(ipc(`422: ${v2}`))).toEqual({ status: 422, code: 'invalid_request', message: 'Unknown query parameter; allowed: scope.' })
+    expect(parseV2Error(ipc('404: {"detail":"Not Found"}'))).toEqual({ status: 404, code: 'not_found', message: 'Not Found' })
+    expect(parseV2Error(ipc('connect ECONNREFUSED 127.0.0.1:9119')))
+      .toEqual({ status: null, code: 'network', message: 'Factonio could not be reached. Check that Hermes is running.' })
+  })
+
   test('the capture / Bun harness `{status, body: {detail}}` rejection', () => {
     expect(parseV2Error({ status: 503, body: { detail: { code: 'store_unavailable', message: 'trail.db is unreadable.' } } }))
       .toEqual({ status: 503, code: 'store_unavailable', message: 'trail.db is unreadable.' })
