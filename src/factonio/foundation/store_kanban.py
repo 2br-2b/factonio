@@ -230,6 +230,17 @@ def load_runs_by_task(conn: sqlite3.Connection, task_ids: list[Any]) -> dict[str
     return out
 
 
+def query_card_heads(db_path: PathLike, card_ids: Iterable[str]) -> dict[str, dict[str, str]]:
+    """``{card id: {title, workstream}}`` for the ``card_ids`` the board still has; an absent board reads as ``{}``."""
+    ids = sorted(set(card_ids))
+    conn = open_kanban_ro(db_path) if ids else None
+    if conn is None:
+        return {}
+    with closing(conn):
+        rows = chunked_in_query(conn, f"SELECT id, title, {WORKSTREAM_SELECT} FROM tasks WHERE id IN ({{placeholders}})", ids)
+    return {r["id"]: {"title": str(r["title"] or ""), "workstream": task_workstream(dict(r))} for r in rows}
+
+
 def _card_rows(conn: sqlite3.Connection, where: list[str], params: list[Any]) -> list[dict[str, Any]]:
     sql = f"SELECT {_CARD_COLUMNS} FROM tasks WHERE {' AND '.join(where)} ORDER BY created_at ASC, rowid ASC"
     return [dict(r) for r in conn.execute(sql, params).fetchall()]

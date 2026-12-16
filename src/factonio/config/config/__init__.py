@@ -855,8 +855,23 @@ def resolve_host_resources() -> dict[str, tuple[str, ...]]:
 def save_host_resources(raw: Any) -> dict[str, tuple[str, ...]]:
     """Validate the owner's ``settings.resources`` (`validate_host_resources`) and persist its compact form; an invalid
     value raises ``ValueError`` and writes nothing. Returns ``{name: slot labels}``."""
-    resources = validate_host_resources(raw)
-    save_settings({"resources": compact_host_resources(resources)})
+    return save_resource_settings({"resources": raw})
+
+
+def save_resource_settings(updates: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """Persist ``resources`` (as `save_host_resources`) and/or ``tab`` (``settings.resources_tab``, whether the Desktop
+    shows the Resources tab: a bool) in one write. Anything invalid raises ``ValueError`` and writes nothing. Returns
+    ``{name: slot labels}`` of the saved ``resources`` (``{}`` when only ``tab`` is given)."""
+    write: dict[str, Any] = {}
+    resources: dict[str, tuple[str, ...]] = {}
+    if "resources" in updates:
+        resources = validate_host_resources(updates["resources"])
+        write["resources"] = compact_host_resources(resources)
+    if "tab" in updates:
+        if not isinstance(updates["tab"], bool):
+            raise ValueError(f"settings.resources_tab must be true or false; got {updates['tab']!r}")
+        write["resources_tab"] = updates["tab"]
+    save_settings(write)
     return resources
 
 

@@ -15,6 +15,8 @@ from .policy import (
     OtlpEndpointV2 as OtlpEndpointV2, PolicyDefaultsV2 as PolicyDefaultsV2, PolicyFieldsV2 as PolicyFieldsV2,
     PolicyFieldV2 as PolicyFieldV2, PolicyResponse as PolicyResponse, ResourcesPolicyV2 as ResourcesPolicyV2,
     ResourcesWriteResponseV2 as ResourcesWriteResponseV2, SharedResourceV2 as SharedResourceV2,
+    ResourceUserV2 as ResourceUserV2, ResourceQueueEntryV2 as ResourceQueueEntryV2, ResourceSlotV2 as ResourceSlotV2,
+    ResourceBoardItemV2 as ResourceBoardItemV2, ResourcesBoardV2 as ResourcesBoardV2,
     TelemetryPolicyV2 as TelemetryPolicyV2, VerifyPanelMemberV2 as VerifyPanelMemberV2, VerifyPanelV2 as VerifyPanelV2,
     WatchdogPolicyV2 as WatchdogPolicyV2,
 )
@@ -26,6 +28,7 @@ __all__ = [
     "EventsResponse", "PolicyFieldV2", "ModelFieldV2", "PolicyDefaultsV2", "RepoHarnessV2", "RepoV2", "ReposResponse",
     "VerifyPanelMemberV2", "VerifyPanelV2", "WatchdogPolicyV2", "OtlpEndpointV2", "TelemetryPolicyV2", "DoctorCheckV2",
     "DoctorSummaryV2", "SharedResourceV2", "ResourcesPolicyV2", "ResourcesWriteResponseV2", "PolicyResponse",
+    "ResourceUserV2", "ResourceQueueEntryV2", "ResourceSlotV2", "ResourceBoardItemV2", "ResourcesBoardV2",
     "LedgerItem", "LedgerFacets", "LedgerResponse", "TrailDecisionResponseV2",
     "InsightsPassTally", "InsightsEscapes", "InsightsRetries", "InsightsBucket", "InsightsTile",
     "InsightsPhaseDuration", "InsightsResponse", "FramingV2", "UnitNeedRefV2", "FramingActiveV2", "FramingLatestV2",

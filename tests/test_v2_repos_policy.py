@@ -8,9 +8,11 @@ import contextlib
 import itertools
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterator
 from unittest import mock
@@ -776,14 +778,14 @@ class TestSharedResources(unittest.TestCase):
         from factonio.harness.runtime_parts.resource_slots import hold_resources
 
         with _home() as (home, client, _):
-            self.assertEqual(client.get(f"{API}/v2/policy").json()["resources"], {"items": [], "error": None})
+            self.assertEqual(client.get(f"{API}/v2/policy").json()["resources"], {"tab": False, "items": [], "error": None})
             _write_settings(home, {"resources": {"browser": 1, "port": ["10001", "10002"]}})
             client.get(f"{API}/v2/policy")  # warm any lazily created state before the snapshot
             before = _snapshot(home)
             with hold_resources({"port": 1}, {"hook": "e2e", "repo": "svc"},
                                 capacities_fn=lambda: {"port": ("10001", "10002")}):
                 held = client.get(f"{API}/v2/policy").json()["resources"]
-            self.assertEqual(held, {"error": None, "items": [
+            self.assertEqual(held, {"tab": False, "error": None, "items": [
                 {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0},
                 {"name": "port", "slots": ["10001", "10002"], "in_use": 1, "queued": 0}]})
             after = {k: v for k, v in _snapshot(home).items() if "resources.db" not in k}
@@ -797,7 +799,7 @@ class TestSharedResources(unittest.TestCase):
         with _home() as (home, client, _):
             res = self._put(client, {"resources": {"browser": ["0"], "port": ["10001", "10002"]}, "confirmed": True})
             self.assertEqual(res.status_code, 200, res.text)
-            self.assertEqual(res.json(), {"ok": True, "resources": {"error": None, "items": [
+            self.assertEqual(res.json(), {"ok": True, "resources": {"tab": False, "error": None, "items": [
                 {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0},
                 {"name": "port", "slots": ["10001", "10002"], "in_use": 0, "queued": 0}]}})
             self.assertEqual(config.resolve_host_resources(), {"browser": ("0",), "port": ("10001", "10002")})
@@ -811,7 +813,8 @@ class TestSharedResources(unittest.TestCase):
             for body in ({"resources": {"browser": ["0"]}}, {"resources": {"browser": ["0"]}, "confirmed": "yes"},
                          {"resources": {"browser": []}, "confirmed": True}, {"resources": {"Bad": ["0"]}, "confirmed": True},
                          {"resources": {"port": ["a,b"]}, "confirmed": True},
-                         {"resources": {"b": ["0"]}, "confirmed": True, "extra": 1}, {"confirmed": True}, [1]):
+                         {"resources": {"b": ["0"]}, "confirmed": True, "extra": 1}, {"confirmed": True}, [1],
+                         {"tab": "yes", "confirmed": True}, {"resources": {"b": ["0"]}, "tab": 1, "confirmed": True}):
                 with self.subTest(body=body):
                     res = self._put(client, body)
                     self.assertEqual((res.status_code, res.json()["detail"]["code"]), (422, "invalid_request"), res.text)
@@ -819,6 +822,54 @@ class TestSharedResources(unittest.TestCase):
                 res = self._put(client, {"resources": {"browser": ["0", "1"]}, "confirmed": True})
             self.assertEqual((res.status_code, res.json()["detail"]["code"]), (403, "forbidden"))
             self.assertEqual((home / "config.yaml").read_bytes(), before)
+
+    def test_put_sets_the_resources_tab_alone_or_with_resources_in_one_write(self):
+        with _home() as (home, client, _):
+            _write_settings(home, {"resources": {"browser": 1}})
+            res = self._put(client, {"tab": True, "confirmed": True})
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertTrue(res.json()["resources"]["tab"])
+            self.assertEqual(config.load_settings(use_root=True)["resources"], {"browser": 1})
+            res = self._put(client, {"resources": {"gpu": 2}, "tab": False, "confirmed": True})
+            self.assertEqual((res.json()["resources"]["tab"], [i["name"] for i in res.json()["resources"]["items"]]),
+                             (False, ["gpu"]))
+            self.assertIs(config.load_settings(use_root=True)["resources_tab"], False)
+
+    def test_board_serves_each_slot_holder_and_the_fifo_queue_with_card_titles(self):
+        import threading
+        from factonio.harness.runtime_parts.resource_slots import hold_resources
+
+        with _home() as (home, client, _):
+            _write_settings(home, {"resources": {"browser": 1}, "resources_tab": True})
+            with closing(sqlite3.connect(home / "kanban.db")) as conn:
+                conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, status TEXT, tenant TEXT)")
+                conn.execute("INSERT INTO tasks VALUES ('t_a', 'Build: checkout', 'running', 'ws-checkout')")
+                conn.commit()
+            self.assertEqual(client.get(f"{API}/v2/resources").json(), {"tab": True, "error": None, "items": [
+                {"name": "browser", "slots": [{"label": "0", "holder": None}], "queue": []}]})
+            caps = lambda: {"browser": ("0",)}  # noqa: E731
+            queued = threading.Event()
+
+            def waiter() -> None:
+                with hold_resources({"browser": 1}, {"hook": "e2e", "repo": "web"}, on_wait=lambda _msg: queued.set(),
+                                    capacities_fn=caps):
+                    pass
+
+            # The runner records the Card from the worker's environment (`HERMES_KANBAN_TASK`).
+            with mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_a"}):
+                with hold_resources({"browser": 1}, {"hook": "e2e", "repo": "web"}, capacities_fn=caps):
+                    os.environ["HERMES_KANBAN_TASK"] = "t_gone"
+                    thread = threading.Thread(target=waiter)
+                    thread.start()
+                    self.assertTrue(queued.wait(10))
+                    board = client.get(f"{API}/v2/resources").json()["items"][0]
+                thread.join(10)
+            holder = board["slots"][0]["holder"]
+            self.assertEqual({k: holder[k] for k in ("card_id", "title", "workstream", "hook", "repo")},
+                             {"card_id": "t_a", "title": "Build: checkout", "workstream": "ws-checkout", "hook": "e2e",
+                              "repo": "web"})
+            self.assertEqual([(q["card_id"], q["title"], q["workstream"], q["needed"]) for q in board["queue"]],
+                             [("t_gone", "", "", 1)])
 
 
 if __name__ == "__main__":

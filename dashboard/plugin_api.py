@@ -114,6 +114,7 @@ _CAPABILITY_ROUTES: dict[str, tuple[str, str]] = {
     "v2_meta_taxonomy": ("GET", "/v2/meta/taxonomy"),
     "v2_policy": ("GET", "/v2/policy"),
     "v2_refresh": ("POST", "/v2/refresh"),
+    "v2_resources": ("GET", "/v2/resources"),
     "v2_resources_write": ("PUT", "/v2/resources"),
     "v2_repos": ("GET", "/v2/repos"),
     "v2_trail": ("GET", "/v2/trail"),
@@ -647,25 +648,37 @@ async def _v2_json_body(request: Request) -> Any:
         raise _v2_error(422, "invalid_request", "Request body must be valid UTF-8 JSON.") from None
 
 
-_RESOURCES_FIELDS = ("resources", "confirmed")
+_RESOURCES_FIELDS = ("resources", "tab", "confirmed")
 _RESOURCES_OWNER_ONLY = "Shared resource capacity is owner-only: it cannot be changed from a Factonio worker."
+
+
+@router.get("/v2/resources")
+def v2_resources(request: Request):
+    """Every shared resource slot with the Card holding it, and each resource's FIFO queue (live from `resources.db`,
+    Card titles from `kanban.db`); ``503`` when `config.yaml` is unreadable."""
+    _v2_query(request, ())
+    settings = _config.read_plugin_settings_strict()
+    if settings is None:
+        raise _v2_error(503, "store_unavailable", "config.yaml is unreadable.")
+    return _v2_public(_schemas.ResourcesBoardV2, _projection_repos.resources_board(settings))
 
 
 @router.put("/v2/resources")
 def v2_put_resources(request: Request, payload: Any = Depends(_v2_json_body)):
-    """Replace the owner's ``settings.resources`` (``{resources: {name: count | [slot names]}, confirmed: true}``),
-    validated like the config file and stored compactly. ``403`` from a worker; ``422`` on any other body (nothing is
-    written); ``503`` when `config.yaml` is unreadable. ``200 {ok, resources}``."""
+    """Replace the owner's ``settings.resources`` and/or set ``settings.resources_tab``
+    (``{resources?: {name: count | [slot names]}, tab?: bool, confirmed: true}``, at least one of the two), validated
+    like the config file and stored compactly in one write. ``403`` from a worker; ``422`` on any other body (nothing
+    is written); ``503`` when `config.yaml` is unreadable. ``200 {ok, resources}``."""
     _v2_query(request, ())
     if _config.is_worker_profile():
         raise _v2_error(403, "forbidden", _RESOURCES_OWNER_ONLY)
     with _as_v2_error():
         body = _validation.require_json_object(payload)
-        if any(k not in _RESOURCES_FIELDS for k in body) or "resources" not in body:
-            raise _validation.unprocessable(f"Body must be exactly {{{', '.join(_RESOURCES_FIELDS)}}}.")
+        if any(k not in _RESOURCES_FIELDS for k in body) or not ({"resources", "tab"} & body.keys()):
+            raise _validation.unprocessable("Body must be {resources?, tab?, confirmed} with resources or tab.")
         _validation.require_confirmed(body)
         try:
-            _config.save_host_resources(body["resources"])
+            _config.save_resource_settings(body)
         except ValueError as exc:
             raise _validation.unprocessable(str(exc)) from None
     settings = _config.read_plugin_settings_strict()

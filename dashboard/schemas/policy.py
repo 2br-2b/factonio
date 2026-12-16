@@ -115,9 +115,40 @@ class SharedResourceV2(Wire):
 
 
 class ResourcesPolicyV2(Wire):
-    """`settings.resources` (no items and the validation ``error`` when it is invalid)."""
+    """`settings.resources` (no items and the validation ``error`` when it is invalid) and ``settings.resources_tab``."""
 
+    tab: bool
     items: list[SharedResourceV2]
+    error: Optional[str]
+
+
+class ResourceUserV2(Wire):
+    """A Card holding or waiting for a slot; ``title`` and ``workstream`` are empty once the board drops the Card."""
+
+    card_id: Optional[str]; title: str; workstream: str; hook: str; repo: str
+    since: float = Field(description="Epoch seconds: when the slot was taken, or when the Card joined the queue.")
+
+
+class ResourceQueueEntryV2(ResourceUserV2):
+    needed: int = Field(ge=1)
+
+
+class ResourceSlotV2(Wire):
+    label: str
+    holder: Optional[ResourceUserV2]
+
+
+class ResourceBoardItemV2(Wire):
+    name: str
+    slots: list[ResourceSlotV2]
+    queue: list[ResourceQueueEntryV2]
+
+
+class ResourcesBoardV2(Wire):
+    """`GET /v2/resources`: each slot's holder and each resource's FIFO queue (oldest first)."""
+
+    tab: bool
+    items: list[ResourceBoardItemV2]
     error: Optional[str]
 
 

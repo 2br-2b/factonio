@@ -322,11 +322,22 @@ export const V2_POLICY = {
     file_sink: 'default', sinks: ['file', 'http'], auth_header_env: ['OTEL_EXPORTER_OTLP_TRACES_HEADERS', 'OTEL_EXPORTER_OTLP_HEADERS'],
     auth_headers_configured: 1, warnings: [],
   },
-  resources: { error: null, items: [{ name: 'browser', slots: ['0'], in_use: 1, queued: 1 }, { name: 'port', slots: ['10001', '10002'], in_use: 1, queued: 0 }] },
+  resources: { tab: true, error: null, items: [{ name: 'browser', slots: ['0'], in_use: 1, queued: 1 }, { name: 'port', slots: ['10001', '10002'], in_use: 1, queued: 0 }] },
   doctor: {
     ok: false, failing: ['GitLab CLI signed in'], warnings_count: 1,
     checks: [{ name: 'Kanban database', ok: true }, { name: 'GitHub CLI signed in', ok: true }, { name: 'GitLab CLI signed in', ok: false }, { name: 'Decision trail', ok: true }, { name: 'Worker profile', ok: true }],
   },
+};
+
+// The live board behind the Resources tab: slot holders and the FIFO queue (Card titles from the board).
+const RES_NOW = Date.now() / 1000;
+const resUser = (card_id, title, workstream, hook, repo, minutesAgo) => ({ card_id, title, workstream, hook, repo, since: RES_NOW - minutesAgo * 60 });
+export const V2_RESOURCES = {
+  tab: true, error: null, items: [
+    { name: 'browser', slots: [{ label: '0', holder: resUser('t_b1', 'Build: checkout redesign', 'checkout-redesign', 'e2e', 'acme/web', 3) }],
+      queue: [{ ...resUser('t_v7', 'Verify: search v2', 'search-v2', 'e2e', 'acme/web', 1), needed: 1 }] },
+    { name: 'port', slots: [{ label: '10001', holder: resUser('t_a3', 'Verify: api auth', 'api-auth', 'integration', 'acme/api', 7) }, { label: '10002', holder: null }], queue: [] },
+  ],
 };
 
 // ===== v2 fixtures: rail, Beacon popover and ::your-turn (Unit 6) =====
@@ -634,14 +645,14 @@ export const V2_SCHEMAS = {
   '/status': 'StatusResponse', '/v2/meta/taxonomy': 'TaxonomyResponse', '/v2/events': 'EventsResponse', '/v2/refresh': 'V2RefreshResponse',
   '/v2/inbox': 'InboxResponse', '/v2/workstreams': 'WorkstreamListResponse', [`/v2/workstreams/${V2_WS}`]: 'WorkstreamDetailResponse',
   [`/v2/workstreams/${V2_WS_RATE}`]: 'WorkstreamDetailResponse',
-  '/v2/trail': 'LedgerResponse', [`/v2/trail?limit=20&preset=human&workstream=${V2_WS}&unit=pr%3A352`]: 'LedgerResponse', '/v2/insights': 'InsightsResponse', '/v2/repos': 'ReposResponse', [`/v2/repos/${V2_REPO}`]: 'RepoV2', '/v2/policy': 'PolicyResponse',
+  '/v2/trail': 'LedgerResponse', [`/v2/trail?limit=20&preset=human&workstream=${V2_WS}&unit=pr%3A352`]: 'LedgerResponse', '/v2/insights': 'InsightsResponse', '/v2/repos': 'ReposResponse', [`/v2/repos/${V2_REPO}`]: 'RepoV2', '/v2/policy': 'PolicyResponse', '/v2/resources': 'ResourcesBoardV2',
   ...V2_RAIL_SCHEMAS, ...V2_DRAFT_SCHEMAS,
 };
 const V2_ROUTES = {
   '/status': () => V2_STATUS, '/v2/meta/taxonomy': () => V2_TAXONOMY, '/v2/refresh': () => V2_REFRESH, '/v2/inbox': () => V2_INBOX,
   '/v2/workstreams': () => V2_WORKSTREAMS, [`/v2/workstreams/${V2_WS}`]: () => V2_WORKSTREAM_DETAIL,
   [`/v2/workstreams/${V2_WS_RATE}`]: () => V2_WORKSTREAM_DETAIL_RATE, '/v2/trail': () => V2_TRAIL,
-  '/v2/insights': () => V2_INSIGHTS, '/v2/repos': () => V2_REPOS, [`/v2/repos/${V2_REPO}`]: () => V2_REPOS.repos[0], '/v2/policy': () => V2_POLICY,
+  '/v2/insights': () => V2_INSIGHTS, '/v2/repos': () => V2_REPOS, [`/v2/repos/${V2_REPO}`]: () => V2_REPOS.repos[0], '/v2/policy': () => V2_POLICY, '/v2/resources': () => V2_RESOURCES,
 };
 /** The `/status` or `/v2/*` answer for `path` (query ignored), else undefined; a long-poll never answers (an idle store). */
 export function v2Fixture(path) {

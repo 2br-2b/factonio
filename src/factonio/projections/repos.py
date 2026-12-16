@@ -38,6 +38,7 @@ from ..foundation.vocabulary import (
     RIGOR_LEVELS,
     is_host_path_value,
 )
+from ..foundation.store_kanban import query_card_heads, resolve_kanban_db_path
 from ..foundation.validators import validate_host_resources
 from ..harness import approval
 from ..harness.approval import APPROVALS_FILE
@@ -648,18 +649,43 @@ def telemetry_policy(settings: Mapping[str, Any], environ: Mapping[str, str]) ->
     return {**otlp.telemetry_view(resolved), "auth_headers_configured": len(headers)}
 
 
-def resources_policy(settings: Mapping[str, Any]) -> dict[str, Any]:
-    """The `/v2/policy` ``resources`` block: each owner-configured shared resource with its slot names and how many
-    slots are in use / requests are queued right now (read-only `resource_status`). An invalid ``settings.resources``
-    serves no items and its validation ``error``."""
+def _resource_status(settings: Mapping[str, Any]) -> tuple[dict[str, tuple[str, ...]], dict[str, Any], Optional[str]]:
+    """``(capacities, live resource_status, validation error)`` for ``settings.resources``."""
     try:
         capacities = validate_host_resources(settings.get("resources"))
     except ValueError as exc:
-        return {"items": [], "error": str(exc)}
-    status = resource_status(capacities) if capacities else {}
-    return {"error": None, "items": [
+        return {}, {}, str(exc)
+    return capacities, (resource_status(capacities) if capacities else {}), None
+
+
+def resources_policy(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The `/v2/policy` ``resources`` block: each owner-configured shared resource with its slot names and how many
+    slots are in use / requests are queued right now (read-only `resource_status`), and whether the owner shows the
+    Resources tab. An invalid ``settings.resources`` serves no items and its validation ``error``."""
+    capacities, status, error = _resource_status(settings)
+    return {"tab": settings.get("resources_tab") is True, "error": error, "items": [
         {"name": name, "slots": list(labels), "in_use": len(status[name]["held"]), "queued": len(status[name]["queued"])}
         for name, labels in sorted(capacities.items())]}
+
+
+def resources_board(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """`GET /v2/resources`: every slot with the Card holding it and each resource's FIFO queue (oldest first). A Card
+    the board no longer has keeps its id with an empty title and Workstream."""
+    capacities, status, error = _resource_status(settings)
+    card_ids = {e["card_id"] for s in status.values() for e in (*s["held"], *s["queued"]) if e["card_id"]}
+    heads = query_card_heads(resolve_kanban_db_path(), card_ids)
+
+    def who(e: Mapping[str, Any]) -> dict[str, Any]:
+        head = heads.get(e["card_id"] or "", {})
+        return {"card_id": e["card_id"], "title": head.get("title", ""), "workstream": head.get("workstream", ""),
+                "hook": e["hook"], "repo": e["repo"], "since": e["since"]}
+
+    items = []
+    for name, labels in sorted(capacities.items()):
+        holders = {e["label"]: who(e) for e in status[name]["held"]}
+        items.append({"name": name, "slots": [{"label": label, "holder": holders.get(label)} for label in labels],
+                      "queue": [{**who(e), "needed": e["needed"]} for e in status[name]["queued"]]})
+    return {"tab": settings.get("resources_tab") is True, "error": error, "items": items}
 
 
 def load_policy(plugin_dir: Path) -> dict[str, Any]:
