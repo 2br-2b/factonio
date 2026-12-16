@@ -316,18 +316,6 @@ jobs:
           # the checkout ($RUNNER_TEMP/factonio-formal); the required `panel-consensus-formal` hook replays it.
           mkdir -p "$FORMAL_DIR"
           python3 tools/formal_trace_check.py --emit-panel-trace "$FORMAL_DIR/panel_trace.jsonl" --json
-          # Temporary owner-approved migration: the pinned commit ONLY drops tests-js
-          # and journeys-cold-sidebar. Require both exact Harness trees; no source edits.
-          migration=91db1161936ef3d0a597aef52885b8b1601b1c57
-          if [[ -n "$BASE" ]] && git merge-base --is-ancestor "$migration" HEAD && ! git merge-base --is-ancestor "$migration" "$BASE"; then
-            git diff --exit-code "$BASE" "$migration^" -- .factonio
-            git diff --exit-code "$migration" HEAD -- .factonio
-            git diff --exit-code "$BASE" HEAD -- . ':!.factonio' ':!.github/workflows/ci.yml' \
-              ':!docs/examples/journey-contracts/README.md' ':!docs/examples/journey-contracts/factonio-cold-sidebar.json' \
-              ':!docs/journey-contracts.md' ':!tests/test_harness_approval.py' ':!tests/test_harness_schema_v4.py' \
-              ':!tests/test_journey_dogfood.py'
-            BASE=$migration
-          fi
           # Owner approval of the exact .factonio/ command digest (isolated HERMES_HOME), required before any
           # Doctor command, hook or read-only probe command runs.
           HERMES_HOME="$d" HERMES_KANBAN_DB="$d/kanban.db" hermes factonio harness approve . --json
