@@ -484,10 +484,10 @@ const RAIL_FRAMING_DETAIL = {
 export const RAIL_WORKSTREAMS = railList('session', [
   railWs(RW_UI, 'UI-v2 Wave 2: thin desktop UI', 'needs_you', [
     railUnit('pr:352', 'Client foundation: live feed and executor', 'gate_wait', [P, P, P, P], { badge: 'Ready to land', tone: 'warn',
-      change: { forge: 'github', change_id: 352, url: null, head_sha: V2_HEAD, state: 'open' }, status_line: 'Land #352', active_seconds: 5200,
+      change: { forge: 'github', change_id: 352, url: 'https://github.com/omnim-ai/factonio/pull/352', head_sha: V2_HEAD, state: 'open' }, status_line: 'Land #352', active_seconds: 5200,
       need: { item_id: RAIL_LAND_ID, kind: 'land_change' } }),
     railUnit('pr:354', 'Session watch rail and Beacon popover', 'running', [P, P, 'running', 'pending'], { live: 252, active_seconds: 1500,
-      status_line: 'AI Verification · Code 1/1 · Behavior 0/1', change: { forge: 'github', change_id: 354, url: null, head_sha: V2_HEAD, state: 'open' } }),
+      status_line: 'AI Verification · Code 1/1 · Behavior 0/1', change: { forge: 'github', change_id: 354, url: 'https://github.com/omnim-ai/factonio/pull/354', head_sha: V2_HEAD, state: 'open' } }),
     railUnit('pr:355', 'Ledger and Insights', 'running', ['running', 'pending', 'pending', 'pending'], { live: 610,
       status_line: 'Build · claude-sonnet-5-5' }),
     railUnit('branch:repos', 'Repositories and policy', 'queued', ['pending', 'pending', 'pending', 'pending'], { badge: 'Queued', tone: 'muted' }),
@@ -510,14 +510,16 @@ export const RAIL_WORKSTREAMS = railList('session', [
   ], { needs_you_count: 1, needs: [{ item_id: RAIL_REPLY_ID, kind: 'reply_blocked', title: 'Choose where idempotency keys are stored',
     unit_key: 'branch:idem' }] }),
   railWs(RW_TRAIL, 'Trail keyset pagination', 'in_progress', [
-    railUnit('pr:47', 'Keyset cursor for the trail', 'merged', [P, P, P, P], { badge: 'Merged', tone: 'ok' }),
+    railUnit('pr:47', 'Keyset cursor for the trail', 'merged', [P, P, P, P], { badge: 'Merged', tone: 'ok',
+      change: { forge: 'github', change_id: 47, url: 'https://github.com/omnim-ai/factonio/pull/47', head_sha: V2_HEAD, state: 'merged', merged_ms: V2_NOW - 3 * 86400000 } }),
     railUnit('pr:49', 'Decision type registry', 'merged', [P, P, P, P], { badge: 'Merged', tone: 'ok' }),
     railUnit('pr:51', 'Server facets', 'merged', [P, P, P, P], { badge: 'Merged', tone: 'ok' }),
     railUnit('pr:53', 'Change feed cursor', 'running', [P, 'running', 'pending', 'pending'], { live: 95, active_seconds: 2100,
       status_line: 'Mechanical Verification · Harness 2/4' }),
   ]),
   railWs(RW_CLARITY, 'Sidebar clarity', 'waiting', [
-    railUnit('pr:527', 'One closure rule and manual Done', 'merged', [P, P, P, P], { badge: 'Merged', tone: 'ok' }),
+    railUnit('pr:527', 'One closure rule and manual Done', 'merged', [P, P, P, P], { badge: 'Merged', tone: 'ok',
+      change: { forge: 'github', change_id: 527, url: 'https://github.com/omnim-ai/factonio/pull/527', head_sha: V2_HEAD, state: 'merged', merged_ms: V2_NOW - 86400000 } }),
   ], { status_reason: 'Between units', planned_units: 4 }),
   railWs(RW_CACHE, 'Cache-miss spike investigation', 'done', [], { mode: 'investigate', framing: { define: 'done', design: null }, planned_units: 0 }),
 ]);
@@ -575,7 +577,7 @@ export const RAIL_TRAIL = { ...V2_TRAIL, total_count: 3, facets: { by_category: 
   ] };
 export const RAIL_TRAIL_PATH = `/v2/trail?workstream=${RW_UI}&preset=human&limit=5`;
 /** `ctx.storage` `rail.disclosure` overrides that open `[workstream, unit summary]` pairs at their served activity. */
-export const railOpened = (pairs) => pairs.map(([ws, u]) => ({ id: `${ws}\u0000${u.key}`, open: true, status_at_toggle: servedUnit(u).activity }));
+export const railOpened = (pairs) => pairs.map(([ws, u]) => ({ id: `${ws}\u0000${u.key}`, open: true, status_at_toggle: servedUnit(u).activity ?? '' }));
 /** The sidebar scene's stored overrides: none, so every workstream, unit and stage shows its served default. */
 export const RAIL_OPEN = [];
 /** The inbox items the sidebar scene opens in its stack (`ctx.storage` `rail.items`): the worker's decision. */
@@ -703,13 +705,15 @@ export function laneScene(scene, surface) {
 // ===== v2 served unit truth (fixtures only) =====
 // The served `merge_state`, `activity`, closed `badge` vocabulary, `change.merged_ms` and inbox `reason` a fixture
 // omits, derived from its state and spine the way `projections/workstream_units.py` serves them: the fourth dot and
-// the Merge Gate read `pass` only once merged. A fixture that sets `merge_state` is served as written.
+// the Merge Gate read `pass` only once merged. A fixture that sets `merge_state` is served as written; one marked
+// `older_backend` is served without `merge_state` and `activity`, as a backend before them serves it.
 const SERVED_BADGES = new Set(['Queued', 'Building', 'Verifying', 'Rejected', 'Inconclusive', 'Blocked', 'Needs reply', 'Ready to publish',
   'Checking', 'Held', 'Ready to merge']);
 const STATE_BADGE = { attention: 'Rejected', needs_input: 'Needs reply', human: 'Ready to publish', queued: 'Queued', gate_wait: 'Checking' };
 const STATE_ACTIVITY = { attention: 'attention', running: 'running', gate_wait: 'running', queued: 'queued' };
 const KIND_REASON = { land_change: 'Merge Gate ready: land #352', approve_design: 'Design waits for your approval',
-  approve_harness: 'Harness waits for your approval', publish_change: 'Verified branch ready to publish', review_rejection: 'AI review rejected' };
+  approve_harness: 'Harness waits for your approval', publish_change: 'Verified branch ready to publish', review_rejection: 'AI review rejected',
+  reply_blocked: 'Decision \u00b7 Build' };
 /** A fixture unit's Merge Gate readiness: its fixture-only `landable` fact, else its served `merge_gate.ready_to_land`,
  * else a `land_change` need (removing a need never removes readiness: `calmUnit` keeps it as `landable`). */
 const fixtureLandable = (u) => u.landable ?? u.merge_gate?.ready_to_land ?? u.need?.kind === 'land_change';
@@ -717,7 +721,8 @@ const fixtureMergeState = (u, merged, change) => merged ? 'merged' : !change ? '
   : u.spine[3] === 'running' ? 'checking' : fixtureLandable(u) ? 'ready' : 'held';
 const servedUnit = (fixture) => {
   if ('merge_state' in fixture) return fixture;
-  const { landable: _landable, ...u } = fixture;
+  const { landable: _landable, older_backend: older, ...u } = fixture;
+  if (older) return u;
   const merged = u.state === 'merged' || u.change?.state === 'merged';
   const base = u.change ?? (merged ? { forge: 'github', change_id: Number(String(u.key).split(':')[1]) || 1, url: null, head_sha: null } : null);
   const change = base && { merged_ms: null, ...base, ...(merged ? { state: 'merged' } : {}) };

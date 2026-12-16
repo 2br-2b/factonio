@@ -93,7 +93,7 @@ interface WorkstreamsProps extends ListProps { items: InboxResponse['items']; op
  * `In this chat` / `Other chats` when the server marked them. */
 function Workstreams({ ctx, scope, filter, data, taxonomy, items, open, shown }: WorkstreamsProps) {
   const list = data.workstreams.filter(ws => filter === 'all' || ACTIVE_STATUSES.has(ws.status) || ws.workstream === shown?.workstream)
-  const section = (ws: WorkstreamSummaryV2) => <RailWorkstream key={ws.workstream} ctx={ctx} ws={ws} items={items} scope={scope} taxonomy={taxonomy} open={open} shown={shown} />
+  const section = (ws: WorkstreamSummaryV2) => <RailWorkstream key={ws.workstream} ctx={ctx} ws={ws} items={items} taxonomy={taxonomy} open={open} shown={shown} />
   const group = (label: string, rows: readonly WorkstreamSummaryV2[]) => (rows.length === 0 ? [] : [<h4 key={label} className="fc2-rail-group">{label}</h4>, ...rows.map(section)])
   const body = scope === 'global' && isMarked(list)
     ? [...group('In this chat', list.filter(w => w.in_session === true)), ...group('Other chats', list.filter(w => w.in_session !== true))]
@@ -101,7 +101,7 @@ function Workstreams({ ctx, scope, filter, data, taxonomy, items, open, shown }:
   return [
     list.length === 0 ? <p key="none" className="fc2-rail-calm">{`Nothing is moving ${WHERE[scope]}. Describe a goal in chat to start a workstream.`}</p> : null,
     ...body,
-    data.has_more ? <NavLink key="more" className="fc2-nav-link fc2-rail-more" href={pageHref({ tab: 'work' })}>{'More in page'}</NavLink> : null,
+    data.has_more ? <NavLink key="more" className="fc2-nav-link fc2-rail-more" href={pageHref({ tab: 'work' })}>{'View all in dashboard'}</NavLink> : null,
   ]
 }
 

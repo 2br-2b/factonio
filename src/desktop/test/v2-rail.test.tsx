@@ -181,7 +181,7 @@ describe('session watch rail', () => {
     const open = stackItem(m.render(), 'land:1')
     expect([normText(get(open, byAttr('data-action', 'toggle-item'))), normText(open).split('acme').length - 1]).toEqual(['Item land:1', 1])
     expect(normText(get(open, hasCls('fc2-item-body')))).toContain('ctx land:1')
-    expect(normText(get(open, hasCls('fc2-item-body')))).toContain('Open in Work')
+    expect(normText(get(open, hasCls('fc2-item-body')))).toContain('Action in dashboard')
     expect(normText(get(open, hasCls('fc2-iv-meta')))).toMatch(/^land_change · acme · \d+d ago$/)
     expect(get(items[0], byAttr('data-action', 'hold')).props['aria-label']).toBe('Land #41: Item land:1')
     // V2: the typed SHA hides behind "Type SHA instead": one button high, no text field yet.
@@ -207,29 +207,31 @@ describe('session watch rail', () => {
     expect([find(none, byAttr('data-note', 'needs')), wsIds(get(none, hasCls('fc2-rail-list')))]).toEqual([null, ['alpha', 'beta']])
   })
 
-  test('unit disclosure rows from the summary alone: chevron, title, right slot and ↗, then line 2 (spine, served status_line, #N); the stock spinner while running', () => {
+  test('unit disclosure rows from the summary alone: chevron, title and right slot, then line 2 on every row (spine, served badge, #N); the stock spinner while running', () => {
     const now = spyOn(performance, 'now').mockReturnValue(3_700)
     const m = mountRail()
     const tree = m.render()
     const alpha = section(tree, 'alpha')
     const row = (key: string) => get(alpha, n => n.props['data-action'] === 'toggle-unit' && n.props['data-unit'] === key)
-    expect(get(row('pr:1'), byAttr('role', 'img')).props['aria-label']).toBe('Build passed, Mechanical Verification passed, AI Verification waiting, Merge Gate waiting')
-    // A served need: the `Needs you` cue in the slot; line 2 is the served status_line (full text in `title`), then #N.
-    expect([normText(row('pr:1')), row('pr:1').props['aria-expanded'], find(row('pr:1'), hasCls('fc2-chev')) !== null]).toEqual(['Land me Needs you Ready to land #41 #41', 'false', true])
-    expect(get(row('pr:1'), hasCls('fc2-urow-phase')).props['title']).toBe('Ready to land #41')
-    // Running: spinner + live active time from the summary's served active_seconds + live anchors, then its status_line.
-    expect(normText(row('pr:2'))).toBe('Busy one 1h 0m AI Verification · Code 0/1 · Behavior 1/1')
+    const line2 = (scope: unknown, key: string) => get(get(scope, n => n.type === 'li' && n.props['data-unit'] === key), hasCls('fc2-urow-sub'))
+    expect(get(line2(alpha, 'pr:1'), byAttr('role', 'img')).props['aria-label']).toBe('Build passed, Mechanical Verification passed, AI Verification waiting, Merge Gate waiting')
+    // A served need: the `Needs you` cue in the slot; line 2 (outside the toggle) is the served badge word, then #N.
+    expect([normText(row('pr:1')), row('pr:1').props['aria-expanded'], find(row('pr:1'), hasCls('fc2-chev')) !== null, find(row('pr:1'), hasCls('fc2-spine'))]).toEqual(['Land me Needs you', 'false', true, null])
+    expect([normText(line2(alpha, 'pr:1')), get(line2(alpha, 'pr:1'), hasCls('fc2-urow-badge')).props['title']]).toEqual(['Waiting on CI #41', 'Ready to land #41'])
+    // Running: spinner + live active time from the summary's served active_seconds + live anchors.
+    expect([normText(row('pr:2')), normText(line2(alpha, 'pr:2'))]).toEqual(['Busy one 1h 0m', 'Running'])
     // Nothing reads the workstream detail while every unit is closed.
     expect(env.queries.filter(q => String(q.key[2]) === 'workstream' && q.enabled)).toEqual([])
-    // Queued and merged rows are one line: the served badge, no spine.
-    const beta = get(section(tree, 'beta'), n => n.props['data-unit'] === 'pr:9' && n.props['data-action'] === 'toggle-unit')
-    expect([normText(beta), find(beta, hasCls('fc2-spine'))]).toEqual(['Unit pr:9 Queued', null])
-    // Only the ↗ changes the canvas: Inspector on that unit and its served featured stage.
-    const open = get(alpha, n => n.type === 'a' && n.props['className'] === 'fc2-u-open')
-    expect([open.props['href'], open.props['aria-label'], normText(open), open.props['aria-current']]).toEqual(['/factonio?tab=work&ws=alpha&unit=pr%3A1&stage=merge_gate', 'Open Land me in the Inspector', '↗', undefined])
-    // Every spinner (the spine's running step and the right slot) is an image named "Running"; the spine keeps its aggregate name.
-    expect(findAll(alpha, byAttr('data-glyph', 'spinner')).map(h => [h.node.props['role'], h.node.props['aria-label'], h.node.props['aria-hidden']])).toEqual(Array(2).fill(['img', 'Running', undefined]))
-    expect(get(row('pr:2'), hasCls('fc2-spine')).props['aria-label']).toContain('running')
+    // Queued and merged rows keep line 2 too: the spine and the served badge.
+    const beta = section(tree, 'beta')
+    expect(['pr:9', 'm1'].map(k => [normText(get(beta, n => n.props['data-unit'] === k && n.props['data-action'] === 'toggle-unit')), normText(line2(beta, k)), find(line2(beta, k), hasCls('fc2-spine')) !== null]))
+      .toEqual([['Unit pr:9', 'Queued', true], ['Unit m1', 'Merged', true]])
+    // A folded unit has no link of its own (no bare ↗); its `Unit in dashboard ↗` sits in the open unit.
+    expect([find(alpha, hasCls('fc2-u-open')), find(alpha, n => n.type === 'a' && String(n.props['href']).includes('unit='))]).toEqual([null, null])
+    // One spinner per running unit, in its right slot, an image named "Running"; its spine marks the running step
+    // still and keeps its aggregate name.
+    expect(findAll(alpha, byAttr('data-glyph', 'spinner')).map(h => [h.node.props['role'], h.node.props['aria-label'], h.node.props['aria-hidden']])).toEqual([['img', 'Running', undefined]])
+    expect([get(line2(alpha, 'pr:2'), hasCls('fc2-spine')).props['aria-label'], findAll(line2(alpha, 'pr:2'), byAttr('data-glyph', 'run')).length]).toEqual([expect.stringContaining('running'), 1])
     const spin = findAll(row('pr:2'), byAttr('aria-label', 'Running'))[0]!.node
     expect([spin.props['className'], spin.props['viewBox'], spin.props['role'], spin.props['style']]).toEqual(['fc2-g fc2-spin', '0 0 10 10', 'img', { animationDelay: '-100ms' }])
     expect(findAll(spin, n => n.type === 'circle' || n.type === 'path').map(h => h.node.props)).toEqual([
@@ -238,16 +240,20 @@ describe('session watch rail', () => {
     ])
     // Phase-locked at mount: a later render keeps the same negative delay, so the rotation never restarts.
     now.mockReturnValue(5_000)
-    expect(findAll(section(m.render(), 'alpha'), byAttr('data-glyph', 'spinner')).map(h => h.node.props['style'])).toEqual([{ animationDelay: '-100ms' }, { animationDelay: '-100ms' }])
+    expect(findAll(section(m.render(), 'alpha'), byAttr('data-glyph', 'spinner')).map(h => h.node.props['style'])).toEqual([{ animationDelay: '-100ms' }])
     now.mockRestore()
     expect(normText(get(alpha, hasCls('fc2-frame')))).toBe('Define · done Design · done 2 units')
     expect(liveSeconds({ active_seconds: 10, live_anchors_ms: [1_000, 3_000] }, 5_000)).toBe(16)
-    // ↗ is marked current while the Inspector shows that unit.
+    // The open unit's `Unit in dashboard ↗` is marked current while the Inspector shows that unit.
+    toggleUnit(m, 'pr:1')
+    const unitLink = () => get(get(section(m.render(), 'alpha'), hasCls('fc2-u-foot')), n => n.type === 'a')
+    expect([normText(unitLink()), unitLink().props['href'], unitLink().props['aria-label'], unitLink().props['aria-current']])
+      .toEqual(['Unit in dashboard ↗', '/factonio?tab=work&ws=alpha&unit=pr%3A1', 'Unit in dashboard: Land me', undefined])
     setLocation('#/factonio?tab=work&ws=alpha&unit=pr%3A1')
-    expect(get(section(m.render(), 'alpha'), n => n.props['className'] === 'fc2-u-open').props['aria-current']).toBe('page')
+    expect(unitLink().props['aria-current']).toBe('page')
     // A routed gate (`item`) is the detail then, even with the same `ws`+`unit` in the URL.
     setLocation('#/factonio?tab=work&item=land_change-1&ws=alpha&unit=pr%3A1')
-    expect(get(section(m.render(), 'alpha'), n => n.props['className'] === 'fc2-u-open').props['aria-current']).toBeUndefined()
+    expect(unitLink().props['aria-current']).toBeUndefined()
   })
 
   test('styles: the spinner turns 1.2s and stops for reduced motion or paused renderers; idle states carry the watermark', () => {
@@ -271,11 +277,11 @@ describe('session watch rail', () => {
     expect(STYLES).toContain(`@media (forced-colors: active) {\n  ${idle}::after { display: none; }\n}`)
   })
 
-  test('styles: a unit status line wraps (never cut); Maintenance is one step quieter; the pointer is one 24px line; one filled action', () => {
+  test('styles: line 2 wraps (never cut); Maintenance is one step quieter; the need line is one 24px line; one filled action', () => {
     const rule = (sel: string) => must(STYLES.split('\n').find(l => l.startsWith(`${sel} {`)), sel)
-    expect(rule('.fc2-urow-phase')).not.toMatch(/ellipsis|nowrap|overflow: hidden/)
-    expect(rule('.fc2-urow-phase')).toContain('overflow-wrap: anywhere;')
-    expect(rule('.fc2-urow-sub')).toContain('align-items: flex-start;')
+    expect(rule('.fc2-urow-sub')).not.toMatch(/ellipsis|nowrap|overflow: hidden/)
+    expect(rule('.fc2-urow-sub')).toContain('flex-wrap: wrap;')
+    expect(rule('.fc2-urow-badge')).toContain('overflow-wrap: anywhere;')
     expect(rule('.fc2-handled[data-lane="maintenance"] .fc2-disc-btn')).toContain('color: var(--fc2-fg-2); font-weight: 500;')
     expect(rule('.fc2-u-pointer')).toContain('min-height: 24px;')
     expect(rule('.fc2-pop-row .fc2-nav-title')).toContain('-webkit-line-clamp: 2;')
@@ -303,7 +309,7 @@ describe('session watch rail', () => {
       return Number.parseInt(must(side === 'padding-left' ? v[0] : v[v.length === 4 ? 3 : v.length === 1 ? 0 : 1], sel), 10)
     }
     // The Signal Spine's `.fc2-urow` grid rule (the later of two) puts a unit row's chevron 6px in.
-    expect(STYLES).toContain('.fc2-urow { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 0 6px; padding: 4px 2px 4px 6px; }')
+    expect(STYLES).toContain('.fc2-urow { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 0 6px; padding: 4px 8px 0 6px; min-height: 28px; }')
     const unitChevron = left('.fc2-rws-units', 'padding') + 6
     const decChevron = left('.fc2-rws-dec', 'padding') + left('.fc2-disc-btn', 'padding')
     expect(Math.abs(decChevron - unitChevron)).toBeLessThanOrEqual(2)
@@ -608,7 +614,7 @@ describe('sidebar cockpit', () => {
     }
   })
 
-  test('more than 3 fold behind N more (in place); V1 expands the served sentence, context and Open in Work ↗', () => {
+  test('more than 3 fold behind N more (in place); V1 expands the served sentence, context and Action in dashboard ↗', () => {
     const m = mountRail({ width: 320, answers: cockpit() })
     let tree = m.render()
     expect(ids(tree)).toEqual(['land:1', 'design:a', 'reply:1'])
@@ -624,7 +630,7 @@ describe('sidebar cockpit', () => {
     tree = m.render()
     const reply = stackItem(tree, 'reply:1')
     expect([get(reply, byAttr('data-action', 'toggle-item')).props['aria-expanded'], normText(get(reply, byAttr('data-action', 'toggle-item')))]).toEqual(['true', 'Pick a key store'])
-    expect(normText(get(reply, hasCls('fc2-item-body')))).toMatch(/^Message · acme · \d+d ago This Factonio backend does not serve decision details\. Update Factonio, then reload Hermes\. Below is what it did serve\. s Draft a reply Puts this draft in the chat composer\. Nothing is sent or changed until you send it\. Worker message Which store holds the keys\? Technical details Show unit Open in Work ↗$/)
+    expect(normText(get(reply, hasCls('fc2-item-body')))).toMatch(/^Message · acme · \d+d ago This Factonio backend does not serve decision details\. Update Factonio, then reload Hermes\. Below is what it did serve\. s Draft a reply Puts this draft in the chat composer\. Nothing is sent or changed until you send it\. Worker message Which store holds the keys\? Technical details Show unit Action in dashboard ↗$/)
     expect(get(reply, n => n.type === 'a').props['href']).toBe('/factonio?tab=work&item=reply%3A1')
     expect(env.navigations).toEqual([])
     fire(find(reply, n => n.type === 'a'))
@@ -1044,32 +1050,22 @@ describe('sidebar cockpit', () => {
     // live); never an action control or a draft in the sidebar.
     fire(find(row(), byAttr('data-action', 'toggle-item')))
     tree = m.render()
-    expect([link(row(), 'Open in Work').props['href'], find(row(), byAttr('data-action', 'show-unit')), findAll(tree, hasCls('fc2-act')), findAll(tree, byAttr('data-action', 'draft-response')), env.navigations]).toEqual(['/factonio?tab=work&item=rej%3A0', null, [], [], []])
+    expect([link(row(), 'Action in dashboard').props['href'], find(row(), byAttr('data-action', 'show-unit')), findAll(tree, hasCls('fc2-act')), findAll(tree, byAttr('data-action', 'draft-response')), env.navigations]).toEqual(['/factonio?tab=work&item=rej%3A0', null, [], [], []])
     expect([normText(get(row(), byAttr('data-action', 'toggle-item'))), normText(get(row(), hasCls('fc2-iv-meta'))), normText(get(row(), hasCls('fc2-lane-reason')))])
       .toEqual(['Merged 0', expect.stringMatching(/^review_rejection · acme · \d+d ago$/), 'Change #300 was merged on the forge without a countersign.'])
     // An older gateway (no lane): the stack and Being handled only, no Maintenance block.
     expect(find(mountRail({ width: 320, answers: cockpit() }).render(), n => n.props['data-note'] === 'maintenance')).toBeNull()
   })
 
-  test('blocking: one hold control in the whole sidebar at 320 and 560 px; the open unit points at its stack item, Jump to action reveals it', async () => {
+  test('blocking: one hold control in the whole sidebar at 320 and 560 px; the open unit has no pointer row to its stack item', () => {
     for (const width of [320, 560]) {
-      const storage = makeStorage()
-      const m = mountRail({ width, storage, answers: cockpit() })
+      const m = mountRail({ width, answers: cockpit() })
       m.render()
       toggleUnit(m, 'pr:1')
       const tree = m.render()
-      const pointer = get(section(tree, 'alpha'), hasCls('fc2-u-pointer'))
-      expect([width, findAll(tree, hasCls('fc2-hold')).map(h => h.node.props['aria-label']), normText(pointer), get(pointer, byAttr('data-action', 'jump-to-need')).props['aria-label']])
-        .toEqual([width, ['Land #41: Item land:1'], 'In Needs you above · Jump to action', 'Jump to Land #41 in Needs you'])
-      // `Jump to action` reveals the stack item in this scope and focuses its hold; nothing navigates.
-      const reveals: unknown[] = []
-      const restore = patchHost({ revealPane: (id: unknown) => { reveals.push(id) } })
-      try { fire(find(pointer, byAttr('data-action', 'jump-to-need'))) } finally { restore() }
-      expect([reveals, storage.data['rail.focus'], env.navigations]).toEqual([['factonio:pane'], { itemId: 'land:1', scope: 'session', at: expect.any(Number) }, []])
-      m.render()
-      m.render()
-      await settle()
-      expect(m.focusLog.at(-1)).toBe('Land #41: Item land:1')
+      const alpha = section(tree, 'alpha')
+      expect([width, findAll(tree, hasCls('fc2-hold')).map(h => h.node.props['aria-label']), find(alpha, hasCls('fc2-u-pointer')), find(alpha, byAttr('data-action', 'jump-to-need')), normText(alpha).includes('Needs you above')])
+        .toEqual([width, ['Land #41: Item land:1'], null, null, false])
       m.unmount()
     }
   })

@@ -1,31 +1,25 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import { useCardClock } from '../../api/clock'
-import { useFocusWhen } from '../../api/host'
-import type { Disclosure, RailScope } from '../../api/host'
-import { PAGE_TABS, inspectorHref, resolveTab, useRoute } from '../../api/routes'
+import { openExternalUrl, useFocusWhen } from '../../api/host'
+import type { Disclosure } from '../../api/host'
+import { PAGE_TABS, resolveTab, useRoute } from '../../api/routes'
 import { Badge } from '../../components/Badge'
-import { Glyph, MergeIcon } from '../../components/Glyph'
+import { Glyph } from '../../components/Glyph'
 import type { ScreenQuery } from '../../components/ScreenState'
 import { ScreenState } from '../../components/ScreenState'
 import { Spine, StateGlyph } from '../../components/Spine'
 import { fmtDur } from '../../pure/formatters'
-import type { InboxItemV2, StageV2, TaxonomyResponse, UnitDetailV2, UnitSummaryV2, WorkstreamDetailResponse } from '../../types/api.generated'
-import { NavLink } from './NavLink'
+import type { ChangeV2, InboxItemV2, StageV2, TaxonomyResponse, UnitDetailV2, UnitSummaryV2, WorkstreamDetailResponse } from '../../types/api.generated'
 import { liveSeconds, stageId, stageLabels, stageOpenRule } from './railData'
 import { domId, UnitSpine } from './UnitSpine'
 import type { StageDisclosure } from './UnitSpine'
 
 const CHEVRON = <svg className="fc2-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
 
-/** Queued and merged rows are one line: the spine appears only where it carries information. */
-const isQuiet = (u: UnitSummaryV2) => u.state === 'queued' || u.state === 'merged'
 /** Merged and done rows carry the completed dot the finished Define / Design rows carry. */
 const isComplete = (u: UnitSummaryV2) => u.state === 'merged' || u.state === 'done'
 
 const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-
-/** The served status line; a backend without `status_line` falls back to the served badge word (else nothing). */
-const lineOf = (u: UnitSummaryV2): string => text(u.status_line) || text(u.badge)
 
 type TimedUnit = UnitSummaryV2 & { active_seconds: number }
 
@@ -37,8 +31,7 @@ function UnitTime({ unit }: { unit: TimedUnit }) {
   return <span className="fc2-urow-time" title="Active time">{text}</span>
 }
 
-/** Running: the spinner and the served live active time; a served need: `Needs you`; merged: the merge icon; else the
- * muted served badge word when the status line does not already say it. */
+/** Running: the spinner and the served live active time; a served need: `Needs you`; else nothing. */
 function RightSlot({ unit }: { unit: UnitSummaryV2 }) {
   if (unit.state === 'running') {
     return <span className="fc2-urow-run">
@@ -46,20 +39,40 @@ function RightSlot({ unit }: { unit: UnitSummaryV2 }) {
       {hasTimer(unit) ? <UnitTime key="t" unit={unit} /> : null}
     </span>
   }
-  if (unit.need) return <Badge tone="warn">{'Needs you'}</Badge>
-  if (unit.state === 'merged') return <span className="fc2-urow-muted"><MergeIcon /></span>
-  const badge = text(unit.badge)
-  return badge !== '' && (isQuiet(unit) || !lineOf(unit).includes(badge)) ? <span className="fc2-urow-muted">{badge}</span> : null
+  return unit.need ? <Badge tone="warn">{'Needs you'}</Badge> : null
 }
 
-/** Line 2: the four-stage spine, the served status line and the change number. */
-function Line2({ unit, taxonomy }: { unit: UnitSummaryV2; taxonomy: TaxonomyResponse | null }) {
-  const line = lineOf(unit)
-  return <span className="fc2-urow-sub">
-    <Spine key="s" states={unit.spine} labels={stageLabels(taxonomy)} />
-    <span key="p" className="fc2-urow-phase" title={line}>{line}</span>
-    {unit.change ? <span key="c" className="fc2-mono fc2-urow-pr">{`#${unit.change.change_id}`}</span> : null}
-  </span>
+/** The change: a forge number as `#<n> ↗` opening its served URL outside the app; a local branch by name, no link. */
+function ChangeRef({ ctx, change, title }: { ctx: PluginContext; change: ChangeV2; title: string }) {
+  const name = typeof change.change_id === 'number' ? `#${change.change_id}` : String(change.change_id)
+  const url = text(change.url)
+  if (url === '') return <code className="fc2-mono fc2-urow-pr">{name}</code>
+  return <button type="button" className="fc2-link fc2-mono fc2-urow-pr" data-action="open-change" title={`Open ${name} of ${title} on the forge`}
+    onClick={() => openExternalUrl(ctx, url)}>{`${name} \u2197`}</button>
+}
+
+const DAY = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' })
+const FULL = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+/** The served merge date (`change.merged_ms`, recorded by the Decision Trail); nothing when none is served. */
+function MergedOn({ ms }: { ms: number | null | undefined }) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null
+  const at = new Date(ms)
+  if (Number.isNaN(at.getTime())) return null
+  return <time className="fc2-urow-date" dateTime={at.toISOString()} title={`Merged ${FULL.format(at)}`}>{DAY.format(at)}</time>
+}
+
+/** Line 2, on every unit: the four-stage spine, the served badge word, the change and the served merge date. A running
+ * unit's one spinner sits in its header, so its spine marks a running stage still. */
+function Line2({ ctx, unit, taxonomy }: { ctx: PluginContext; unit: UnitSummaryV2; taxonomy: TaxonomyResponse | null }) {
+  const badge = text(unit.badge)
+  const line = text(unit.status_line)
+  return <div className="fc2-urow-sub">
+    <Spine key="s" states={unit.spine} labels={stageLabels(taxonomy)} still={unit.state === 'running'} />
+    {badge === '' ? null : <span key="b" className="fc2-urow-badge" data-tone={unit.tone ?? undefined} title={line || undefined}>{badge}</span>}
+    {unit.change ? <ChangeRef key="c" ctx={ctx} change={unit.change} title={unit.title} /> : null}
+    <MergedOn key="d" ms={unit.change?.merged_ms} />
+  </div>
 }
 
 type Route = ReturnType<typeof useRoute>
@@ -88,8 +101,6 @@ export interface UnitRowProps {
   paused: boolean
   /** The unit's needs-you inbox item (served `need.item_id`), when the inbox in scope serves it. */
   item: InboxItemV2 | undefined
-  /** The rail's scope (the need pointer reveals its stack item there). */
-  scope: RailScope
   taxonomy: TaxonomyResponse | null
   open: boolean
   onOpen: (open: boolean) => void
@@ -98,10 +109,6 @@ export interface UnitRowProps {
   /** Changed and truthy (a `Show unit`): the row scrolls into view and takes focus. */
   focus: unknown
 }
-
-/** The row's `↗`: an open Unit leads to the Unit (its stage details link their stages); a folded one to its served
- * featured stage. */
-const unitHref = (p: UnitRowProps) => inspectorHref(p.workstream, p.unit.key, p.open ? null : p.unit.featured_stage)
 
 /** Each stage's detail: open by default while its served spine status is in trouble, else as last toggled at that status. */
 const stageDisclosure = (d: Disclosure, id: string, unit: UnitSummaryV2): StageDisclosure => {
@@ -113,8 +120,9 @@ const stageDisclosure = (d: Disclosure, id: string, unit: UnitSummaryV2): StageD
 }
 
 /**
- * A unit disclosure row rendered from the list summary alone: a click opens or closes its Signal Spine in place and
- * never navigates, at any width. Only the `↗` (and "Open in Inspector ↗" inside the spine) changes the main canvas.
+ * A unit disclosure row rendered from the list summary alone, with line 2 under it: a click opens or closes its Signal
+ * Spine in place and never navigates, at any width. Only the open unit's `… in dashboard ↗` links change the main
+ * canvas; `#<n> ↗` opens the forge outside the app.
  */
 export function UnitRow(p: UnitRowProps) {
   const route = useRoute()
@@ -124,20 +132,16 @@ export function UnitRow(p: UnitRowProps) {
   const shown = inInspector(route, p.workstream, key)
   const live = p.open ? servedUnit(p.detail.data, key) : undefined
   return <li className="fc2-u" data-unit={key} data-state={p.unit.state} data-open={p.open ? 'true' : 'false'}>
-    <div key="top" className="fc2-u-top">
-      <button key="row" ref={ref} type="button" className="fc2-urow" data-action="toggle-unit" data-unit={key} data-state={p.unit.state}
-        aria-expanded={p.open ? 'true' : 'false'} aria-controls={p.open ? bodyId : undefined} onClick={() => p.onOpen(!p.open)}>
-        {CHEVRON}
-        <span key="t" className="fc2-urow-title">{isComplete(p.unit) ? <StateGlyph key="d" state="pass" label="Completed" /> : null}{p.unit.title}</span>
-        <RightSlot key="r" unit={p.unit} />
-        {isQuiet(p.unit) ? null : <Line2 key="l2" unit={p.unit} taxonomy={p.taxonomy} />}
-      </button>
-      <NavLink key="open" className="fc2-u-open" href={unitHref(p)}
-        label={`Open ${p.unit.title} in the Inspector`} current={shown}>{null}</NavLink>
-    </div>
+    <button key="row" ref={ref} type="button" className="fc2-urow" data-action="toggle-unit" data-unit={key} data-state={p.unit.state}
+      aria-expanded={p.open ? 'true' : 'false'} aria-controls={p.open ? bodyId : undefined} onClick={() => p.onOpen(!p.open)}>
+      {CHEVRON}
+      <span key="t" className="fc2-urow-title">{isComplete(p.unit) ? <StateGlyph key="d" state="pass" label="Completed" /> : null}{p.unit.title}</span>
+      <RightSlot key="r" unit={p.unit} />
+    </button>
+    <Line2 key="l2" ctx={p.ctx} unit={p.unit} taxonomy={p.taxonomy} />
     {p.open ? <ScreenState key="body" query={p.detail} paused={p.paused}>
       {() => (live === undefined ? <p className="fc2-rail-calm">{'That unit is not in this workstream.'}</p>
-        : <UnitSpine ctx={p.ctx} workstream={p.workstream} unit={live} item={p.item} scope={p.scope} taxonomy={p.taxonomy} stages={stageDisclosure(p.disclosure, p.id, p.unit)} bodyId={bodyId} />)}
+        : <UnitSpine ctx={p.ctx} workstream={p.workstream} unit={live} item={p.item} taxonomy={p.taxonomy} current={shown} stages={stageDisclosure(p.disclosure, p.id, p.unit)} bodyId={bodyId} />)}
     </ScreenState> : null}
   </li>
 }

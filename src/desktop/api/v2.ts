@@ -202,7 +202,7 @@ export function taxonomyOnce(ctx: Rest): Promise<TaxonomyResponse> {
   return p
 }
 
-export type TaxonomyGroup = 'decision_types' | 'results' | 'categories' | 'stages' | 'workstream_statuses' | 'inbox_kinds' | 'intervention_types' | 'phases'
+export type TaxonomyGroup = 'decision_types' | 'results' | 'categories' | 'stages' | 'workstream_statuses' | 'inbox_kinds' | 'merge_states' | 'intervention_types' | 'phases'
 
 /** The served label of `code` in `group`; an unknown code (or no taxonomy yet) renders the raw code. */
 export function taxonomyLabel(taxonomy: TaxonomyResponse | null | undefined, group: TaxonomyGroup, code: string): string {

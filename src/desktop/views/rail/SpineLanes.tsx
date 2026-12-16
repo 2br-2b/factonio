@@ -1,13 +1,12 @@
-// The open Unit's lanes and round history: served cards (or a panel's served lanes matched to their served card
-// timers) under their check headings in one stable model order, and the `Earlier rounds (N)` disclosure. Words come
-// from the served verdict (taxonomy label) or the served card status; time, age and absence never select a state.
+// The open Unit's lanes: served cards (or a panel's served lanes matched to their served card timers), each named by
+// its phase (model names stay in the Inspector), in one stable order. Words come from the served verdict (taxonomy
+// label; a rejecting verdict reads `Rejected`) or the served card status; time, age and absence never select a state.
 import { taxonomyLabel } from '../../api/v2'
 import type { Tone } from '../../components/Badge'
 import { ToneGlyph } from '../../components/Cell'
-import { CHEVRON } from '../../components/Disclosure'
 import { Glyph } from '../../components/Glyph'
-import { fmtDur, groupBy } from '../../pure/formatters'
-import type { CardV2, RoundV2, TaxonomyResponse, UnitDetailV2 } from '../../types/api.generated'
+import { groupBy } from '../../pure/formatters'
+import type { CardV2, TaxonomyResponse, UnitDetailV2 } from '../../types/api.generated'
 import { CardTime, liveAnchor } from '../workstreams/Rounds'
 
 export type Tax = TaxonomyResponse | null
@@ -24,7 +23,9 @@ export const isVerify = (c: CardV2) => c.phase !== null && c.phase !== 'build'
 export const newestCards = (u: UnitDetailV2): readonly CardV2[] => u.rounds.at(-1)?.cards ?? []
 
 export const verdictTone = (taxonomy: Tax, verdict: string): Tone => taxonomy?.results.find(r => r.code === verdict)?.tone ?? 'muted'
-export const verdictLabel = (taxonomy: Tax, verdict: string) => taxonomyLabel(taxonomy, 'results', verdict)
+/** The rail's one word for a rejecting verdict (never `Reject` or `Fail`). */
+const REJECTED: ReadonlySet<string> = new Set(['reject', 'fail'])
+export const verdictLabel = (taxonomy: Tax, verdict: string) => (REJECTED.has(verdict) ? 'Rejected' : taxonomyLabel(taxonomy, 'results', verdict))
 /** The served card-phase label (the raw code until the taxonomy loads or for an unknown phase). */
 export const phaseName = (taxonomy: Tax, phase: string) => taxonomy?.card_phases?.find(p => p.code === phase)?.label ?? phase
 
@@ -64,10 +65,10 @@ export const phaseOrder = (phases: Iterable<string>): string[] => {
 /** One stable presentation order: by displayed model, the same in every group, whatever the lane's result. */
 const byModel = (lanes: readonly LaneView[]) => [...lanes].sort((a, b) => a.model.localeCompare(b.model))
 
-/** Decorative (the visible word names the state): a spinner only on a served running card, the verdict's tone, a
- * finished non-check card's done dot, else a muted ring. */
+/** Decorative (the visible word names the state): the still running mark on a served running card (its unit's header
+ * carries the spinner), the verdict's tone, a finished non-check card's done dot, else a muted ring. */
 function LaneGlyph({ lane, taxonomy, check }: { lane: LaneView; taxonomy: Tax; check: boolean }) {
-  if (lane.status === 'running') return <span className="fc2-tone" data-tone="info"><Glyph kind="spin" label={null} /></span>
+  if (lane.status === 'running') return <span className="fc2-tone" data-tone="info"><Glyph kind="run" label={null} /></span>
   if (lane.verdict) return <ToneGlyph tone={verdictTone(taxonomy, lane.verdict)} />
   return <ToneGlyph tone={!check && lane.status === 'done' ? 'ok' : 'muted'} />
 }
@@ -79,57 +80,23 @@ function LaneTime({ lane }: { lane: LaneView }) {
   return <CardTime active={lane.active} anchor={lane.anchor} running={running} />
 }
 
-export function LaneRow({ lane, taxonomy, check }: { lane: LaneView; taxonomy: Tax; check: boolean }) {
+/** One lane: glyph, its name (`model`: a Define / Design card's model; else its served phase), word and timer. */
+export function LaneRow({ lane, taxonomy, check, model = false }: { lane: LaneView; taxonomy: Tax; check: boolean; model?: boolean }) {
   const tone = lane.verdict ? verdictTone(taxonomy, lane.verdict) : lane.status === 'running' ? 'info' : undefined
   return <li className="fc2-ln" data-id={lane.id} data-status={lane.status}>
     <LaneGlyph key="g" lane={lane} taxonomy={taxonomy} check={check} />
-    <code key="m" className="fc2-mono fc2-ln-model">{lane.model}</code>
+    {model ? <code key="m" className="fc2-mono fc2-ln-model">{lane.model}</code> : <span key="m" className="fc2-ln-name">{phaseName(taxonomy, lane.phase ?? '')}</span>}
     <span key="w" className="fc2-ln-word" data-tone={tone}>{laneWord(lane, taxonomy, check)}</span>
     <LaneTime key="t" lane={lane} />
   </li>
 }
 
-/** Lanes in one aligned grid: under a heading per served phase (`headings`), each group sorted by model. */
-export function LaneGroups({ lanes, taxonomy, headings, check }: { lanes: readonly LaneView[]; taxonomy: Tax; headings: boolean; check: boolean }) {
+/** Lanes in one aligned grid, one list per served phase, each named by its phase and sorted by model. */
+export function LaneGroups({ lanes, taxonomy, check }: { lanes: readonly LaneView[]; taxonomy: Tax; check: boolean }) {
   const groups = groupBy(lanes, l => l.phase ?? '')
   return <div className="fc2-lanes">
-    {phaseOrder(groups.keys()).flatMap(phase => {
-      const name = phaseName(taxonomy, phase)
-      return [
-        headings ? <h5 key={`h/${phase}`} className="fc2-lanes-h">{name}</h5> : null,
-        <ul key={`l/${phase}`} className="fc2-lanes-l" aria-label={`${name} lanes`}>
-          {byModel(groups.get(phase) ?? []).map(l => <LaneRow key={l.id} lane={l} taxonomy={taxonomy} check={check} />)}
-        </ul>,
-      ]
-    })}
-  </div>
-}
-
-/** One earlier round: its number, its served duration and each check's outcome in words (muted; `Build only` when it
- * holds no check card, `No verdict` for a check card without one). */
-function RoundEntry({ round, taxonomy }: { round: RoundV2; taxonomy: Tax }) {
-  const phases = phaseOrder([...round.cards.filter(isVerify).map(c => c.phase ?? ''), ...Object.keys(round.verdicts)])
-  return <div className="fc2-round-e" data-round={String(round.index)}>
-    <b key="n">{`Round ${round.index}`}</b>
-    <span key="t" className="fc2-timer">{round.duration_seconds === null ? '\u2014' : fmtDur(round.duration_seconds)}</span>
-    {phases.length === 0 ? <span key="b" className="fc2-round-w">{'Build only'}</span>
-      : phases.map(p => <span key={p} className="fc2-round-w">{`${phaseName(taxonomy, p)}: ${round.verdicts[p] ? verdictLabel(taxonomy, round.verdicts[p]) : 'No verdict'}`}</span>)}
-  </div>
-}
-
-export interface EarlierProps { unit: UnitDetailV2; taxonomy: Tax; id: string; open: boolean; onToggle: () => void }
-
-/** Every round before the newest, oldest first, behind one counted disclosure (nothing without earlier rounds). */
-export function EarlierRounds({ unit, taxonomy, id, open, onToggle }: EarlierProps) {
-  const rounds = unit.rounds.slice(0, -1)
-  if (rounds.length === 0) return null
-  return <div className="fc2-hist">
-    <button key="b" type="button" id={`${id}-b`} className="fc2-disc-btn" data-action="earlier-rounds" aria-expanded={open ? 'true' : 'false'} aria-controls={id} onClick={onToggle}>
-      {CHEVRON}
-      {`Earlier rounds (${rounds.length})`}
-    </button>
-    <div key="r" id={id} role="region" aria-labelledby={`${id}-b`} hidden={!open}>
-      {open ? rounds.map(r => <RoundEntry key={String(r.index)} round={r} taxonomy={taxonomy} />) : null}
-    </div>
+    {phaseOrder(groups.keys()).map(phase => <ul key={`l/${phase}`} className="fc2-lanes-l" aria-label={`${phaseName(taxonomy, phase)} lanes`}>
+      {byModel(groups.get(phase) ?? []).map(l => <LaneRow key={l.id} lane={l} taxonomy={taxonomy} check={check} />)}
+    </ul>)}
   </div>
 }

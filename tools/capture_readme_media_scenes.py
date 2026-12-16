@@ -457,7 +457,7 @@ WORKFLOW_DEMO_HTML = f"""<!doctype html>
     const TITLE = 'Token-bucket rate limiting for /v1/events';
     const P = 'pass', W = 'pending', R = 'running';
     const HEAD = 'f8b30d9a41c27e5b6d0f3a9c8e7b1d2f4a6c5e90';
-    const CHANGE = {{ forge: 'github', change_id: 42, url: null, head_sha: HEAD, state: 'open' }};
+    const CHANGE = {{ forge: 'github', change_id: 42, url: 'https://github.com/acme/payments-api/pull/42', head_sha: HEAD, state: 'open' }};
     const UNIT = 'Token-bucket middleware & UI quota badge';
     // Served framing cards (Define, then Design) and per-step detail of PR #42: its rounds, checks and Merge Gate.
     const DEFINE_RUN = railCard('t_def42', 'define', 'running', 'claude-opus-5-5', {{ title: 'spec.md', active_seconds: 95, agoSecs: 132 }});
@@ -533,7 +533,7 @@ WORKFLOW_DEMO_HTML = f"""<!doctype html>
             <div><strong>PR #42 is ready to land.</strong> Merge policy is <code>ask</code>: press and hold <strong>Land #42</strong> in the Factonio sidebar (or type the first 7 characters of the head SHA).</div>`),
         status: 'needs_you', served: SERVED.merged, items: [LAND_ITEM], units: [railUnit('pr:42', UNIT, 'gate_wait', [P, P, P, P], {{ badge: 'Ready to land', tone: 'warn',
           active_seconds: 3749, status_line: 'Land #42', change: CHANGE, need: {{ item_id: LAND_ITEM.id, kind: 'land_change' }} }})] }},
-      {{ badge: 'STEP 8 / 8', caption: 'Landed: PR #42’s Signal Spine opens in place, one column at any width; Open in Inspector ↗ for the full history', chat: bot(`
+      {{ badge: 'STEP 8 / 8', caption: 'Landed: PR #42’s Signal Spine opens in place, one column at any width; Unit in dashboard ↗ for the full history', chat: bot(`
             <div class="hd-tool-chip"><span class="dot"></span>Land #42 held · factonio_land_change → squash-merged acme/payments-api#42</div>
             <div><strong>Shipped!</strong> PR #42 passed CI, independent Code Check and hidden Behavior Check on commit <code>f8b30d9</code> and was squash-merged to <code>main</code>.</div>
             <div style="color:var(--ui-text-secondary);">Open any unit in the Factonio sidebar to read its stages, verdicts and timings in place.</div>`),

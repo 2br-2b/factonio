@@ -8,16 +8,19 @@ lanes, and the panel-less `plain` and `fastpath` Units.
 from __future__ import annotations
 
 # The README scene names (`?scene=verify-<name>`), in capture order; `VERIFY` below serves each, plus the QA-only
-# `blocked` (failing Merge Gate evidence) and `stale` (queued lanes served with stale execution anchors).
+# `blocked` (failing Merge Gate evidence), `stale` (queued lanes served with stale execution anchors), `legacy` (an
+# older backend: no `merge_state` or `activity`) and `local` (a local-branch Change, no link; the list `has_more`, so
+# the rail shows `View all in dashboard ↗`).
 VERIFY_SCENES = ("pending", "running", "pass", "disagreement", "failure", "missing", "plain", "fastpath")
 
 VERIFY_SCENES_JS = r"""
 // ===== v2 fixtures: `?scene=verify-<name>` (rail verification clarity) =====
 const VW = 'omnim-ai-factonio-search-filters';
 const VU = 'pr:41';
+const VLOCAL = 'local:factonio/restore-search-filter';
 const VHEAD = 'a3ce9b2d17e5b40c8916f2a7d3e0b5c4f1e2d3c4';
 const VPANEL = 'vp_41a3ce9b2c';
-const VCHANGE = { forge: 'github', change_id: 41, url: null, head_sha: VHEAD, state: 'open' };
+const VCHANGE = { forge: 'github', change_id: 41, url: 'https://github.com/acme/search/pull/41', head_sha: VHEAD, state: 'open' };
 /** The served results this rail needs beyond the shared fixture: the consensus words `Pending` and `Inconclusive`. */
 const VERIFY_TAXONOMY = { ...RAIL_TAXONOMY, results: [...RAIL_TAXONOMY.results, { code: 'pending', label: 'Pending', tone: 'warn' },
   { code: 'inconclusive', label: 'Inconclusive', tone: 'warn' }] };
@@ -45,7 +48,7 @@ const MECH = [...['python3 tools/run_tests.py', 'uvx ruff check .', 'uvx mypy', 
 const CI = ['test-core', 'test-desktop', 'lint', 'mutation', 'typecheck', 'media'].map((n, i) => railCheck('ci', n, 'pass', 120 + i * 31));
 const vGate = (ready) => ({ ...railGate('pass', VHEAD), snapshot_ms: secsAgo(120), ready_to_land: ready });
 /** A failing gate with the longest served evidence words. */
-const BLOCKED_GATE = { ...railGate('fail', VHEAD), snapshot_ms: secsAgo(120), ready_to_land: false, cells: [{ key: 'ci', label: 'CI', state: 'bad', value: 'Failed' },
+const BLOCKED_GATE = { ...railGate('fail', VHEAD), snapshot_ms: secsAgo(120), ready_to_land: false, cells: [{ key: 'ci', label: 'CI', state: 'bad', value: 'Rejected' },
   { key: 'reviews', label: 'Reviews', state: 'bad', value: 'Changes requested' }, { key: 'branch', label: 'Branch', state: 'bad', value: 'Conflicts' }] };
 /** A queued lane still served an execution anchor `1000` seconds old (and its recorded `secs`). */
 const staleLane = (lane, secs) => ({ ...lane, active_seconds: secs, anchor_epoch_ms: secsAgo(1000) });
@@ -74,13 +77,13 @@ const VERIFY = {
     lanes: [...PASSED, codeLane('grok', 'ready', null, null), behaviorLane('grok', 'running', null, 37, null)], consensus: 'pending', ai: 'running', aiTo: null, gate: true }),
   pass: () => ({ unit: { state: 'done', badge: 'Verified', tone: 'ok', status_line: 'Verified · ready to land' },
     lanes: [...PASSED, codeLane('grok', 'done', 'pass', 1085, 108), behaviorLane('grok', 'done', 'pass', 1084, 167)], consensus: 'pass', ai: 'pass', aiTo: 902, gate: true, ready: true }),
-  disagreement: () => ({ unit: { state: 'attention', badge: 'Rejected', tone: 'bad', status_line: 'Consensus Reject · a lane disagrees' },
+  disagreement: () => ({ unit: { state: 'attention', badge: 'Rejected', tone: 'bad', status_line: 'Rejected · a lane disagrees' },
     lanes: [...PASSED, codeLane('grok', 'done', 'reject', 1085, 108), behaviorLane('grok', 'done', 'pass', 1084, 167)], consensus: 'reject', ai: 'fail', aiTo: 902, gate: true,
     panel: { has_disagreement: true, dissent_lead: 'grok: clearing the query drops the saved filter instead of restoring it.' } }),
   failure: () => ({ unit: { state: 'needs_input', badge: 'Needs you', tone: 'warn', status_line: 'Rejected', need: { item_id: NEED_ID, kind: 'review_rejection' } },
     lanes: [codeLane('gpt', 'done', 'reject', 1090, 134), behaviorLane('gpt', 'done', 'reject', 1088, 186), codeLane('grok', 'done', 'reject', 1085, 108),
       behaviorLane('grok', 'done', 'reject', 1084, 167)], consensus: 'reject', ai: 'fail', aiTo: 902, gate: true, need: true }),
-  missing: () => ({ unit: { state: 'attention', badge: 'Inconclusive', tone: 'warn', status_line: 'Consensus Inconclusive · 1 lane missing' },
+  missing: () => ({ unit: { state: 'attention', badge: 'Inconclusive', tone: 'warn', status_line: 'Inconclusive · 1 lane missing' },
     lanes: [...PASSED, codeLane('grok', 'done', 'pass', 1085, 108)], consensus: 'inconclusive', ai: 'warn', aiTo: 902, gate: true }),
   plain: () => ({ unit: { state: 'running', badge: 'Verifying', tone: 'info', status_line: 'AI Verification · Code 1/1 · Behavior 0/1', live_anchors_ms: [] },
     lanes: [vCard('t_41c5a', 'verify-code', 'done', 'gpt', 'pass', 1090, 134), vCard('t_41d5b', 'verify-behavior', 'ready', 'grok', null, null)], ai: 'pending', aiTo: null, gate: false }),
@@ -92,6 +95,11 @@ const VERIFY = {
     consensus: 'pending', ai: 'running', aiTo: null, gate: true }),
   fastpath: () => ({ unit: { state: 'done', badge: 'Verified', tone: 'ok', status_line: 'Verified · ready to land' }, fast: true,
     lanes: [vCard('t_41c5a', 'verify-code', 'done', 'gpt', 'pass', 1090, 134)], ai: 'pass', aiTo: 956, gate: true, ready: true }),
+  legacy: () => ({ unit: { state: 'done', badge: 'Verified', tone: 'ok', status_line: 'Verified · ready to land', older_backend: true },
+    lanes: [...PASSED, codeLane('grok', 'done', 'pass', 1085, 108), behaviorLane('grok', 'done', 'pass', 1084, 167)], consensus: 'pass', ai: 'pass', aiTo: 902, gate: true, ready: true }),
+  local: () => ({ key: VLOCAL, unit: { state: 'running', badge: 'Verifying', tone: 'info', status_line: 'AI Verification · 2 of 4 lanes decided', live: 37,
+    change: { forge: 'local', change_id: 'factonio/restore-search-filter', url: null, head_sha: VHEAD, state: 'open' } },
+    lanes: [...PASSED, codeLane('grok', 'ready', null, null), behaviorLane('grok', 'running', null, 37, null)], consensus: 'pending', ai: 'running', aiTo: null, gate: false, more: true }),
 };
 
 function verifyState(name) {
@@ -100,7 +108,8 @@ function verifyState(name) {
   // The unit clock: the newest round's current attempts (ended ones summed; a running one anchors the live part).
   const active = [NEWEST_BUILD, ...s.lanes].reduce((n, c) => n + (c.status === 'running' ? 0 : c.active_seconds ?? 0), 0);
   const gate = s.gate ? s.gateServed ?? vGate(s.ready === true) : null;
-  const unit = railUnit(VU, 'Restore the search filter', s.unit.state, flow.map(f => f.status), { change: VCHANGE, active_seconds: active,
+  const key = s.key ?? VU;
+  const unit = railUnit(key, 'Restore the search filter', s.unit.state, flow.map(f => f.status), { change: VCHANGE, active_seconds: active,
     landable: gate?.ready_to_land === true, ...s.unit });
   const panel = s.consensus ? vPanel(s.lanes, s.consensus, 4, s.panel) : null;
   const served = { stage_flow: flow, fast_path: s.fast === true, checks: [...MECH, ...(s.gate ? CI : [])], merge_gate: gate,
@@ -108,7 +117,7 @@ function verifyState(name) {
   const status = s.need ? 'needs_you' : s.unit.state === 'done' ? 'waiting' : s.ai === 'fail' || s.ai === 'warn' ? 'attention' : s.unit.state === 'running' ? 'in_progress' : 'waiting';
   const ws = railWs(VW, 'Search filters', status, [unit], { needs_you_count: s.need ? 1 : 0, framing: { define: 'done', design: 'done' },
     needs: s.need ? [{ item_id: NEED_ID, kind: 'review_rejection', title: NEED_ITEM.title, unit_key: VU }] : [] });
-  return { list: railList('session', [ws]), detail: railDetail(ws, { [VU]: { served, wall: 9000 } }), inbox: railInbox('session', s.need ? [NEED_ITEM] : []) };
+  return { list: { ...railList('session', [ws]), ...(s.more ? { has_more: true, next_cursor: 'c1', total_count: 51 } : {}) }, detail: railDetail(ws, { [key]: { served, wall: 9000 } }), inbox: railInbox('session', s.need ? [NEED_ITEM] : []) };
 }
 
 /** `?scene=verify-<name>`: its `__fcV2Scene` answer and the rail's stored choices (its Unit open, every Workstream
@@ -126,8 +135,9 @@ export function verifyScene(scene) {
   };
   return { answer, stored: { 'rail.disclosure': railOpened([[VW, list.workstreams[0].units[0]]]), 'rail.filter': 'all' } };
 }
-/** `[verify-<name> <path>, [model, payload]]` for every verify scene path (validated like `V2_SCHEMAS`). */
-export const verifySceneFixtures = () => Object.keys(VERIFY).flatMap(name => {
+/** `[verify-<name> <path>, [model, payload]]` for every verify scene path (validated like `V2_SCHEMAS`); `legacy` is
+ * an older backend's payload, which today's schemas reject by design. */
+export const verifySceneFixtures = () => Object.keys(VERIFY).filter(name => name !== 'legacy').flatMap(name => {
   const { answer } = verifyScene(`verify-${name}`);
   return [['/v2/workstreams', 'scope=session', 'WorkstreamListResponse'], [`/v2/workstreams/${VW}`, '', 'WorkstreamDetailResponse'],
     ['/v2/inbox', 'scope=session', 'InboxResponse'], ['/v2/meta/taxonomy', '', 'TaxonomyResponse']]

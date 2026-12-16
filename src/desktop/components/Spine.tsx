@@ -8,7 +8,7 @@ const STATE_VIEW: Readonly<Record<StageState, { glyph: GlyphKind; tone: string; 
   pending: { glyph: 'ring', tone: 'muted', word: 'waiting' },
   running: { glyph: 'spin', tone: 'info', word: 'running' },
   pass: { glyph: 'dot', tone: 'ok', word: 'passed' },
-  fail: { glyph: 'x', tone: 'bad', word: 'failed' },
+  fail: { glyph: 'x', tone: 'bad', word: 'rejected' },
   warn: { glyph: 'dia', tone: 'warn', word: 'needs attention' },
   skipped: { glyph: 'dash', tone: 'muted', word: 'skipped' },
 }
@@ -56,22 +56,23 @@ export function FramingGlyph({ status, label }: { status: string; label: string 
   </span>
 }
 
-/** One served state as its tone-coloured shape glyph; decorative unless `label` names it. */
-export function StateGlyph({ state, label }: { state: StageState; label?: string | undefined }) {
+/** One served state as its tone-coloured shape glyph; decorative unless `label` names it. `still`: a running state
+ * shows the non-spinning running mark (where another element already carries the item's one spinner). */
+export function StateGlyph({ state, label, still = false }: { state: StageState; label?: string | undefined; still?: boolean }) {
   const v = STATE_VIEW[state] ?? STATE_VIEW.pending
   return <span className="fc2-spine-step" data-tone={v.tone} data-state={state}>
-    <Glyph kind={v.glyph} label={label} />
+    <Glyph kind={still && v.glyph === 'spin' ? 'run' : v.glyph} label={label} />
   </span>
 }
 
 /**
  * The micro-spine: one glyph per served stage state, oldest first. `labels` are the served stage labels
- * (taxonomy `stages`); the whole spine is one image named "<label> <state>, …".
+ * (taxonomy `stages`); the whole spine is one image named "<label> <state>, …". `still`: see `StateGlyph`.
  */
-export function Spine({ states, labels }: { states: readonly StageState[]; labels: readonly string[] }) {
+export function Spine({ states, labels, still = false }: { states: readonly StageState[]; labels: readonly string[]; still?: boolean }) {
   const views = states.map(s => STATE_VIEW[s] ?? STATE_VIEW.pending)
   const name = views.map((v, i) => `${labels[i] ?? `Stage ${i + 1}`} ${v.word}`).join(', ')
   return <span className="fc2-spine" role="img" aria-label={name}>
-    {states.map((s, i) => <StateGlyph key={String(i)} state={s} />)}
+    {states.map((s, i) => <StateGlyph key={String(i)} state={s} still={still} />)}
   </span>
 }

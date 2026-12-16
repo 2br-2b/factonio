@@ -479,6 +479,7 @@ describe('/factonio URL scheme', () => {
     env.navigations.length = 0
     navigatePage({ tab: 'insights', range: '7d', repo: 'acme' })
     expect(env.navigations).toEqual(['/factonio?tab=insights&repo=acme&range=7d'])
+    env.navigations.length = 0
   })
 
   test('inbox items navigate from their fields: Inspector, harness drawer, flagged Ledger, else the gate in Work', () => {
@@ -539,7 +540,7 @@ describe('design-system primitives', () => {
   test('Spine: one shape glyph per served stage state, named as one image', () => {
     const tree = renderOnce(() => h(Spine, { states: ['pass', 'running', 'pending', 'fail'], labels: ['Build', 'Mechanical Verification', 'AI Verification', 'Merge Gate'] }))
     const spine = get(tree, byAttr('role', 'img'))
-    expect(spine.props['aria-label']).toBe('Build passed, Mechanical Verification running, AI Verification waiting, Merge Gate failed')
+    expect(spine.props['aria-label']).toBe('Build passed, Mechanical Verification running, AI Verification waiting, Merge Gate rejected')
     expect(findAll(spine, n => n.type === 'svg').map(x => x.node.props['data-glyph'])).toEqual(['dot', 'spinner', 'ring', 'x'])
     expect(get(renderOnce(() => h(Spine, { states: ['warn', 'skipped'], labels: [] })), byAttr('role', 'img')).props['aria-label']).toBe('Stage 1 needs attention, Stage 2 skipped')
   })

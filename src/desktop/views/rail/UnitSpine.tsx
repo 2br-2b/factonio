@@ -1,24 +1,25 @@
-// The rail's Signal Spine: an open unit's need strip, its four served stage rows (state word, chips, cells, a live
-// strip while running, in trouble or holding undecided panel lanes) with flat stage details under their rows and a
-// footer, in one column at every width. Renders served fields and served actions only (no client tally).
+// The rail's Signal Spine: an open unit's need line, its four served stage rows (state word, chips, cells, a live
+// strip while running, in trouble or holding undecided panel lanes) with flat stage details under their rows and the
+// `Unit in dashboard ↗` link, in one column at every width. Running stages, checks and lanes carry the still running
+// mark: the unit's one spinner is on its header or line 2. Renders served fields and served actions only (no client
+// tally); round history, models and the panel re-check stay in the Inspector.
 import type { PluginContext } from '@hermes/plugin-sdk'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { actionId } from '../../api/actions'
 import { openExternalUrl } from '../../api/host'
-import type { RailScope } from '../../api/host'
 import { laneOf } from '../../api/lanes'
 import { gateHref, inspectorHref } from '../../api/routes'
 import { useEffect, useRef, useState } from '../../api/runtime'
+import { taxonomyLabel } from '../../api/v2'
 import { ActionControl } from '../../components/ActionControl'
 import { Cell, ToneGlyph } from '../../components/Cell'
 import { CopyCommand } from '../../components/CopyCommand'
-import { Glyph, MergeIcon } from '../../components/Glyph'
+import { Glyph } from '../../components/Glyph'
 import { GATE_SETTLED, StateGlyph, gateIdle, stageStateWord } from '../../components/Spine'
 import { fmtAgo, fmtDur, plural, shortSha } from '../../pure/formatters'
-import type { ActionV2, ChangeV2, CheckV2, InboxItemV2, StageV2, UnitDetailV2 } from '../../types/api.generated'
+import type { ActionV2, CheckV2, InboxItemV2, StageV2, UnitDetailV2 } from '../../types/api.generated'
 import { NavLink } from './NavLink'
-import { NeedPointer } from './NeedPointer'
-import { EarlierRounds, LaneGroups, LaneRow, aiLanes, cardLane, isBuild, laneWord, newestCards, phaseName, verdictLabel, verdictTone } from './SpineLanes'
+import { LaneGroups, LaneRow, aiLanes, cardLane, isBuild, laneWord, newestCards, phaseName, verdictLabel, verdictTone } from './SpineLanes'
 import type { LaneView, Tax } from './SpineLanes'
 
 export type StageCode = StageV2['stage']
@@ -33,15 +34,15 @@ const checksOf = (u: UnitDetailV2, group: string) => u.checks.filter(c => c.grou
 /** Mechanical Verification's rows: harness commands, then the Formal outcome (a failed checkout records only that). */
 const mechChecks = (u: UnitDetailV2) => [...checksOf(u, 'harness'), ...checksOf(u, 'formal')]
 const notGreen = (rows: readonly CheckV2[]) => rows.filter(c => c.state !== 'pass' && c.state !== 'skipped')
-/** Served unit actions that render inside a stage detail rather than in the need strip. */
-const STAGE_ACTIONS: Readonly<Record<string, StageCode>> = { recheck_panel: 'ai_verification', revoke_countersign: 'ai_verification', refresh_gate: 'merge_gate' }
+/** Served unit actions that render inside a stage detail rather than in the need strip; `null`: Inspector only. */
+const STAGE_ACTIONS: Readonly<Record<string, StageCode | null>> = { recheck_panel: null, revoke_countersign: 'ai_verification', refresh_gate: 'merge_gate' }
 const idPart = (part: string) => part.replace(/[^A-Za-z0-9]/gu, ch => `_${(ch.codePointAt(0) ?? 0).toString(16)}_`)
 /** A collision-free DOM id from served parts: each part escapes anything outside `[A-Za-z0-9]` as `_<hex>_`. */
 export const domId = (...parts: string[]) => ['fc2', ...parts.map(idPart)].join('-')
 
 /** One served card as a lane row (Define / Design cards): glyph, model, its served word and its served timer. */
 export const Lane = ({ card, taxonomy }: { card: Parameters<typeof cardLane>[0]; taxonomy: Tax }) =>
-  <LaneRow lane={cardLane(card)} taxonomy={taxonomy} check={false} />
+  <LaneRow lane={cardLane(card)} taxonomy={taxonomy} check={false} model />
 
 /** Undecided lanes (no verdict yet): what a waiting or running panel still holds. */
 const undecided = (lanes: readonly LaneView[]) => lanes.filter(l => l.verdict === null)
@@ -50,7 +51,7 @@ function CheckList({ ctx, checks }: { ctx: PluginContext; checks: readonly Check
   if (checks.length === 0) return null
   return <ul className="fc2-ck-list">
     {checks.map(c => <li key={`${c.group}/${c.name}`} className="fc2-ck" data-state={c.state} data-name={c.name}>
-      <StateGlyph key="g" state={c.state} label={`${c.name} ${stageStateWord(c.state)}`} />
+      <StateGlyph key="g" state={c.state} label={`${c.name} ${stageStateWord(c.state)}`} still />
       <code key="n" className="fc2-mono">{c.name}</code>
       <span key="x" className="fc2-ck-x">
         {c.duration_seconds == null ? null : <span key="d">{fmtDur(c.duration_seconds)}</span>}
@@ -105,24 +106,29 @@ function hasEvidence(unit: UnitDetailV2, code: StageCode): boolean {
   return unit.merge_gate !== null
 }
 
-/** A served `pass` Merge Gate whose served readiness says the unit may not land yet. */
-const holdsLanding = (unit: UnitDetailV2, s: StageV2) => s.stage === 'merge_gate' && s.status === 'pass' && unit.merge_gate?.ready_to_land === false
-
 interface StateView { glyph: ReactNode; word: string; tone: string | undefined }
 
-const WORDS: Readonly<Record<string, string>> = { running: 'Running', pass: 'Passed', fail: 'Failed', warn: 'Needs attention', skipped: 'Skipped' }
+const WORDS: Readonly<Record<string, string>> = { running: 'Running', pass: 'Passed', fail: 'Rejected', warn: 'Needs attention', skipped: 'Skipped' }
 
-/** The stage's glyph and visible word from its served status (and, for `pending`, whether anything is served). */
-function stateView(unit: UnitDetailV2, s: StageV2): StateView {
-  const name = (word: string) => `${s.label} ${word.toLowerCase()}`
-  if (holdsLanding(unit, s)) return { glyph: <span className="fc2-spine-step" data-tone="muted" data-state="hold"><Glyph kind="half" label={name('Not ready to land')} /></span>, word: 'Not ready to land', tone: 'hold' }
+/** The Merge Gate's word: the served `merge_state` label (`Held`, `Ready to merge`, …). A backend without it: none for
+ * a `pass` gate (it may be green yet unmerged), else `fallback`, the stage's own word. */
+function gateWord(unit: UnitDetailV2, s: StageV2, taxonomy: Tax, fallback: string): string {
+  if (typeof unit.merge_state === 'string') return taxonomyLabel(taxonomy, 'merge_states', unit.merge_state)
+  return s.status === 'pass' ? '' : fallback
+}
+
+/** The stage's glyph and visible word from its served status (and, for `pending`, whether anything is served); the
+ * Merge Gate's word is its served `merge_state` label. */
+function stateView(unit: UnitDetailV2, s: StageV2, taxonomy: Tax): StateView {
+  const name = (word: string) => [s.label, word.toLowerCase()].filter(Boolean).join(' ')
+  const say = (fallback: string) => (s.stage === 'merge_gate' ? gateWord(unit, s, taxonomy, fallback) : fallback)
   if (s.status === 'pending') {
     const waiting = hasEvidence(unit, s.stage)
-    const word = waiting ? 'Waiting' : 'Not started'
+    const word = say(waiting ? 'Waiting' : 'Not started')
     return { glyph: <span className="fc2-spine-step" data-tone="muted" data-state="pending"><Glyph kind={waiting ? 'half' : 'ring'} label={name(word)} /></span>, word, tone: waiting ? 'hold' : 'idle' }
   }
-  const word = WORDS[s.status] ?? stageStateWord(s.status)
-  return { glyph: <StateGlyph state={s.status} label={name(word)} />, word, tone: s.status }
+  const word = say(WORDS[s.status] ?? stageStateWord(s.status))
+  return { glyph: <StateGlyph state={s.status} label={name(word)} still />, word, tone: s.status }
 }
 
 /** Harness: one summary cell (glyph, `<passed>/<total>`); then each Formal outcome. */
@@ -133,8 +139,8 @@ function MechCells({ unit }: { unit: UnitDetailV2 }) {
   const harness = checksOf(unit, 'harness')
   const state = harnessState(harness)
   return [
-    harness.length > 0 ? <Cell key="h" glyph={<StateGlyph state={state} label={`Harness ${stageStateWord(state)}`} />} label="Harness" value={`${harness.filter(isPass).length}/${harness.length}`} /> : null,
-    ...checksOf(unit, 'formal').map(c => <Cell key={`f/${c.name}`} glyph={<StateGlyph state={c.state} />} label={c.name} value={stageStateWord(c.state)} />),
+    harness.length > 0 ? <Cell key="h" glyph={<StateGlyph state={state} label={`Harness ${stageStateWord(state)}`} still />} label="Harness" value={`${harness.filter(isPass).length}/${harness.length}`} /> : null,
+    ...checksOf(unit, 'formal').map(c => <Cell key={`f/${c.name}`} glyph={<StateGlyph state={c.state} still />} label={c.name} value={stageStateWord(c.state)} />),
   ]
 }
 
@@ -151,15 +157,15 @@ function CheckCells({ unit, taxonomy }: { unit: UnitDetailV2; taxonomy: Tax }) {
   })
 }
 
-/** With a panel: `Consensus <served word>`, `<decided> of <expected> lanes decided` (when served), then the served
- * shortfall (`N lanes missing`) and the served dissent once. */
+/** With a panel: its served consensus word (a rejection reads `Rejected`), `<decided> of <expected> lanes decided`
+ * (when served), then the served shortfall (`N lanes missing`) and the served dissent once. */
 function PanelSummary({ unit, taxonomy }: { unit: UnitDetailV2; taxonomy: Tax }) {
   const p = unit.panel
   if (p === null) return null
   const counted = typeof p.expected_lanes === 'number' && typeof p.decided_lanes === 'number'
   const missing = counted ? (p.expected_lanes ?? 0) - p.lanes.length : 0
   return [
-    <span key="c" className="fc2-sp-cons">{'Consensus '}<b>{verdictLabel(taxonomy, p.consensus)}</b></span>,
+    <span key="c" className="fc2-sp-cons"><b>{verdictLabel(taxonomy, p.consensus)}</b></span>,
     counted ? <span key="n" className="fc2-sp-count">{`${p.decided_lanes} of ${p.expected_lanes} lanes decided`}</span> : null,
     missing > 0 ? <span key="m" className="fc2-sp-note">{`${plural(missing, 'lane', 'lanes')} missing`}</span> : null,
     p.has_disagreement ? <span key="d" className="fc2-sp-note">{p.dissent_lead ?? 'A lane disagrees.'}</span> : null,
@@ -171,19 +177,19 @@ function GateCells({ unit }: { unit: UnitDetailV2 }) {
   return (unit.merge_gate?.cells ?? []).map(c => <Cell key={c.key} glyph={<ToneGlyph tone={c.state} />} label={c.label} value={c.value} tone={c.state} />)
 }
 
-/** The one-line cells under a stage row: model / Harness, Formal / consensus or per-check words / CI, Reviews, Branch. */
+/** The one-line cells under a stage row: Harness, Formal / consensus or per-check words / CI, Reviews, Branch. */
 function StageCells({ unit, stage, taxonomy }: Omit<StageProps, 'ctx'>) {
   if (stage.stage === 'mechanical_verification') return <MechCells unit={unit} />
   if (stage.stage === 'merge_gate') return <GateCells unit={unit} />
   if (stage.stage === 'ai_verification') return unit.panel === null ? <CheckCells unit={unit} taxonomy={taxonomy} /> : <PanelSummary unit={unit} taxonomy={taxonomy} />
-  return newestCards(unit).filter(isBuild).map(c => <span key={c.id} className="fc2-cell"><code className="fc2-mono">{c.model_short ?? c.vendor ?? ''}</code></span>)
+  return null
 }
 
 /** What a stage shows without a click while it runs or is in trouble (and, for a panel, while lanes are undecided):
  * its lanes (a panel: only the undecided ones), or the checks that are not green. */
 function StageLive({ ctx, unit, stage, taxonomy }: StageProps) {
-  if (stage.stage === 'build') return <LaneGroups lanes={newestCards(unit).filter(isBuild).map(cardLane)} taxonomy={taxonomy} headings={false} check={false} />
-  if (stage.stage === 'ai_verification') return <LaneGroups lanes={unit.panel === null ? aiLanes(unit) : undecided(aiLanes(unit))} taxonomy={taxonomy} headings check />
+  if (stage.stage === 'build') return <LaneGroups lanes={newestCards(unit).filter(isBuild).map(cardLane)} taxonomy={taxonomy} check={false} />
+  if (stage.stage === 'ai_verification') return <LaneGroups lanes={unit.panel === null ? aiLanes(unit) : undecided(aiLanes(unit))} taxonomy={taxonomy} check />
   return <OpenChecks ctx={ctx} checks={stage.stage === 'merge_gate' ? checksOf(unit, 'ci') : mechChecks(unit)} />
 }
 
@@ -197,16 +203,10 @@ const stageTime = (s: StageV2) =>
 
 const More = ({ children }: { children: string }) => <p className="fc2-sp-more">{children}</p>
 
-interface DetailHist { earlier: boolean; onEarlier: () => void; histId: string }
-type BodyProps = StageProps & DetailHist & { live: boolean }
-
-function BuildDetail({ unit, live, taxonomy, earlier, onEarlier, histId }: Omit<BodyProps, 'ctx' | 'stage'>) {
+function BuildDetail({ unit, live, taxonomy }: { unit: UnitDetailV2; live: boolean; taxonomy: Tax }) {
   const cards = newestCards(unit).filter(isBuild)
-  return [
-    cards.length > 0 && !live ? <LaneGroups key="l" lanes={cards.map(cardLane)} taxonomy={taxonomy} headings={false} check={false} /> : null,
-    cards.length === 0 ? <More key="n">{'Not started. Build begins when the unit is planned.'}</More> : null,
-    <EarlierRounds key="e" unit={unit} taxonomy={taxonomy} id={histId} open={earlier} onToggle={onEarlier} />,
-  ]
+  if (cards.length === 0) return <More>{'Not started. Build begins when the unit is planned.'}</More>
+  return live ? null : <LaneGroups lanes={cards.map(cardLane)} taxonomy={taxonomy} check={false} />
 }
 
 function MechDetail({ ctx, unit, live }: { ctx: PluginContext; unit: UnitDetailV2; live: boolean }) {
@@ -222,20 +222,19 @@ function MechDetail({ ctx, unit, live }: { ctx: PluginContext; unit: UnitDetailV
   ]
 }
 
-/** The served unit actions placed in `stage`'s detail (`Re-evaluate panel`, `Revoke countersign`, `Refresh gate`). */
+/** The served unit actions placed in `stage`'s detail (`Revoke countersign`, `Refresh gate`). */
 function StageActions({ ctx, unit, stage }: { ctx: PluginContext; unit: UnitDetailV2; stage: StageCode }) {
   const mine = (unit.actions ?? []).filter(a => STAGE_ACTIONS[a.kind] === stage)
   if (mine.length === 0) return null
-  return <div className="fc2-item-act">{mine.map(a => <ActionControl key={actionId(a)} ctx={ctx} action={a} density="compact" target={unit.title} help={a.kind === 'recheck_panel'} />)}</div>
+  return <div className="fc2-item-act">{mine.map(a => <ActionControl key={actionId(a)} ctx={ctx} action={a} density="compact" target={unit.title} />)}</div>
 }
 
-function AiDetail({ ctx, unit, taxonomy, earlier, onEarlier, histId }: Omit<BodyProps, 'stage' | 'live'>) {
+function AiDetail({ ctx, unit, taxonomy }: Omit<StageProps, 'stage'>) {
   const lanes = aiLanes(unit)
   const idle = unit.rounds.length > 1 ? 'Not started in this round yet.' : 'Not started. Code Check and Behavior Check run after Mechanical Verification.'
   return [
-    lanes.length > 0 ? <LaneGroups key="l" lanes={lanes} taxonomy={taxonomy} headings check /> : <More key="n">{idle}</More>,
+    lanes.length > 0 ? <LaneGroups key="l" lanes={lanes} taxonomy={taxonomy} check /> : <More key="n">{idle}</More>,
     <StageActions key="a" ctx={ctx} unit={unit} stage="ai_verification" />,
-    <EarlierRounds key="e" unit={unit} taxonomy={taxonomy} id={histId} open={earlier} onToggle={onEarlier} />,
   ]
 }
 
@@ -260,15 +259,15 @@ function GateDetail({ ctx, unit, live }: { ctx: PluginContext; unit: UnitDetailV
   ]
 }
 
-function DetailBody(p: StageProps & DetailHist) {
+function DetailBody(p: StageProps) {
   const live = LIVE.has(p.stage.status)
-  if (p.stage.stage === 'build') return <BuildDetail {...p} live={live} />
+  if (p.stage.stage === 'build') return <BuildDetail unit={p.unit} taxonomy={p.taxonomy} live={live} />
   if (p.stage.stage === 'mechanical_verification') return <MechDetail ctx={p.ctx} unit={p.unit} live={live} />
   if (p.stage.stage === 'ai_verification') return <AiDetail {...p} />
   return <GateDetail ctx={p.ctx} unit={p.unit} live={live} />
 }
 
-interface DetailProps extends StageProps, DetailHist { id: string; workstream: string; onClose: () => void }
+interface DetailProps extends StageProps { id: string; workstream: string; onClose: () => void }
 
 /** A flat stage detail (its rows never expand); Escape closes it and returns focus to its stage row. */
 function StageDetail({ id, workstream, onClose, ...p }: DetailProps) {
@@ -280,7 +279,7 @@ function StageDetail({ id, workstream, onClose, ...p }: DetailProps) {
   }
   return <div className="fc2-sp-peek" id={id} role="group" aria-label={`${p.stage.label} detail`} data-stage={p.stage.stage} onKeyDown={onKeyDown}>
     <DetailBody key="b" {...p} />
-    <NavLink key="i" href={inspectorHref(workstream, p.unit.key, p.stage.stage)}>{`Open ${p.stage.label} in Inspector`}</NavLink>
+    <NavLink key="i" href={inspectorHref(workstream, p.unit.key, p.stage.stage)}>{`${p.stage.label} in dashboard`}</NavLink>
   </div>
 }
 
@@ -292,10 +291,10 @@ const describedBy = (s: StageV2, controls: string, unit: UnitDetailV2) => (s.sta
 /** One stage: a disclosure row (glyph, served label, chips, state word, duration, cells), its live strip and detail. */
 function StageRow({ open, controls, detail, rowRef, onToggle, ...p }: RowProps) {
   const s = p.stage
-  const view = stateView(p.unit, s)
+  const view = stateView(p.unit, s, p.taxonomy)
   return <li className="fc2-sp-stage" data-stage={s.stage} data-status={s.status} data-tone={view.tone}>
     <button key="r" ref={rowRef} type="button" className="fc2-sp-row" data-action="stage" data-stage={s.stage}
-      aria-label={`${s.label} ${view.word}`} aria-describedby={describedBy(s, controls, p.unit)}
+      aria-label={[s.label, view.word].filter(Boolean).join(' ')} aria-describedby={describedBy(s, controls, p.unit)}
       aria-expanded={open ? 'true' : 'false'} aria-controls={open ? controls : undefined} onClick={onToggle}>
       {view.glyph}
       <span key="n" className="fc2-sp-name">
@@ -320,46 +319,26 @@ const strayActions = (unit: UnitDetailV2, item: InboxItemV2 | undefined): Action
   return (unit.actions ?? []).filter(a => a.enabled && STAGE_ACTIONS[a.kind] === undefined && !shown.has(a.kind))
 }
 
-interface NeedProps { ctx: PluginContext; unit: UnitDetailV2; item: InboxItemV2 | undefined; scope: RailScope }
+interface NeedProps { ctx: PluginContext; unit: UnitDetailV2; item: InboxItemV2 | undefined }
 
 /** The unit's need item when the scope's inbox holds it as needing you (its actions live in the pinned stack). */
 const stackItem = (item: InboxItemV2 | undefined) => (item !== undefined && laneOf(item) === 'needs_you' ? item : undefined)
 
 /**
- * The unit's served need, one line: a pointer to its item in the pinned `Needs you` stack (one action control per
- * screen), or `Open in Work ↗` to its gate when the scope's inbox does not hold it; nothing without a need.
+ * The unit's served need when the pinned `Needs you` stack does not hold it (one action control per screen): one line,
+ * `Action in dashboard ↗` to its gate; nothing without a need or while the stack holds it.
  */
-function NeedLine({ ctx, unit, item, scope }: NeedProps) {
-  const need = stackItem(item)
-  if (need !== undefined) return <NeedPointer ctx={ctx} item={need} scope={scope} />
-  return unit.need ? <p className="fc2-u-pointer" data-id={unit.need.item_id}><NavLink href={gateHref(unit.need.item_id)}>{'Open in Work'}</NavLink></p> : null
+function NeedLine({ unit, item }: Omit<NeedProps, 'ctx'>) {
+  if (stackItem(item) !== undefined || !unit.need) return null
+  return <p className="fc2-u-pointer" data-id={unit.need.item_id}><NavLink href={gateHref(unit.need.item_id)}>{'Action in dashboard'}</NavLink></p>
 }
 
 /** Enabled served unit actions that neither the need item nor a stage detail renders, inline. */
-export function NeedStrip({ ctx, unit, item }: Omit<NeedProps, 'scope'>) {
+export function NeedStrip({ ctx, unit, item }: NeedProps) {
   const stray = strayActions(unit, stackItem(item))
   if (stray.length === 0) return null
   return <div className="fc2-u-need" data-needs="true">
     <div className="fc2-item-act">{stray.map(a => <ActionControl key={actionId(a)} ctx={ctx} action={a} density="compact" target={unit.title} />)}</div>
-  </div>
-}
-
-function ChangeLink({ ctx, change }: { ctx: PluginContext; change: ChangeV2 }) {
-  const text = `#${change.change_id}`
-  if (!change.url) return <code className="fc2-mono">{text}</code>
-  return <button type="button" className="fc2-link fc2-mono" data-action="open-change" onClick={() => openExternalUrl(ctx, change.url ?? '')}>{text}</button>
-}
-
-/** The change, head and method; the way into the Inspector is the stage detail's link and the unit row's `↗`. */
-function Foot({ ctx, unit }: { ctx: PluginContext; unit: UnitDetailV2 }) {
-  const head = unit.merge_gate?.head_sha ?? unit.change?.head_sha ?? null
-  return <div className="fc2-u-foot">
-    <p key="f" className="fc2-facts">
-      {unit.state === 'merged' ? <span key="m"><MergeIcon /></span> : null}
-      {unit.change ? <span key="c"><ChangeLink ctx={ctx} change={unit.change} /></span> : null}
-      {head ? <span key="h"><code className="fc2-mono">{shortSha(head)}</code></span> : null}
-      {unit.merge_gate?.method ? <span key="me">{unit.merge_gate.method}</span> : null}
-    </p>
   </div>
 }
 
@@ -368,18 +347,12 @@ export interface SpineProps {
   workstream: string
   unit: UnitDetailV2
   item: InboxItemV2 | undefined
-  /** The rail's scope (the need pointer reveals its stack item there). */
-  scope: RailScope
   taxonomy: Tax
+  /** True while the Inspector shows this unit (its `Unit in dashboard ↗` link is current). */
+  current: boolean
   /** Each stage detail's open state (served-status default plus the rail's override). */
   stages: StageDisclosure
   bodyId: string
-}
-
-/** Each stage's `Earlier rounds` disclosure, open or not; kept across data refreshes of this unit. */
-function useEarlier() {
-  const [open, setOpen] = useState<Readonly<Partial<Record<StageCode, boolean>>>>({})
-  return (s: StageCode) => ({ earlier: open[s] === true, onEarlier: () => setOpen(o => ({ ...o, [s]: o[s] !== true })) })
 }
 
 /** Whether each stage's detail is open, and a choice to open or close it. */
@@ -389,10 +362,9 @@ export interface StageDisclosure {
 }
 
 /** An open unit: its need line, stray unit actions, the four served stage rows on a hairline (each open detail under
- * its row) and the footer. */
+ * its row) and its `Unit in dashboard ↗` link. */
 export function UnitSpine(p: SpineProps) {
   const rows = useRef<Partial<Record<string, HTMLButtonElement | null>>>({})
-  const earlier = useEarlier()
   const peekId = (s: StageV2) => `${p.bodyId}-${s.stage}`
   // Escape hands focus back to the closed stage's row after the commit, so a host that rebuilds the row still focuses it.
   const [refocus, setRefocus] = useState<{ stage: StageCode } | null>(null)
@@ -402,7 +374,7 @@ export function UnitSpine(p: SpineProps) {
     p.stages.set(s, false)
   }
   const common = { ctx: p.ctx, unit: p.unit, taxonomy: p.taxonomy }
-  const detail = (s: StageV2) => <StageDetail key="d" {...common} {...earlier(s.stage)} histId={`${peekId(s)}-h`} stage={s} id={peekId(s)} workstream={p.workstream} onClose={() => close(s)} />
+  const detail = (s: StageV2) => <StageDetail key="d" {...common} stage={s} id={peekId(s)} workstream={p.workstream} onClose={() => close(s)} />
   const stages = <ol key="sp" className="fc2-sp" aria-label="Stages, oldest to newest">
     {p.unit.stage_flow.map(s => {
       const open = p.stages.isOpen(s)
@@ -411,9 +383,11 @@ export function UnitSpine(p: SpineProps) {
     })}
   </ol>
   return <div className="fc2-u-body" id={p.bodyId}>
-    <NeedLine key="p" ctx={p.ctx} unit={p.unit} item={p.item} scope={p.scope} />
+    <NeedLine key="p" unit={p.unit} item={p.item} />
     <NeedStrip key="n" ctx={p.ctx} unit={p.unit} item={p.item} />
     {stages}
-    <Foot key="f" ctx={p.ctx} unit={p.unit} />
+    <div key="f" className="fc2-u-foot">
+      <NavLink key="open" href={inspectorHref(p.workstream, p.unit.key, null)} label={`Unit in dashboard: ${p.unit.title}`} current={p.current}>{'Unit in dashboard'}</NavLink>
+    </div>
   </div>
 }

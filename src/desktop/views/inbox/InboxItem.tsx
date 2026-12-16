@@ -77,10 +77,25 @@ function checkShort(c: InterventionConditionV2): string {
   return age ? `Reported ${age}, not checked since` : 'Reported, not checked since'
 }
 
+/** A needs-you item's served one-line `reason` (`AI review rejected: …`), else null (an older backend serves none). */
+const servedReason = (item: InboxItemV2): string | null => {
+  const r: unknown = item.reason
+  return laneOf(item) === 'needs_you' && typeof r === 'string' && r.trim() !== '' ? r : null
+}
+
+/** The rail needs-you card's served reason, beside its actions (closed) or its opened intervention card. */
+function Reason({ item }: { item: InboxItemV2 }) {
+  const reason = servedReason(item)
+  return reason === null ? null : <p className="fc2-item-reason" data-part="reason">{reason}</p>
+}
+
+/** A blocked card's type label, unless its served `reason` already leads with it. */
+const summaryType = (item: InboxItemV2, taxonomy: TaxonomyResponse | undefined): string | null => (servedReason(item) === null ? typeLabel(item, taxonomy) : null)
+
 /**
  * A closed sidebar needs-you row's second line: what can be read before opening, from served fields only. A blocked
- * card: its type, the recommended option or the blocker's check state, comments since and parked (an older backend:
- * its served sentence); a gate keeps its title and actions (none).
+ * card: its type (unless its served `reason` already names it), the recommended option or the blocker's check state,
+ * comments since and parked (an older backend: its served sentence); a gate keeps its title and actions (none).
  */
 export function railSummary(item: InboxItemV2, taxonomy: TaxonomyResponse | undefined): string | null {
   if (item.kind !== 'reply_blocked') return null
@@ -89,7 +104,7 @@ export function railSummary(item: InboxItemV2, taxonomy: TaxonomyResponse | unde
   const recId = iv.recommendation?.option_id ?? null
   const rec = recId === null ? undefined : iv.options.find(o => o.id === recId)
   return [
-    typeLabel(item, taxonomy),
+    summaryType(item, taxonomy),
     rec === undefined ? null : `Recommended: ${rec.label}`,
     iv.condition === null ? null : checkShort(iv.condition),
     iv.replies_since > 0 ? `${plural(iv.replies_since, 'comment', 'comments')} since this was raised` : null,
@@ -157,7 +172,7 @@ function RailDetail({ ctx, item, onShowUnit, focus }: { ctx: PluginContext; item
       {onShowUnit && workstream && unitKey && lane !== 'maintenance'
         ? <button key="unit" type="button" className="fc2-link" data-action="show-unit" onClick={() => onShowUnit(workstream, unitKey)}>{'Show unit'}</button>
         : null}
-      <NavLink key="open" href={itemHref(item)}>{lane === 'handled' ? 'Open in Inspector' : 'Open in Work'}</NavLink>
+      <NavLink key="open" href={itemHref(item)}>{lane === 'handled' ? 'Open in Inspector' : 'Action in dashboard'}</NavLink>
     </div>
   </>
 }
@@ -213,6 +228,7 @@ export function InboxItem({ ctx, item, open, onToggle, taxonomy, variant = 'page
         <ItemHead key="head" item={item} open={open} bodyId={bodyId} onToggle={onToggle} rail={rail} focus={headTakesReveal(item, rail, open) ? focus : undefined} headRef={headRef} taxonomy={taxonomy} />
         {rail ? null : <Chips key="chips" item={item} taxonomy={taxonomy} />}
       </div>
+      {rail ? <Reason key="reason" item={item} /> : null}
       {showsActions(item, rail, open) ? <ItemActions key="act" ctx={ctx} item={item} rail={rail} focus={focus} /> : null}
     </div>
     {open ? <div key="body" className="fc2-item-body" id={bodyId}>{rail ? <RailDetail ctx={ctx} item={item} onShowUnit={onShowUnit} focus={focus} /> : <><InterventionCard key="card" ctx={ctx} item={item} actions={onRow} /><ItemLinks key="links" ctx={ctx} item={item} /></>}</div> : null}

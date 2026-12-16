@@ -1,11 +1,9 @@
 // Define and Design in a rail workstream: a two-row mini Signal Spine from the served `framing_steps` (glyph, label,
 // state word, vendor / model chip, ticking or final time), each row opening in place to its cards (from the workstream
-// detail, one row from `latest` until it arrives), its Arenas and a link to its Inspector step; then the framing need,
-// as a pointer to the `Needs you` stack when the scope's inbox holds it. An older gateway without `framing_steps` keeps
+// detail, one row from `latest` until it arrives), its Arenas and its `<Step> in dashboard ↗` link; then the framing need
+// unless the scope's `Needs you` stack holds it. An older gateway without `framing_steps` keeps
 // the stage line and the running framing card. Served fields only.
-import type { PluginContext } from '@hermes/plugin-sdk'
 import type { KeyboardEvent } from 'react'
-import type { RailScope } from '../../api/host'
 import { gateHref, inspectorHref } from '../../api/routes'
 import { useRef } from '../../api/runtime'
 import { Badge } from '../../components/Badge'
@@ -15,7 +13,6 @@ import { fmtDur, plural } from '../../pure/formatters'
 import type { CardV2, FramingActiveV2, FramingStepV2, InboxItemV2, TaxonomyResponse, UnitNeedRefV2, WorkstreamDetailResponse, WorkstreamSummaryV2 } from '../../types/api.generated'
 import { CardTime, VendorChip } from '../workstreams/Rounds'
 import { NavLink } from './NavLink'
-import { NeedPointer } from './NeedPointer'
 import { kindLabel } from './railData'
 import { Lane, domId } from './UnitSpine'
 import { FramingLine } from './WorkstreamMenu'
@@ -71,7 +68,7 @@ function PeekBody({ ws, step, detail, taxonomy }: PeekProps) {
     </p>),
     detail === undefined && step.arena_count > 0 ? <p key="an" className="fc2-facts"><span>{plural(step.arena_count, 'Arena', 'Arenas')}</span></p> : null,
     step.card_count === 0 && idle !== null ? <p key="i" className="fc2-sp-more">{idle}</p> : null,
-    <NavLink key="o" href={inspectorHref(ws, null, step.phase)}>{`Open ${step.label} in Inspector`}</NavLink>,
+    <NavLink key="o" href={inspectorHref(ws, null, step.phase)}>{`${step.label} in dashboard`}</NavLink>,
   ]
 }
 
@@ -117,12 +114,12 @@ function ActiveRow({ active }: { active: FramingActiveV2 }) {
   </ul>
 }
 
-/** A framing need: a pointer to its stack item when the scope's inbox holds it as needing you, else `Open in Work ↗`. */
-function NeedRow({ ctx, need, item, scope, taxonomy }: { ctx: PluginContext; need: UnitNeedRefV2; item: InboxItemV2 | undefined; scope: RailScope; taxonomy: TaxonomyResponse | null }) {
-  if (item?.needs_you === true) return <NeedPointer ctx={ctx} item={item} scope={scope} />
+/** A framing need the scope's `Needs you` stack does not hold (it acts there): its kind and `Action in dashboard ↗`. */
+function NeedRow({ need, item, taxonomy }: { need: UnitNeedRefV2; item: InboxItemV2 | undefined; taxonomy: TaxonomyResponse | null }) {
+  if (item?.needs_you === true) return null
   return <p className="fc2-rws-need">
     <Badge key="b" tone="warn">{kindLabel(taxonomy, need.kind)}</Badge>
-    <NavLink key="l" href={gateHref(need.item_id)}>{'Open in Work'}</NavLink>
+    <NavLink key="l" href={gateHref(need.item_id)}>{'Action in dashboard'}</NavLink>
   </p>
 }
 
@@ -136,11 +133,9 @@ function needsOf(ws: WorkstreamSummaryV2, steps: readonly FramingStepV2[]): Unit
 }
 
 export interface FramingProps {
-  ctx: PluginContext
   ws: WorkstreamSummaryV2
   /** The inbox items in scope (a framing need points at its item by served id). */
   items: readonly InboxItemV2[]
-  scope: RailScope
   taxonomy: TaxonomyResponse | null
   /** The workstream detail once read (enabled while a row is open); undefined until then. */
   detail: WorkstreamDetailResponse | undefined
@@ -149,10 +144,10 @@ export interface FramingProps {
   onOpen: (phase: FramingPhase | null) => void
 }
 
-export function FramingRows({ ctx, ws, items, scope, taxonomy, detail, open, onOpen }: FramingProps) {
+export function FramingRows({ ws, items, taxonomy, detail, open, onOpen }: FramingProps) {
   const steps = framingStepsOf(ws)
   const active = ws.framing_active ?? null
-  const needs = needsOf(ws, steps ?? []).map(n => <NeedRow key={`n/${n.item_id}`} ctx={ctx} need={n} item={items.find(i => i.id === n.item_id)} scope={scope} taxonomy={taxonomy} />)
+  const needs = needsOf(ws, steps ?? []).map(n => <NeedRow key={`n/${n.item_id}`} need={n} item={items.find(i => i.id === n.item_id)} taxonomy={taxonomy} />)
   if (steps === null) return [<FramingLine key="f" ws={ws} />, active === null ? null : <ActiveRow key="c" active={active} />, ...needs]
   return [
     <ol key="sp" className="fc2-sp fc2-sp--framing" aria-label="Define and Design, oldest to newest">

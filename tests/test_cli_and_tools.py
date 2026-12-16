@@ -1854,14 +1854,14 @@ class TestKeyboardFocusInChromium(unittest.TestCase):
         for react, report in self.reports.items():
             self.assertEqual(set(report["journeys"]), {f"{s}@{p}" for s in self.mod.JOURNEY_SCENES for p in self.mod.PANES})
             for journey, steps in report["journeys"].items():
-                self.assertEqual(len(steps), 8)
+                self.assertEqual(len(steps), 7)
                 for step in steps:
                     with self.subTest(react=react, journey=journey, step=step["step"]):
                         self.assertTrue(step["ok"], step)
 
     def test_real_react_keeps_the_very_same_disclosure_node_focused(self):
         for journey, steps in self.reports["real"]["journeys"].items():
-            for step in (steps[i] for i in (1, 3, 4, 5, 6)):  # every Enter / Space and the refresh, never Tab / Escape
+            for step in (steps[i] for i in (1, 2, 3, 4)):  # every Enter / Space and the refresh, never Tab / Escape
                 with self.subTest(journey=journey, step=step["step"]):
                     self.assertTrue(step["focus"]["same_node"], step)
 
@@ -1914,16 +1914,18 @@ class TestRailOneColumnGeometryInChromium(unittest.TestCase):
                 self.assertEqual((r["wide"], r["layout"], r["peek_in_row"], r["lane_rows"]), (None, None, True, 4))
                 self.assertGreaterEqual(r["peek"]["y"], r["row"]["b"] - 0.5)
                 order = r["order"]
-                self.assertEqual(order[order.index("stage:ai_verification") + 1:order.index("stage:merge_gate")], ["run", "earlier-rounds", "detail-link"])
+                self.assertEqual(order[order.index("stage:ai_verification") + 1:order.index("stage:merge_gate")], ["detail-link"])
 
 
 class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
     """The real `desktop/plugin.js` under the shim and the host's real React: only the running lane ticks while queued
     lanes served stale execution anchors keep their recorded time (a genuine 0s too), folded and open; and failing
-    Merge Gate evidence (CI Failed, Reviews Changes requested, Branch Conflicts) reflows whole, never clipped or
-    scrolling sideways, dark and light, from 260px past 560px in the one layout."""
+    Merge Gate evidence (CI Rejected, Reviews Changes requested, Branch Conflicts) reflows whole, never clipped or
+    scrolling sideways, dark and light, from 260px past 560px in the one layout; every scene's rail, all stages open,
+    never says Failed / Consensus Reject / Review rejection and shows one spinner per running unit."""
 
     PANES = (260, 280, 320, 480, 559, 560, 561)
+    SWEEP = ("",) + tuple(f"verify-{n}" for n in ("pending", "running", "pass", "disagreement", "failure", "missing", "plain", "fastpath", "blocked", "stale", "legacy", "local"))
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1934,6 +1936,7 @@ class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
             raise unittest.SkipTest(str(exc)) from exc
         cls.clocks: dict[tuple[str, int], dict[str, Any]] = {}
         cls.gate: list[dict[str, Any]] = []
+        cls.sweep: list[dict[str, Any]] = []
         for react in ("shim", "real"):
             httpd, base = mod.media._start_capture_server(mod.media.harness_handler(react))
             page = mod.CdpPipe(chrome, 1400, 1600)
@@ -1943,6 +1946,7 @@ class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
                     cls.clocks[(react, pane)] = mod.run_clocks(page, base, pane)
                 cls.gate += [{**r, "react": react} for theme in ("dark", "light")
                              for r in mod.run_geometry(page, base, theme, (1340, 1560), cls.PANES, "verify-blocked")]
+                cls.sweep += [{**mod.run_sweep(page, base, s, p), "react": react} for s in cls.SWEEP for p in (260, 320, 560)]
             finally:
                 page.close()
                 httpd.shutdown()
@@ -1965,10 +1969,19 @@ class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
         for r in self.gate:
             with self.subTest(react=r["react"], theme=r["theme"], pane=r["pane"]):
                 self.assertEqual((r["rail"]["w"], r["scroll_x"], r["clipped"], r["layout"]), (r["pane"], False, [], None))
-                self.assertEqual([c["text"] for c in r["gate_cells"]], ["CIFailed", "ReviewsChanges requested", "BranchConflicts"])
+                self.assertEqual([c["text"] for c in r["gate_cells"]], ["CIRejected", "ReviewsChanges requested", "BranchConflicts"])
                 self.assertEqual([c["overflow"] for c in r["gate_cells"]], [False] * 3)
                 host = r["rail"]
                 self.assertTrue(all(host["x"] - 0.5 <= c["box"]["x"] and c["box"]["r"] <= host["r"] + 0.5 for c in r["gate_cells"]), r["gate_cells"])
+
+    def test_no_retired_word_and_one_spinner_per_running_unit_in_every_scene(self):
+        self.assertEqual(len(self.sweep), 2 * 3 * len(self.SWEEP))
+        for r in self.sweep:
+            with self.subTest(react=r["react"], scene=r["scene"], pane=r["pane"]):
+                self.assertEqual(r["banned"], [])
+                self.assertEqual([u for u in r["units"] if u[2] != (u[1] == "running")], [])
+                self.assertEqual(r["more"], "View all in dashboard\u2197" if r["scene"] == "verify-local" else None)
+        self.assertTrue(any(u[1] == "running" for r in self.sweep for u in r["units"]))
 
 
 def _git_status(repo: Path) -> list[str]:

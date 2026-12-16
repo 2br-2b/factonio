@@ -1,5 +1,5 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
-import type { Disclosure, RailScope } from '../../api/host'
+import type { Disclosure } from '../../api/host'
 import { useState } from '../../api/runtime'
 import { Badge } from '../../components/Badge'
 import type { InboxItemV2, TaxonomyResponse, UnitSummaryV2, WorkstreamDetailResponse, WorkstreamSummaryV2 } from '../../types/api.generated'
@@ -21,8 +21,6 @@ interface SectionProps {
   ctx: PluginContext
   ws: WorkstreamSummaryV2
   items: readonly InboxItemV2[]
-  /** The rail's scope (a framing pointer reveals its stack item there). */
-  scope: RailScope
   taxonomy: TaxonomyResponse | null
   /** The rail's status-keyed open/closed overrides (workstreams, units, stages). */
   open: Disclosure
@@ -45,12 +43,12 @@ function Meta({ ws }: { ws: WorkstreamSummaryV2 }) {
 
 type UnitsProps = SectionProps & { detail: ScreenQuery<WorkstreamDetailResponse>; paused: boolean }
 
-function Units({ ctx, ws, items, scope, taxonomy, open, detail, paused, shown }: UnitsProps) {
+function Units({ ctx, ws, items, taxonomy, open, detail, paused, shown }: UnitsProps) {
   return <ul className="fc2-rws-units">
     {ws.units.map(u => {
       const id = unitId(ws.workstream, u.key)
       const [status, fallback] = unitOpenRule(u)
-      return <UnitRow key={u.key} ctx={ctx} workstream={ws.workstream} unit={u} id={id} detail={detail} paused={paused} item={items.find(i => i.id === u.need?.item_id)} scope={scope}
+      return <UnitRow key={u.key} ctx={ctx} workstream={ws.workstream} unit={u} id={id} detail={detail} paused={paused} item={items.find(i => i.id === u.need?.item_id)}
         taxonomy={taxonomy} open={open.isOpen(id, status, fallback)} onOpen={next => open.set(id, status, fallback, next)} disclosure={open} focus={shown?.id === id ? shown.at : null} />
     })}
   </ul>
@@ -66,7 +64,7 @@ function Body(p: SectionProps) {
   const anyOpen = framing !== null || p.ws.units.some(u => unitOpen(p.open, p.ws.workstream, u))
   const { query, paused } = useWorkstreamDetail(p.ctx, p.ws.workstream, anyOpen)
   return <div className="fc2-rws-body">
-    <FramingRows key="r" ctx={p.ctx} ws={p.ws} items={p.items} scope={p.scope} taxonomy={p.taxonomy} detail={query.data} open={framing} onOpen={setFraming} />
+    <FramingRows key="r" ws={p.ws} items={p.items} taxonomy={p.taxonomy} detail={query.data} open={framing} onOpen={setFraming} />
     {p.ws.units.length > 0 ? <Units key="u" {...p} detail={query} paused={paused} />
       : framingRunning(p.ws) ? null : <p key="e" className="fc2-rws-sum">{noUnitsCopy(p.ws.framing)}</p>}
     <WorkstreamDecisions key="d" ctx={p.ctx} workstream={p.ws.workstream} count={p.ws.human_decision_count} id={domId('wd', p.ws.workstream)} />
