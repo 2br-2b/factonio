@@ -10,6 +10,7 @@ import type { Storage } from './harness'
 import { byAttr, env, find, findAll, fire, get, hasCls, keydown, makeStorage, mountArea, normText, servedSpines, tick } from './harness'
 
 const { STYLES } = await import('../styles/styles')
+const { framingSettled, stepWord } = await import('../views/rail/FramingRows')
 
 type Rec = Record<string, unknown>
 type Opts = UseQueryOptions<unknown>
@@ -636,12 +637,13 @@ describe('Define and Design rows', () => {
       const li = get(spine(tree), n => n.type === 'li' && n.props['data-stage'] === 'define')
       const g = get(li, n => n.props['data-glyph'] !== undefined)
       expect([li.props['className'], li.props['data-status'], g.props['data-glyph'], get(li, hasCls('fc2-spine-step')).props['data-tone'], g.props['aria-label'], normText(get(li, hasCls('fc2-sp-word')))])
-        .toEqual(['fc2-sp-stage', status, glyph, tone, `Define ${word}`, word])
+        .toEqual(['fc2-sp-stage', status, glyph, tone, `Define ${word}`, word.charAt(0).toUpperCase() + word.slice(1)])
     }
+    expect(stepWord('awaiting')).toBe('Awaiting your approval')
     expect(STYLES).toContain('.fc2-sp-stage:is([data-status="pending"], [data-status="skipped"]) .fc2-sp-name { color: var(--fc2-fg-1); font-weight: 400; }')
   })
 
-  test('a row: label, state word, vendor / model chip (vendor foldable, full title) and the ticking time of a running step, else its wall time', () => {
+  test('a row is one line: label, state word and the ticking time of a running step, else its wall time; no model on the row', () => {
     const steps = [RUNNING[0] ?? {}, STEP('design', 'Design', 'pass', { card_count: 1, wall_seconds: 754, latest: { ...LATEST, card_id: 't_g1', status: 'done', anchor_epoch_ms: null, vendor: null, model_short: 'gpt-6.1' } })]
     // Capture the shared 1s card clock's tick so the clock advances on demand, not in real time.
     const ticks: (() => void)[] = []
@@ -655,11 +657,10 @@ describe('Define and Design rows', () => {
       interval.mockRestore()
     }
     const define = stepRow(tree, 'define')
-    expect([normText(get(define, hasCls('fc2-sp-name'))), get(define, byAttr('data-chip', 'vendor')).props['title'], normText(get(define, hasCls('fc2-chip-vendor')))])
-      .toEqual(['Define running anthropic · opus', 'anthropic · opus', 'anthropic ·'])
+    expect([normText(get(define, hasCls('fc2-sp-name'))), find(define, byAttr('data-chip', 'vendor')), find(define, hasCls('fc2-ln-model'))]).toEqual(['Define Running', null, null])
     expect([normText(get(define, hasCls('fc2-sp-time'))), get(define, hasCls('fc2-timer')).props['data-live']]).toEqual(['1m 15s', 'true'])
     const design = stepRow(tree, 'design')
-    expect([normText(design), find(design, hasCls('fc2-chip-vendor')), get(design, hasCls('fc2-timer')).props['data-live']]).toEqual(['Design done gpt-6.1 12m 34s', null, 'false'])
+    expect([normText(design), find(design, byAttr('data-chip', 'vendor')), get(design, hasCls('fc2-timer')).props['data-live']]).toEqual(['Design Done 12m 34s', null, 'false'])
     // The old line and running row are gone; nothing reads the workstream detail while every row is closed.
     expect([find(section(tree, 'alpha'), hasCls('fc2-frame')), find(section(tree, 'alpha'), byAttr('aria-label', 'Framing in progress')), detailReads()]).toEqual([null, null, 0])
     // The clock advances 5s: the running Define ticks to exactly 1m 20s; Design's wall time stays put.
@@ -667,6 +668,16 @@ describe('Define and Design rows', () => {
     for (const t of ticks) t()
     tree = m.render()
     expect([ticks.length, normText(get(stepRow(tree, 'define'), hasCls('fc2-sp-time'))), normText(get(stepRow(tree, 'design'), hasCls('fc2-timer')))]).toEqual([1, '1m 20s', '12m 34s'])
+  })
+
+  test('the model lives in the opened step detail, not on its row', () => {
+    const m = mountRail({ answers: answers(framed(RUNNING), { 'workstream/alpha': undefined }) })
+    const models = (n: unknown) => findAll(n, hasCls('fc2-ln-model')).map(h => normText(h.node))
+    expect([models(stepRow(m.render(), 'define')), find(section(m.render(), 'alpha'), byAttr('aria-label', 'Define detail'))]).toEqual([[], null])
+    toggle(m.render(), 'define')
+    const tree = m.render()
+    expect([models(get(section(tree, 'alpha'), byAttr('aria-label', 'Define detail'))), models(stepRow(tree, 'define')), find(stepRow(tree, 'define'), byAttr('data-chip', 'vendor'))])
+      .toEqual([['opus'], [], null])
   })
 
   test('a row opens in place: its cards (one row from latest until the detail arrives), Arenas, the idle line and its Inspector link', () => {
@@ -710,12 +721,60 @@ describe('Define and Design rows', () => {
     expect([normText(get(far, hasCls('fc2-rws-need'))), find(far, hasCls('fc2-u-pointer'))]).toEqual(['Approve design Action in dashboard ↗', null])
   })
 
-  test('Decisions is counted when served and subordinate (12px, weight 400, --fc2-fg-2) at workstream level', () => {
-    const summary = (w: Rec) => normText(get(get(section(mountRail({ answers: answers(w) }).render(), 'alpha'), hasCls('fc2-rws-dec')), hasCls('fc2-disc-btn')))
-    expect([summary(framed(RUNNING, { human_decision_count: 7 })), summary(framed(RUNNING, { human_decision_count: 0 })), summary(framed(RUNNING, { human_decision_count: null })), summary(framed(RUNNING))])
-      .toEqual(['Decisions · 7', 'Decisions · 0', 'Decisions', 'Decisions'])
+  test('Decisions is the card foot: counted when served, absent at a served zero, unnumbered when unknown; subordinate (12px, weight 400, --fc2-fg-2)', () => {
+    const body = (w: Rec) => get(section(mountRail({ answers: answers(w) }).render(), 'alpha'), hasCls('fc2-rws-body'))
+    const summary = (w: Rec) => normText(get(get(body(w), hasCls('fc2-rws-dec')), hasCls('fc2-disc-btn')))
+    expect([summary(framed(RUNNING, { human_decision_count: 7 })), summary(framed(RUNNING, { human_decision_count: null })), summary(framed(RUNNING))])
+      .toEqual(['Decisions · 7', 'Decisions', 'Decisions'])
+    // A known zero: no Decisions row and no hairline (the rule is the foot's own top border).
+    expect([find(body(framed(RUNNING, { human_decision_count: 0 })), hasCls('fc2-rws-dec')), find(body(framed(RUNNING, { human_decision_count: 0 })), byAttr('data-note', 'decisions'))]).toEqual([null, null])
+    // The foot is the body's last child, after the steps and units.
+    const kids = ([] as unknown[]).concat(body(framed(RUNNING, { human_decision_count: 2 })).props['children']).flat(3).filter(Boolean) as { props: Rec }[]
+    expect(kids.at(-1)?.props['className']).toBe('fc2-rws-dec')
     expect(STYLES).toContain('.fc2-rws-dec .fc2-disc-btn { color: var(--fc2-fg-2); font-weight: 400; }')
     expect(STYLES).toMatch(/\n\.fc2-rws-dec \{[^}]*font-size: var\(--fc2-t12\)/)
+  })
+
+  test('settled Define and Design: one compact line of two controls (a skipped step says so); one opens at a time in place; Escape closes it', () => {
+    const steps = [STEP('define', 'Define', 'pass', { card_count: 1, wall_seconds: 754 }), STEP('design', 'Design', 'skipped')]
+    expect([framingSettled(steps as never), framingSettled([steps[0], STEP('design', 'Design', 'pending')] as never), framingSettled([steps[0]] as never)]).toEqual([true, false, false])
+    const m = mountRail({ answers: answers(framed(steps)) })
+    const pair = () => get(section(m.render(), 'alpha'), hasCls('fc2-sp--pair'))
+    expect(findAll(pair(), isRow('define')).length + findAll(pair(), isRow('design')).length).toBe(2)
+    // Label then glyph by CSS order; a passed step is its label, a skipped step also says Skipped; no clocks, chips or chevrons.
+    expect(['define', 'design'].map(ph => normText(get(pair(), isRow(ph))))).toEqual(['Define', 'Design Skipped'])
+    expect([find(pair(), hasCls('fc2-sp-time')), find(pair(), hasCls('fc2-chip-vendor')), find(pair(), hasCls('fc2-chev'))]).toEqual([null, null, null])
+    expect(get(get(pair(), isRow('define')), n => n.props['data-glyph'] !== undefined).props['aria-label']).toBe('Define done')
+    // Opening Design shows its skipped explanation and dashboard link under the whole line, without opening Define.
+    fire(find(pair(), isRow('design')))
+    let alpha = section(m.render(), 'alpha')
+    const peek = get(alpha, byAttr('aria-label', 'Design detail'))
+    expect([get(pair(), isRow('design')).props['aria-expanded'], get(pair(), isRow('design')).props['aria-controls'], get(pair(), isRow('define')).props['aria-expanded'], find(alpha, byAttr('aria-label', 'Define detail'))])
+      .toEqual(['true', peek.props['id'], 'false', null])
+    expect([normText(get(peek, n => n.type === 'a')), env.navigations]).toEqual(['Design in dashboard ↗', []])
+    expect(normText(peek)).toContain('Skipped')
+    // One at a time: Define replaces Design; Escape closes it.
+    fire(find(pair(), isRow('define')))
+    alpha = section(m.render(), 'alpha')
+    expect([find(alpha, byAttr('aria-label', 'Design detail')), find(alpha, byAttr('aria-label', 'Define detail')) !== null]).toEqual([null, true])
+    expect(keydown(get(alpha, byAttr('aria-label', 'Define detail')), 'Escape')).toEqual({ stopped: true, prevented: true })
+    expect([get(pair(), isRow('define')).props['aria-expanded'], find(section(m.render(), 'alpha'), byAttr('role', 'group'))]).toEqual(['false', null])
+    // Any live step keeps the full rows (no pair): pending, running, awaiting, warn, fail.
+    for (const live of ['pending', 'running', 'awaiting', 'warn', 'fail']) {
+      const tree = mountRail({ answers: answers(framed([steps[0] ?? {}, STEP('design', 'Design', live)])) }).render()
+      expect([live, find(section(tree, 'alpha'), hasCls('fc2-sp--pair')), findAll(spine(tree), n => n.props['data-action'] === 'framing-step').length]).toEqual([live, null, 2])
+    }
+  })
+
+  test('Quick with both steps skipped omits the pair and keeps the Quick cue; Standard with both skipped keeps it', () => {
+    const skipped = [STEP('define', 'Define', 'skipped'), STEP('design', 'Design', 'skipped')]
+    const quick = section(mountRail({ answers: answers(framed(skipped, { mode: 'quick' })) }).render(), 'alpha')
+    expect([find(quick, byAttr('data-action', 'framing-step')), normText(get(quick, hasCls('fc2-rws-mode')))]).toEqual([null, '· Quick'])
+    const standard = section(mountRail({ answers: answers(framed(skipped)) }).render(), 'alpha')
+    expect([findAll(standard, byAttr('data-action', 'framing-step')).length, find(standard, hasCls('fc2-rws-mode'))]).toEqual([2, null])
+    // A Quick workstream with a live step keeps its rows.
+    const live = section(mountRail({ answers: answers(framed([STEP('define', 'Define', 'skipped'), STEP('design', 'Design', 'running')], { mode: 'quick' })) }).render(), 'alpha')
+    expect(findAll(live, byAttr('data-action', 'framing-step')).length).toBe(2)
   })
 
   test('Unit 5 styles add no motion of their own; reduced motion and a paused renderer zero every transition; the sticky bar is gone', () => {

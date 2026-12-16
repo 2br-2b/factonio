@@ -171,7 +171,7 @@ SIDEBAR_HTML = f"""<!doctype html>
   </div>
   <script type="module">
     import {{ __mount }} from 'react';
-    import {{ bootPlugin, interventionScene, laneScene, markDoneScene, qaOverflow, railFault, verifyScene, RAIL_GLOBAL_INBOX, RAIL_ITEMS_OPEN, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
+    import {{ bootPlugin, cardsScene, interventionScene, laneScene, markDoneScene, qaOverflow, railFault, verifyScene, RAIL_GLOBAL_INBOX, RAIL_ITEMS_OPEN, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
 
     // Global reads of this scene: 4 need you across chats (3 here), with the real inbox-kind labels.
     window.__fcV2Scene = (route, query) => {{
@@ -185,6 +185,7 @@ SIDEBAR_HTML = f"""<!doctype html>
     // `?scene=calm|blocking` serves inbox lanes (calm: five maintenance items and nothing blocking, so no warn tone and
     // no hold control; blocking: the blockers, one hold control in the sidebar, then the same five);
     // `?scene=verify-<name>` serves one Workstream whose Unit opens on its verification state (`verifyScene`);
+    // `?scene=cards` serves the Workstream and Unit card states the default sidebar never shows together (`cardsScene`);
     // `?scene=decision|recovery|recovery-cleared|long|missing` serves intervention cards, opened in the stack
     // (`interventionScene`; `&check=present|unavailable` on `recovery`);
     // `?scene=mark-done` advertises `workstream_done`: the workstream menu offers `Mark Done`, whose POST succeeds, or
@@ -195,7 +196,8 @@ SIDEBAR_HTML = f"""<!doctype html>
     const verify = verifyScene(qs.get('scene'));
     const cards = interventionScene(qs.get('scene'), 'sidebar', qs.get('check') ?? undefined);
     const markDone = markDoneScene(qs.get('scene'), qs.get('refuse') === '1');
-    const lanes = verify?.answer ?? cards?.answer ?? markDone?.answer ?? laneScene(qs.get('scene'), 'sidebar');
+    const qaCards = cardsScene(qs.get('scene'));
+    const lanes = verify?.answer ?? cards?.answer ?? markDone?.answer ?? qaCards?.answer ?? laneScene(qs.get('scene'), 'sidebar');
     if (lanes) {{
       const base = window.__fcV2Scene;
       window.__fcV2Scene = (route, query) => lanes(route, query) ?? base(route, query);
@@ -208,7 +210,7 @@ SIDEBAR_HTML = f"""<!doctype html>
     const {{ regs }} = await bootPlugin((path) => {{
       if (path.startsWith('/workstreams/') && path.endsWith('/archive')) return {{ ok: true, archived: true, archived_count: 0 }};
       return markDone?.rest(path) ?? {{}};
-    }}, verify?.stored ?? cards?.stored ?? {{ 'rail.disclosure': RAIL_OPEN, 'rail.items': RAIL_ITEMS_OPEN }});
+    }}, verify?.stored ?? cards?.stored ?? qaCards?.stored ?? {{ 'rail.disclosure': RAIL_OPEN, 'rail.items': RAIL_ITEMS_OPEN }});
 
     const paneW = Number(qs.get('pane'));
     if ([260, 280, 320, 344, 480, 560].includes(paneW)) document.documentElement.style.setProperty('--hd-pane-w', `${{paneW}}px`);
@@ -269,17 +271,19 @@ RAIL_LAYOUT_HTML = f"""<!doctype html>
     import {{ __mount }} from 'react';
     import {{ bootPlugin, railInbox, railList, railUnit, railWs, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
 
-    // Running headers (short, the Code Check `0/1` case, no units, long) beside the other statuses with the same titles.
+    // Running headers (short, the Code Check `0/1` case, no units, long; each with served running work) beside the
+    // other statuses with the same titles; the attention header's running card shows that its tone glyph wins.
     const LONG = 'Token-bucket rate limiting for /v1/events with Retry-After headers';
     const q = (k) => railUnit(k, `Unit ${{k}}`, 'queued', ['pending', 'pending', 'pending', 'pending']);
     const m = (k) => railUnit(k, `Unit ${{k}}`, 'merged', ['pass', 'pass', 'pass', 'pass']);
+    const running = {{ running_count: 1 }};
     const list = railList('session', [
-      railWs('run-short', 'Rail', 'in_progress', [q('a')]),
-      railWs('run-badge', 'Fix Workstream badge', 'in_progress', [q('b')]),
-      railWs('run-nounits', 'Assisted evidence drafting', 'in_progress', [], {{ planned_units: null }}),
-      railWs('run-long', LONG, 'in_progress', [m('c'), m('d'), m('e'), q('f')]),
+      railWs('run-short', 'Rail', 'in_progress', [q('a')], running),
+      railWs('run-badge', 'Fix Workstream badge', 'in_progress', [q('b')], running),
+      railWs('run-nounits', 'Assisted evidence drafting', 'in_progress', [], {{ planned_units: null, ...running }}),
+      railWs('run-long', LONG, 'in_progress', [m('c'), m('d'), m('e'), q('f')], running),
       railWs('wait-badge', 'Fix Workstream badge', 'waiting', [q('g')], {{ status_reason: 'Between units' }}),
-      railWs('attn-long', LONG, 'attention', [q('h')]),
+      railWs('attn-long', LONG, 'attention', [q('h')], running),
       railWs('done-badge', 'Fix Workstream badge', 'done', [m('i')]),
     ]);
     window.__fcV2Scene = (route, query) => {{

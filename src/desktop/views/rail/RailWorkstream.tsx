@@ -1,7 +1,7 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import type { Disclosure } from '../../api/host'
 import { useState } from '../../api/runtime'
-import { Badge } from '../../components/Badge'
+import { Badge, TONE_GLYPH } from '../../components/Badge'
 import type { InboxItemV2, TaxonomyResponse, UnitSummaryV2, WorkstreamDetailResponse, WorkstreamSummaryV2 } from '../../types/api.generated'
 import type { ScreenQuery } from '../../components/ScreenState'
 import { WorkstreamDecisions } from './Decisions'
@@ -30,14 +30,21 @@ interface SectionProps {
 /** Whether `u` is open: its default from served `activity`, unless an override made at that activity applies. */
 const unitOpen = (open: Disclosure, workstream: string, u: UnitSummaryV2) => open.isOpen(unitId(workstream, u.key), ...unitOpenRule(u))
 
-/** The row under the title: the served status and served reason (`Waiting · Between units`; the stock spinner while
- * served `in_progress`) and, at its end, `x/y` units done (omitted with no units), open or collapsed. */
-function Meta({ ws }: { ws: WorkstreamSummaryV2 }) {
+/** Served running work: a running card, unit or Define / Design step. */
+const isRunning = (ws: WorkstreamSummaryV2) => ws.running_count > 0 || ws.units.some(u => u.state === 'running') || framingRunning(ws)
+
+/** The row under the title, open or collapsed: the served status (its tone glyph in the gutter under the chevron) and
+ * served reason, `· Quick` for a served Quick workstream, then `Units x/y` done at its end (omitted with no units). A
+ * collapsed workstream with running work and no tone glyph shows the one stock spinner there; open, its running phase
+ * or unit carries it. */
+function Meta({ ws, open }: { ws: WorkstreamSummaryV2; open: boolean }) {
   const total = ws.planned_units ?? ws.units.length
   const reason = typeof ws.status_reason === 'string' && ws.status_reason.trim() !== '' ? ws.status_reason : null
+  const glyph = TONE_GLYPH[ws.tone] ?? (!open && isRunning(ws) ? 'spin' : null)
   return <div className="fc2-rws-meta">
-    <Badge key="s" tone={ws.tone} glyph={ws.status === 'in_progress' ? 'spin' : undefined}>{reason === null ? ws.status_label : `${ws.status_label} \u00b7 ${reason}`}</Badge>
-    {total === 0 ? null : <span key="n" className="fc2-rws-count" aria-label={`${ws.done_units} of ${total} units done`}>{`${ws.done_units}/${total}`}</span>}
+    <Badge key="s" tone={ws.tone} glyph={glyph}>{reason === null ? ws.status_label : `${ws.status_label} \u00b7 ${reason}`}</Badge>
+    {ws.mode === 'quick' ? <span key="q" className="fc2-rws-mode">{'\u00b7 Quick'}</span> : null}
+    {total === 0 ? null : <span key="n" className="fc2-rws-count" aria-label={`${ws.done_units} of ${total} units done`}>{'Units '}<b>{`${ws.done_units}/${total}`}</b></span>}
   </div>
 }
 
@@ -71,24 +78,26 @@ function Body(p: SectionProps) {
   </div>
 }
 
-/** A workstream: an open surface under its upper rule. A title row (the collapsible title, open by default until served
- * `done`; a manual choice, or a `Show unit`, holds while its served status does; then the menu), the status row, its
- * framing and its unit cards. */
+/** A workstream card: its head plate (the collapsible title, open by default until served `done`; a manual choice, or
+ * a `Show unit`, holds while its served status does; the menu; the status row) over its paper body (framing, unit
+ * cards, the Decisions foot). */
 export function RailWorkstream(p: SectionProps) {
   const [status, fallback] = workstreamOpenRule(p.ws)
   const open = p.open.isOpen(p.ws.workstream, status, fallback)
   const setOpen = (next: boolean) => p.open.set(p.ws.workstream, status, fallback, next)
   return <section className="fc2-rws" data-ws={p.ws.workstream} data-status={p.ws.status}>
-    <div key="h" className="fc2-rws-head">
-      <h3 key="t" className="fc2-rws-title">
-        <button type="button" className="fc2-rws-toggle" data-action="toggle-ws" aria-expanded={open ? 'true' : 'false'} onClick={() => setOpen(!open)}>
-          {CHEVRON}
-          <span key="t" className="fc2-rws-name">{p.ws.title}</span>
-        </button>
-      </h3>
-      <WorkstreamMenu key="m" ctx={p.ctx} ws={p.ws} />
+    <div key="c" className="fc2-rws-cap">
+      <div key="h" className="fc2-rws-head">
+        <h3 key="t" className="fc2-rws-title">
+          <button type="button" className="fc2-rws-toggle" data-action="toggle-ws" aria-expanded={open ? 'true' : 'false'} onClick={() => setOpen(!open)}>
+            {CHEVRON}
+            <span key="t" className="fc2-rws-name">{p.ws.title}</span>
+          </button>
+        </h3>
+        <WorkstreamMenu key="m" ctx={p.ctx} ws={p.ws} />
+      </div>
+      <Meta key="s" ws={p.ws} open={open} />
     </div>
-    <Meta key="s" ws={p.ws} />
     {open ? <Body key="b" {...p} /> : null}
   </section>
 }

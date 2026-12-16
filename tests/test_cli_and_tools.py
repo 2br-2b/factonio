@@ -1598,9 +1598,9 @@ class TestRailHeaderLayoutInChromium(unittest.TestCase):
                 self.assertLessEqual(name["right"], menu["left"])
                 self.assertEqual(menu["top"], head["top"])  # the menu ends the title row
                 self.assertLessEqual(menu["right"], r["rail"]["right"])  # never pushed out of the pane
-                if count:
-                    self.assertEqual((count["top"], count["bottom"]), (badge["top"], badge["bottom"]))
-                    self.assertLess(badge["right"], count["left"])
+                if count:  # at the row's end; a narrow pane in a wide font wraps it whole onto its own line under the words
+                    same = (count["top"], count["bottom"]) == (badge["top"], badge["bottom"]) and badge["right"] < count["left"]
+                    self.assertTrue(same or (r["pane"] < 320 and count["top"] >= badge["bottom"]), (badge, count))
                     self.assertLessEqual(count["right"], menu["right"])
 
     def test_every_menu_and_count_share_one_right_edge(self):
@@ -1627,12 +1627,12 @@ class TestRailHeaderLayoutInChromium(unittest.TestCase):
         wrapped = {(r["font"], r["pane"]) for r in self.rows if r["ws"] == "run-long" and r["name"]["bottom"] - r["name"]["top"] > 20}
         self.assertLessEqual({(f, p) for f in ("host", "Arial") for p in (260, 280, 320, 344)}, wrapped)  # wide panes may fit it
 
-    def test_each_status_reads_its_words_after_one_leading_glyph_and_only_in_progress_spins(self):
+    def test_each_status_reads_its_words_after_one_leading_glyph_and_only_collapsed_running_work_spins_open_children_do(self):
         spin, x, dot = ([[g, "true", True]] for g in ("spinner", "x", "dot"))
         want = {"run-short": spin, "run-badge": spin, "run-nounits": spin, "run-long": spin, "wait-badge": [], "attn-long": x, "done-badge": dot}
         words = {"in_progress": "In progress", "waiting": "Waiting · Between units", "attention": "Attention", "done": "Done"}
-        self.assertEqual({(r["ws"], json.dumps(r["spinners"]), r["badgeText"], r["nameText"] == r["toggleText"]) for r in self.rows},
-                         {(r["ws"], json.dumps(want[r["ws"]]), words[r["status"]], True) for r in self.rows})
+        self.assertEqual({(r["ws"], r["expanded"], json.dumps(r["spinners"]), r["badgeText"], r["nameText"] == r["toggleText"]) for r in self.rows},
+                         {(r["ws"], r["expanded"], json.dumps([] if want[r["ws"]] == spin and r["expanded"] == "true" else want[r["ws"]]), words[r["status"]], True) for r in self.rows})
 
     def test_a_served_status_never_squeezes_the_title(self):
         # Same title, any status: the title row is identical, so a reason or a spinner never takes width from it.
@@ -1884,7 +1884,7 @@ class TestRailOneColumnGeometryInChromium(unittest.TestCase):
 
     PANES = (260, 280, 320, 480, 559, 560, 561, 600)
     # A short viewport scrolls the rail vertically (its scrollbar narrows the content box); a tall one does not.
-    VIEWPORTS = ((1000, 700), (1340, 1560), (1600, 1000))
+    VIEWPORTS = ((1000, 560), (1340, 1560), (1600, 1000))
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1906,7 +1906,7 @@ class TestRailOneColumnGeometryInChromium(unittest.TestCase):
     def test_every_theme_viewport_and_pane_was_measured_and_the_short_viewport_scrolls(self):
         self.assertEqual({(r["theme"], tuple(r["viewport"]), r["pane"]) for r in self.rows},
                          {(t, v, p) for t in ("dark", "light") for v in self.VIEWPORTS for p in self.PANES})
-        self.assertTrue(all(r["scroll_y"] for r in self.rows if r["viewport"] == [1000, 700] and r["pane"] >= 559))
+        self.assertTrue(all(r["scroll_y"] for r in self.rows if r["viewport"] == [1000, 560] and r["pane"] >= 559))
 
     def test_the_rail_is_exactly_the_pane_and_nothing_clips_or_scrolls_sideways(self):
         for r in self.rows:

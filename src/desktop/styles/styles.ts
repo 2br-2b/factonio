@@ -596,9 +596,10 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 /* Green only for passed or done: links, running timers and the spinner are neutral in the rail (a host info colour
    still applies; the accent never stands in for it). */
 .fc2-rail { --fc2-info: var(--ui-info, var(--fc2-fg-1)); }
-/* Level shapes (owner-approved Unit cards): neutral base-mix edges, rules and focus; each unit a card tinted 2% accent
-   and its stages a tray tinted 4% over the sidebar background. Both tints are constant, never a status. */
+/* Level shapes (owner-approved Workstream and Unit cards): neutral base-mix edges, rules, focus and head plate over
+   paper (the sidebar background). Only a head carries a status fill; bodies and stage trays stay paper. */
 .fc2-rail { --fc2-focus: var(--ui-base, var(--fc2-fg-0)); --fc2-edge: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 23%, transparent); --fc2-rail-bg: var(--ui-bg-sidebar, var(--ui-chat-surface-background)); }
+.fc2-rail { --fc2-ws-edge: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 30%, var(--fc2-rail-bg)); --fc2-ws-head: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 8%, var(--fc2-rail-bg)); --fc2-ws-mark: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 65%, var(--fc2-rail-bg)); --fc2-hair: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 14%, transparent); }
 /* Rail words in a served tone read at AA on the light and dark hosts: about half tone, half text. */
 .fc2-rail .fc2-badge, .fc2-rail .fc2-seg-n[data-need="true"] { color: color-mix(in srgb, var(--fc2-tone) 53%, var(--fc2-fg-0)); }
 .fc2-rail .fc2-seg-n[data-need="true"] { --fc2-tone: var(--fc2-warn); }
@@ -611,7 +612,9 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-rail-calm[data-note="needs"] { margin-bottom: 4px; padding: 2px 12px; font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-rail-more { margin: 4px 8px; }
 .fc2-rail .fc2-state { padding: 24px 12px; }
-.fc2-needs { position: sticky; top: var(--fc2-head-h, 0px); z-index: 1; max-height: calc(var(--fc2-rail-h, 100vh) / 2); overflow-y: auto; overscroll-behavior: contain; margin: 0 0 7px; padding: 4px; border: 1px solid color-mix(in srgb, var(--fc2-warn) 40%, transparent); border-radius: var(--fc2-r3); background: color-mix(in srgb, var(--fc2-warn) 8%, var(--fc2-rail-bg)); box-shadow: 0 0 0 7px var(--fc2-rail-bg); }
+/* Pinned, it masks what scrolls under it: a 7px rail-coloured ring, its rounded corners squared off by four sideways
+   copies so no card outline or head peeks out under its corners. */
+.fc2-needs { position: sticky; top: var(--fc2-head-h, 0px); z-index: 1; max-height: calc(var(--fc2-rail-h, 100vh) / 2); overflow-y: auto; overscroll-behavior: contain; margin: 0 0 7px; padding: 4px; border: 1px solid color-mix(in srgb, var(--fc2-warn) 40%, transparent); border-radius: var(--fc2-r3); background: color-mix(in srgb, var(--fc2-warn) 8%, var(--fc2-rail-bg)); box-shadow: 0 0 0 7px var(--fc2-rail-bg), -9px 0 0 7px var(--fc2-rail-bg), 9px 0 0 7px var(--fc2-rail-bg), -15px 0 0 7px var(--fc2-rail-bg), 15px 0 0 7px var(--fc2-rail-bg); }
 .fc2-rail-list :not(.fc2-needs, .fc2-needs *) { scroll-margin-top: calc(var(--fc2-head-h, 0px) + var(--fc2-needs-h, 0px) + 7px); }
 .fc2-needs-h { margin: 0; padding: 4px 8px 2px; color: color-mix(in srgb, var(--fc2-warn) 48%, var(--fc2-fg-0)); font-size: var(--fc2-t12); font-weight: 600; line-height: 16px; }
 .fc2-rail-head > .fc2-nav-link { margin-left: auto; flex: none; }
@@ -668,18 +671,30 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 /* Maintenance · N: the Being handled disclosure, one step quieter. */
 .fc2-handled[data-lane="maintenance"] .fc2-disc-btn { color: var(--fc2-fg-2); font-weight: 500; }
 .fc2-item[data-lane="maintenance"] .fc2-item-title { font-weight: 500; color: var(--fc2-fg-1); }
-.fc2-rws { margin-top: 14px; padding-top: 4px; border-top: 2px solid color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 36%, transparent); }
+/* A workstream card: a 10px outline spending 4px of the rail gutter (unit cards keep their width), 14px of clear rail
+   between cards, then a head plate with a neutral start mark over a paper body. */
+.fc2-rws { margin: 14px -4px 0; border: 1px solid var(--fc2-ws-edge); border-radius: var(--fc2-r3); }
+.fc2-rws-cap { position: relative; padding: 5px 5px 7px 4px; border-radius: 9px 9px 0 0; background: var(--fc2-ws-head); }
+.fc2-rws-cap:last-child { padding-block: 2px 5px; border-radius: 9px; }
+.fc2-rws-cap::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 4px; border-radius: 0 3px 3px 0; background: var(--fc2-ws-mark); }
+/* The head carries the served status (never derived): needs_you amber, attention red, done a quiet green; light / dark. */
+.fc2-rws[data-status="needs_you"] > .fc2-rws-cap { background: light-dark(color-mix(in srgb, var(--fc2-warn) 11%, var(--fc2-ws-head)), color-mix(in srgb, var(--fc2-warn) 14%, var(--fc2-ws-head))); }
+.fc2-rws[data-status="attention"] > .fc2-rws-cap { background: light-dark(color-mix(in srgb, var(--fc2-bad) 6%, var(--fc2-ws-head)), color-mix(in srgb, var(--fc2-bad) 10%, var(--fc2-ws-head))); }
+.fc2-rws[data-status="done"] > .fc2-rws-cap { background: light-dark(color-mix(in srgb, var(--fc2-ok) 5%, var(--fc2-ws-head)), color-mix(in srgb, var(--fc2-ok) 6%, var(--fc2-ws-head))); }
 .fc2-rws-head { display: flex; align-items: flex-start; gap: 2px; }
-.fc2-rws-title { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--fc2-t15); }
-.fc2-rws-toggle { display: flex; align-items: flex-start; gap: 6px; width: 100%; min-height: 28px; padding: 4px; border: 0; border-radius: var(--fc2-r2); background: none; color: var(--fc2-fg-0); font: inherit; font-weight: 600; line-height: 20px; text-align: left; cursor: pointer; }
+.fc2-rws-title { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 16px; }
+.fc2-rws-toggle { display: flex; align-items: flex-start; gap: 6px; width: 100%; min-height: 28px; padding: 4px 4px 4px 6px; border: 0; border-radius: var(--fc2-r2); background: none; color: var(--fc2-fg-0); font: inherit; font-weight: 700; line-height: 21px; letter-spacing: -.25px; text-align: left; cursor: pointer; }
 .fc2-rws-toggle:hover { background: var(--fc2-bg-2); }
-.fc2-rws-toggle > .fc2-chev { margin-top: 3px; color: var(--fc2-fg-2); }
+.fc2-rws-toggle > .fc2-chev { margin-top: 4px; color: var(--fc2-fg-2); }
 .fc2-rws-name { min-width: 0; overflow-wrap: anywhere; }
-/* The served status · reason (a flat word; the stock spinner while served in_progress) under the title and x/y units
-   done at the end, open or collapsed; a long reason wraps in its row. */
-.fc2-rws-meta { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 18px; padding: 0 6px 0 24px; color: var(--fc2-fg-1); font-size: var(--fc2-t11); line-height: 16px; font-variant-numeric: tabular-nums; }
-.fc2-rws-meta > .fc2-badge { flex: 0 1 auto; min-width: 0; height: auto; padding: 0; border: 0; background: none; color: color-mix(in srgb, var(--fc2-tone) 53%, var(--fc2-fg-0)); font-weight: 600; white-space: normal; }
-.fc2-rws-count { margin-left: auto; font-weight: 600; }
+/* The served status · reason (a flat word, its tone glyph or a collapsed workstream's one spinner in the gutter under
+   the chevron) and Units x/y at the end, open or collapsed; a long reason wraps in its row. Words on a tinted head mix
+   less tone than the rail's 53% so they stay AA (about 5.6:1 or more) over the amber, red and green plates. */
+.fc2-rws-meta { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; min-height: 18px; padding: 0 5px 0 26px; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 16px; font-variant-numeric: tabular-nums; }
+.fc2-rws-meta > .fc2-badge { flex: 0 1 auto; min-width: 0; height: auto; padding: 0; border: 0; background: none; color: color-mix(in srgb, var(--fc2-tone) 40%, var(--fc2-fg-0)); font-size: inherit; font-weight: 600; white-space: normal; }
+.fc2-rws-meta > .fc2-badge > .fc2-g { position: absolute; left: 7.5px; top: 2.5px; }
+.fc2-rws-count { margin-left: auto; white-space: nowrap; }
+.fc2-rws-count > b { color: var(--fc2-fg-0); font-weight: 600; }
 .fc2-rws-menu-wrap { position: relative; display: flex; flex-direction: column; align-items: flex-end; flex: none; }
 .fc2-rws-menu-wrap:has(> .fc2-rws-confirm) { flex: 1 1 100%; }
 .fc2-rws-menu-btn { min-width: 28px; padding: 1px 4px; color: var(--fc2-fg-2); }
@@ -691,6 +706,8 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-rws-sum { margin: 0; padding: 0 8px 4px 30px; color: var(--fc2-fg-2); font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-frame { display: flex; flex-wrap: wrap; gap: 0 6px; margin: 0; padding: 0 8px 4px 30px; list-style: none; color: var(--fc2-fg-2); font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-frame li + li::before { content: "\\2192"; margin-right: 6px; }
+/* The paper body: unit cards 3px inside the outline (the gutter the card spent), the Decisions foot full width. */
+.fc2-rws-body { padding: 3px 3px 6px; }
 .fc2-rws-units { margin: 0; padding: 0; list-style: none; }
 .fc2-urow { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--fc2-r2); background: none; color: var(--fc2-fg-0); font: inherit; font-size: var(--fc2-t13); text-align: left; cursor: pointer; transition: background-color var(--fc2-dur) var(--fc2-ease); }
 .fc2-urow:hover { background: var(--fc2-bg-2); }
@@ -700,7 +717,14 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 /* Signal Spine (fc2 ROUND 2): a unit is a disclosure row (opens in place) with line 2 under it; the open unit ends in
    its one "Unit in dashboard" link. */
 .fc2-rail { container: fc2rail / inline-size; }
-.fc2-u { margin-top: 7px; padding: 2px 0; border: 1px solid var(--fc2-edge); border-radius: var(--fc2-r2); background: color-mix(in srgb, var(--ui-accent, transparent) 2%, var(--fc2-rail-bg)); }
+.fc2-u { margin-top: 7px; padding: 2px 0; border: 1px solid var(--fc2-edge); border-radius: var(--fc2-r2); background: var(--fc2-rail-bg); }
+/* A unit head (title row and line 2) carries its served activity (never its tone): needs_you amber (the Needs you
+   stack's fill), attention red, merged a quiet green; light / dark. The tray paints paper over the rest. */
+.fc2-u[data-activity="needs_you"] { background: color-mix(in srgb, var(--fc2-warn) 8%, var(--fc2-rail-bg)); }
+.fc2-u[data-activity="attention"] { background: light-dark(color-mix(in srgb, var(--fc2-bad) 5%, var(--fc2-rail-bg)), color-mix(in srgb, var(--fc2-bad) 8%, var(--fc2-rail-bg))); }
+.fc2-u[data-activity="merged"] { background: light-dark(color-mix(in srgb, var(--fc2-ok) 4%, var(--fc2-rail-bg)), color-mix(in srgb, var(--fc2-ok) 5%, var(--fc2-rail-bg))); }
+.fc2-urow-need { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-top: 2px; color: color-mix(in srgb, var(--fc2-warn) 40%, var(--fc2-fg-0)); font-size: var(--fc2-t11); font-weight: 600; line-height: 16px; white-space: nowrap; }
+.fc2-urow-need > .fc2-g { width: 9px; height: 9px; }
 .fc2-urow { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: start; gap: 0 5px; padding: 2px 6px; min-height: 24px; font-weight: 600; }
 .fc2-urow > .fc2-chev { margin-top: 3px; color: var(--fc2-fg-2); }
 .fc2-urow-time { color: var(--fc2-fg-1); }
@@ -718,7 +742,7 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 /* A merged or done unit's completed dot leads its title (the finished Define / Design rows' dot). */
 .fc2-urow-title > .fc2-spine-step { margin-right: 6px; vertical-align: -1px; }
 .fc2-sp-row:focus-visible { outline: 2px solid var(--fc2-focus); outline-offset: -2px; }
-.fc2-u-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 3px 0 -2px; padding: 2px 5px; border-top: 1px solid var(--fc2-edge); border-radius: 0 0 5px 5px; background: color-mix(in srgb, var(--ui-accent, transparent) 4%, var(--fc2-rail-bg)); }
+.fc2-u-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 3px 0 -2px; padding: 2px 5px; border-top: 1px solid var(--fc2-edge); border-radius: 0 0 5px 5px; background: var(--fc2-rail-bg); }
 .fc2-u-body .fc2-sp-row { grid-template-columns: 12px minmax(0, 1fr) 10px; gap: 0 4px; min-height: 24px; padding: 2px 0; font-size: var(--fc2-t11); letter-spacing: -.15px; }
 .fc2-u-body .fc2-sp-row > .fc2-chev { width: 10px; height: 10px; margin-top: 5px; }
 .fc2-u-body .fc2-sp-row[aria-expanded="true"] { background: none; box-shadow: none; }
@@ -733,9 +757,11 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-u-need { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 0 2px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--fc2-warn) 40%, transparent); border-radius: var(--fc2-r2); background: color-mix(in srgb, var(--fc2-warn) 8%, transparent); font-size: var(--fc2-t12); line-height: 16px; }
 .fc2-u-need > p { margin: 0; }
 .fc2-rws-body > .fc2-u-need { margin: 0 8px 6px 30px; }
-/* Flush with the unit rows: the toggle chevron 6px in (2px + the button's 4px), as a unit row's inside its card; rows at 16px. */
-.fc2-rws-dec { padding: 2px 8px 4px 2px; font-size: var(--fc2-t12); }
-.fc2-rws-dec .fc2-disc-body { padding-left: 14px; }
+/* The card's foot under a full-width hairline; its chevron flush with the unit rows' (6px + the button's 4px, as 3px +
+   a unit's 1px outline + its row's 6px); rows at 16px. */
+.fc2-rws-dec { margin: 6px -3px -6px; padding: 1px 3px 2px 6px; border-top: 1px solid var(--fc2-hair); font-size: var(--fc2-t12); }
+.fc2-rws-dec .fc2-disc-btn { width: 100%; min-height: 26px; }
+.fc2-rws-dec .fc2-disc-body { padding: 0 0 4px 14px; }
 .fc2-rws-dec .fc2-decisions { margin: 0; padding: 0; list-style: none; }
 .fc2-sp { margin: 0; padding: 0; list-style: none; }
 .fc2-sp-stage { position: relative; }
@@ -814,12 +840,12 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
   .fc2-sp-cells { column-gap: 6px; }
   .fc2-sp-cells[data-stage="merge_gate"] { column-gap: 6px; font-size: var(--fc2-t11); }
 }
-@media (forced-colors: active) { :is(.fc2-u-need, .fc2-u, .fc2-u-body, .fc2-rws) { border-color: CanvasText; } .fc2-sp-stage:not(:last-child)::before { background: CanvasText; } }
+@media (forced-colors: active) { :is(.fc2-u-need, .fc2-u, .fc2-u-body, .fc2-rws, .fc2-rws-dec) { border-color: CanvasText; } :is(.fc2-sp-stage:not(:last-child), .fc2-rws-cap)::before { background: CanvasText; } }
 .fc2-rail-empty { display: flex; flex-direction: column; gap: 12px; margin: 8px; padding: 28px 16px; }
 .fc2-rail-empty .fc2-help { margin: 4px 0 0; }
 
 /* == fc2:rail-framing == Define and Design as a two-row Signal Spine (the unit stage-row geometry, reused). */
-.fc2-sp--framing { padding: 0 0 2px 6px; }
+.fc2-sp--framing { padding: 0 0 0 6px; }
 /* The chip follows the state word while it fits and drops to a second line when it does not; glyph, time and
    chevron stay on the first line either way. */
 .fc2-sp--framing .fc2-sp-row { grid-template-columns: 11px minmax(0, 1fr) auto 14px; align-content: center; align-items: start; padding-block: 2px; }
@@ -828,11 +854,19 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 .fc2-sp--framing .fc2-sp-row > .fc2-sp-time { min-width: 7.5ch; line-height: 20px; text-align: right; }
 .fc2-sp--framing .fc2-sp-row > .fc2-chev { margin-top: 3px; }
 .fc2-sp--framing .fc2-sp-name { flex-wrap: wrap; gap: 0 6px; }
-.fc2-sp--framing .fc2-sp-name .fc2-chip { margin: 0 0 2px; }
 .fc2-sp-word { color: var(--fc2-fg-1); font-size: var(--fc2-t12); font-weight: 400; white-space: nowrap; }
-/* vendor · model: the vendor half folds away in a narrow sidebar; the full text stays in the chip's title. */
+/* Settled Define and Design: one line of two controls (label, then its glyph; a skipped step says so), the opened
+   step's detail under the whole line. */
+.fc2-sp--pair { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 0 0 2px 3px; }
+.fc2-sp--pair .fc2-sp-stage:not(:last-child)::before { content: none; }
+.fc2-sp--pair .fc2-sp-row { display: inline-flex; align-items: center; gap: 5px; width: auto; min-height: 26px; padding: 3px 4px; font-size: var(--fc2-t12); line-height: 16px; }
+.fc2-sp--pair .fc2-sp-row > .fc2-spine-step { order: 1; height: 16px; }
+.fc2-sp--pair .fc2-sp-row > .fc2-sp-word { order: 2; }
+.fc2-sp--pair .fc2-sp-name { display: inline; color: var(--fc2-fg-1); font-weight: 500; line-height: 16px; text-decoration: underline; text-decoration-color: var(--fc2-edge); text-underline-offset: 3px; }
+.fc2-sp--pair .fc2-sp-row[aria-expanded="true"] { background: none; box-shadow: none; }
+.fc2-sp--pair .fc2-sp-row[aria-expanded="true"] > .fc2-sp-name { color: var(--fc2-fg-0); text-decoration-color: currentColor; }
+/* vendor · model: the full text stays in the chip's title. */
 .fc2-chip-vendor { white-space: pre; }
-@container fc2rail (max-width: 399px) { .fc2-sp--framing .fc2-chip-vendor { display: none; } }
 /* Decisions: subordinate to the Define and Design rows and to the workstream chevron. */
 .fc2-rws-dec .fc2-disc-btn { color: var(--fc2-fg-2); font-weight: 400; }
 

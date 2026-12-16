@@ -3,7 +3,6 @@ import { useCardClock } from '../../api/clock'
 import { openExternalUrl, useFocusWhen } from '../../api/host'
 import type { Disclosure } from '../../api/host'
 import { PAGE_TABS, resolveTab, useRoute } from '../../api/routes'
-import { Badge } from '../../components/Badge'
 import { Glyph } from '../../components/Glyph'
 import type { ScreenQuery } from '../../components/ScreenState'
 import { ScreenState } from '../../components/ScreenState'
@@ -31,7 +30,8 @@ function UnitTime({ unit }: { unit: TimedUnit }) {
   return <span className="fc2-urow-time" title="Active time">{text}</span>
 }
 
-/** Running: the spinner and the served live active time; a served need: `Needs you`; else nothing. */
+/** Running: the spinner and the served live active time; a served need: a flat `◆ Needs you` (the amber head is the
+ * chip); else nothing. */
 function RightSlot({ unit }: { unit: UnitSummaryV2 }) {
   if (unit.state === 'running') {
     return <span className="fc2-urow-run">
@@ -39,7 +39,7 @@ function RightSlot({ unit }: { unit: UnitSummaryV2 }) {
       {hasTimer(unit) ? <UnitTime key="t" unit={unit} /> : null}
     </span>
   }
-  return unit.need ? <Badge tone="warn">{'Needs you'}</Badge> : null
+  return unit.need ? <span className="fc2-urow-need" data-tone="warn"><Glyph key="g" kind="dia" label={null} />{'Needs you'}</span> : null
 }
 
 /** The change: a forge number as `#<n> ↗` opening its served URL outside the app; a local branch by name, no link. */
@@ -131,7 +131,7 @@ export function UnitRow(p: UnitRowProps) {
   const bodyId = domId('ub', p.workstream, key)
   const shown = inInspector(route, p.workstream, key)
   const live = p.open ? servedUnit(p.detail.data, key) : undefined
-  return <li className="fc2-u" data-unit={key} data-state={p.unit.state} data-open={p.open ? 'true' : 'false'}>
+  return <li className="fc2-u" data-unit={key} data-state={p.unit.state} data-activity={p.unit.activity} data-open={p.open ? 'true' : 'false'}>
     <button key="row" ref={ref} type="button" className="fc2-urow" data-action="toggle-unit" data-unit={key} data-state={p.unit.state}
       aria-expanded={p.open ? 'true' : 'false'} aria-controls={p.open ? bodyId : undefined} onClick={() => p.onOpen(!p.open)}>
       {CHEVRON}

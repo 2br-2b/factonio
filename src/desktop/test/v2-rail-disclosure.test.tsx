@@ -77,8 +77,8 @@ describe('rail disclosure from served status', () => {
 
   test('the header shows the served status_label with the served status_reason; one layout at every width', () => {
     const tree = mountRail(makeStorage()).render()
-    expect(normText(get(section(tree, 'w'), n => n.props['className'] === 'fc2-rws-meta'))).toBe('Waiting · Between units 1/4')
-    expect(normText(get(section(tree, 'p'), n => n.props['className'] === 'fc2-rws-meta'))).toBe('In progress 0/8')
+    expect(normText(get(section(tree, 'w'), n => n.props['className'] === 'fc2-rws-meta'))).toBe('Waiting · Between units Units 1/4')
+    expect(normText(get(section(tree, 'p'), n => n.props['className'] === 'fc2-rws-meta'))).toBe('In progress Units 0/8')
     const rail = get(tree, n => typeof n.props['className'] === 'string' && n.props['className'].includes('fc2-rail') && n.props['className'].includes('fc2-root'))
     expect([rail.props['data-wide'], find(tree, n => n.props['data-layout'] !== undefined)]).toEqual([undefined, null])
   })

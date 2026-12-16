@@ -124,31 +124,68 @@ describe('rail unit header and copy', () => {
     expect(STYLES.match(/^\.fc2-urow-badge[^\n]*--fc2-ok[^\n]*$/gm)).toEqual(['.fc2-urow-badge[data-tone="ok"] { color: color-mix(in srgb, var(--fc2-ok) 53%, var(--fc2-fg-0)); }'])
   })
 
-  test('level shapes: a workstream is a title row (toggle, then menu) over its status row; every unit, open or shut, is one card', () => {
+  test('level shapes: a workstream card is a head plate (title row: toggle, then menu; status row) over its body; every unit, open or shut, is one card keyed by served activity', () => {
     const list = LIST([unit('pr:1', 'Merged', { activity: 'merged' }), unit('pr:2', 'Rejected', { activity: 'attention', tone: 'bad' })])
     const tree = mountRail({ list: { ...list, workstreams: [{ ...ws(list.workstreams[0]?.units ?? []), status: 'waiting', status_label: 'Waiting', status_reason: 'Between units', tone: 'muted' }] } }).render()
-    const head = get(alpha(tree), hasCls('fc2-rws-head'))
     const kids = (n: { props: Record<string, unknown> }) => (Array.isArray(n.props['children']) ? n.props['children'] : [n.props['children']]).filter(Boolean) as { props: Record<string, unknown> }[]
-    // Section order: the title row, then the status row (served words, x/y), then the body; the title row has no status.
-    expect(kids(alpha(tree)).map(k => k.props['className'])).toEqual(['fc2-rws-head', 'fc2-rws-meta', 'fc2-rws-body'])
+    // Section order: the head plate, then the body; the plate holds the title row then the status row (served words, Units x/y).
+    expect([alpha(tree).props['data-status'], kids(alpha(tree)).map(k => k.props['className'])]).toEqual(['waiting', ['fc2-rws-cap', 'fc2-rws-body']])
+    const cap = get(alpha(tree), hasCls('fc2-rws-cap'))
+    expect(kids(cap).map(k => k.props['className'])).toEqual(['fc2-rws-head', 'fc2-rws-meta'])
+    const head = get(cap, hasCls('fc2-rws-head'))
     expect([find(head, hasCls('fc2-rws-meta')), find(head, byAttr('data-action', 'ws-menu')) !== null]).toEqual([null, true])
-    expect(normText(get(alpha(tree), hasCls('fc2-rws-meta')))).toBe('Waiting · Between units 0/2')
-    // Units: shut (merged) and open (attention) are the same card (`.fc2-u`, one rule for both: no open-state surface).
-    expect(findAll(get(alpha(tree), hasCls('fc2-rws-units')), n => n.type === 'li').map(h => [h.node.props['className'], h.node.props['data-unit'], h.node.props['data-open']]))
-      .toEqual([['fc2-u', 'pr:1', 'false'], ['fc2-u', 'pr:2', 'true']])
+    expect(normText(get(cap, hasCls('fc2-rws-meta')))).toBe('Waiting · Between units Units 0/2')
+    // Units: shut (merged) and open (attention) are the same card (`.fc2-u`), each carrying its served state and activity.
+    expect(findAll(get(alpha(tree), hasCls('fc2-rws-units')), n => n.type === 'li').map(h => [h.node.props['className'], h.node.props['data-unit'], h.node.props['data-open'], h.node.props['data-activity']]))
+      .toEqual([['fc2-u', 'pr:1', 'false', 'merged'], ['fc2-u', 'pr:2', 'true', 'attention']])
+    // A backend without `activity` serves no attribute, so no tint applies.
+    const older = mountRail({ list: LIST([unit('pr:3', 'Queued', { activity: undefined })]) }).render()
+    expect(get(older, n => n.type === 'li' && n.props['data-unit'] === 'pr:3').props['data-activity']).toBeUndefined()
+    // Activity, never tone, state or badge word: a needs_you `Ready to merge` served info is needs_you; a needs_you
+    // `Rejected` served bad stays needs_you; a running `Held` served warn stays running (paper); unknown values pass through.
+    const mixed = mountRail({ list: LIST([unit('pr:4', 'Ready to merge', { activity: 'needs_you', tone: 'info', state: 'gate_wait' }), unit('pr:5', 'Rejected', { activity: 'needs_you', tone: 'bad', state: 'needs_input' }),
+      unit('pr:6', 'Held', { activity: 'running', tone: 'warn', state: 'running' }), unit('pr:9', 'Odd', { activity: 'mystery', tone: 'ok' })]) }).render()
+    expect(['pr:4', 'pr:5', 'pr:6', 'pr:9'].map(k => get(mixed, n => n.type === 'li' && n.props['data-unit'] === k).props['data-activity'])).toEqual(['needs_you', 'needs_you', 'running', 'mystery'])
   })
 
-  test('level shapes (styles): the rule, card and tray tints are constant accent mixes over the sidebar, never keyed to a status', () => {
+  test('level shapes (styles): a card head carries its served status (workstream) or activity (unit) as a fill; bodies and trays stay paper', () => {
     const rule = (sel: string) => must(STYLES.split('\n').find(l => l.startsWith(`${sel} {`)), sel)
-    expect(rule('.fc2-rws')).toContain('border-top: 2px solid color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 36%, transparent);')
-    expect(rule('.fc2-u')).toContain('border: 1px solid var(--fc2-edge); border-radius: var(--fc2-r2); background: color-mix(in srgb, var(--ui-accent, transparent) 2%, var(--fc2-rail-bg));')
-    expect(rule('.fc2-u-body')).toContain('border-top: 1px solid var(--fc2-edge); border-radius: 0 0 5px 5px; background: color-mix(in srgb, var(--ui-accent, transparent) 4%, var(--fc2-rail-bg));')
+    const mix = (hue: string, light: number, dark: number, base: string) => `light-dark(color-mix(in srgb, var(${hue}) ${light}%, var(${base})), color-mix(in srgb, var(${hue}) ${dark}%, var(${base})))`
+    // The card: a neutral 1px outline, 10px radius, 4px of the gutter spent, 14px of clear rail between cards.
+    expect(rule('.fc2-rws')).toBe('.fc2-rws { margin: 14px -4px 0; border: 1px solid var(--fc2-ws-edge); border-radius: var(--fc2-r3); }')
+    expect(STYLES).toContain('--fc2-ws-edge: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 30%, var(--fc2-rail-bg)); --fc2-ws-head: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 8%, var(--fc2-rail-bg)); --fc2-ws-mark: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 65%, var(--fc2-rail-bg));')
+    // The head plate and its neutral 4px start mark, inset 8px top and bottom, never status-coloured.
+    expect([rule('.fc2-rws-cap'), rule('.fc2-rws-cap::before')]).toEqual([
+      '.fc2-rws-cap { position: relative; padding: 5px 5px 7px 4px; border-radius: 9px 9px 0 0; background: var(--fc2-ws-head); }',
+      '.fc2-rws-cap::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 4px; border-radius: 0 3px 3px 0; background: var(--fc2-ws-mark); }'])
+    // Workstream heads: served status only; in_progress, waiting and anything else keep the neutral plate.
+    const wsTints = STYLES.split('\n').filter(l => l.startsWith('.fc2-rws[data-status='))
+    expect(wsTints).toEqual([
+      `.fc2-rws[data-status="needs_you"] > .fc2-rws-cap { background: ${mix('--fc2-warn', 11, 14, '--fc2-ws-head')}; }`,
+      `.fc2-rws[data-status="attention"] > .fc2-rws-cap { background: ${mix('--fc2-bad', 6, 10, '--fc2-ws-head')}; }`,
+      `.fc2-rws[data-status="done"] > .fc2-rws-cap { background: ${mix('--fc2-ok', 5, 6, '--fc2-ws-head')}; }`])
+    // Unit heads: served activity only (never tone, state or badge); running, waiting, queued, closed and unknown stay paper.
+    expect(STYLES.split('\n').filter(l => l.startsWith('.fc2-u[data-'))).toEqual([
+      '.fc2-u[data-activity="needs_you"] { background: color-mix(in srgb, var(--fc2-warn) 8%, var(--fc2-rail-bg)); }',
+      `.fc2-u[data-activity="attention"] { background: ${mix('--fc2-bad', 5, 8, '--fc2-rail-bg')}; }`,
+      `.fc2-u[data-activity="merged"] { background: ${mix('--fc2-ok', 4, 5, '--fc2-rail-bg')}; }`])
+    // Paper: the untinted unit card and every stage tray; no permanent accent wash anywhere in the rail.
+    expect(rule('.fc2-u')).toContain('border: 1px solid var(--fc2-edge); border-radius: var(--fc2-r2); background: var(--fc2-rail-bg);')
+    expect(rule('.fc2-u-body')).toContain('border-top: 1px solid var(--fc2-edge); border-radius: 0 0 5px 5px; background: var(--fc2-rail-bg);')
+    expect(STYLES).not.toMatch(/var\(--ui-accent, transparent\) [24]%/)
     expect(rule('.fc2-rail')).toBe('.fc2-rail { height: 100%; overflow: auto; scrollbar-gutter: stable; color: var(--fc2-fg-0); font-size: var(--fc2-t13); line-height: 20px; }')
     expect(STYLES).toContain('--fc2-edge: color-mix(in srgb, var(--ui-base, var(--fc2-fg-0)) 23%, transparent); --fc2-rail-bg: var(--ui-bg-sidebar, var(--ui-chat-surface-background));')
-    // No status, tone or open state ever re-tints a card or tray (the tint is not a success signal), and stage rows are
-    // flat 24px lines: an open row is no nested card.
-    expect(STYLES.split('\n').filter(l => /^\.fc2-u(-body)?\[|^\.fc2-u(-body)? [^{]*\[data-(status|tone|open)[^{]*\{[^}]*background/.test(l))).toEqual([])
+    // Forced colours: card outlines, the foot rule and the start mark draw in CanvasText.
+    expect(STYLES).toContain('@media (forced-colors: active) { :is(.fc2-u-need, .fc2-u, .fc2-u-body, .fc2-rws, .fc2-rws-dec) { border-color: CanvasText; } :is(.fc2-sp-stage:not(:last-child), .fc2-rws-cap)::before { background: CanvasText; } }')
+    // The pinned stack masks the card outlines scrolling under it: its 7px ring is squared off at the corners by four
+    // sideways copies (the rendered pixel probe found outline and head pixels under the rounded ring's corners).
+    const ring = (dx: number) => `${dx === 0 ? '0' : `${dx}px`} 0 0 7px var(--fc2-rail-bg)`
+    expect(rule('.fc2-needs')).toContain(`position: sticky;`)
+    expect(rule('.fc2-needs')).toContain(`box-shadow: ${[0, -9, 9, -15, 15].map(ring).join(', ')};`)
+    // Stage rows are flat 24px lines: an open row is no nested card.
     expect([rule('.fc2-u-body .fc2-sp-row'), rule('.fc2-u-body .fc2-sp-row[aria-expanded="true"]')])
       .toEqual([expect.stringContaining('min-height: 24px; padding: 2px 0;'), '.fc2-u-body .fc2-sp-row[aria-expanded="true"] { background: none; box-shadow: none; }'])
+    // The title is 16px bold; secondary workstream text is 12px.
+    expect([rule('.fc2-rws-title'), rule('.fc2-rws-toggle'), rule('.fc2-rws-meta')]).toEqual([expect.stringContaining('font-size: 16px;'), expect.stringContaining('font-weight: 700;'), expect.stringContaining('font-size: var(--fc2-t12);')])
   })
 })

@@ -1,9 +1,10 @@
-// Define and Design in a rail workstream: a two-row mini Signal Spine from the served `framing_steps` (glyph, label,
-// state word, vendor / model chip, ticking or final time), each row opening in place to its cards (from the workstream
-// detail, one row from `latest` until it arrives), its Arenas and its `<Step> in dashboard ↗` link; then the framing need
-// unless the scope's `Needs you` stack holds it. An older gateway without `framing_steps` keeps
-// the stage line and the running framing card. Served fields only.
-import type { KeyboardEvent } from 'react'
+// Define and Design in a rail workstream: while live, a two-row mini Signal Spine from the served `framing_steps`, each
+// row one line (glyph, label, state word, ticking or final time); once both are passed or skipped, one compact line of
+// two controls (a served Quick workstream with both skipped shows none). Either opens one step at a time in place to its
+// cards with their models (from the workstream detail, one row from `latest` until it arrives), its Arenas and its `<Step> in dashboard ↗`
+// link; then the framing need unless the scope's `Needs you` stack holds it. An older gateway without `framing_steps`
+// keeps the stage line and the running framing card. Served fields only.
+import type { KeyboardEvent, RefObject } from 'react'
 import { gateHref, inspectorHref } from '../../api/routes'
 import { useRef } from '../../api/runtime'
 import { Badge } from '../../components/Badge'
@@ -41,6 +42,15 @@ const IDLE: Readonly<Record<string, string>> = {
 export const framingIdle = (step: Pick<FramingStepV2, 'phase' | 'status'>): string | null =>
   IDLE[`${step.phase}:${step.status === 'pending' ? 'queued' : step.status}`] ?? null
 
+/** A step's served state word, as a rail row reads it (`Awaiting your approval`). */
+export const stepWord = (status: string): string => {
+  const word = framingStepView(status).word
+  return word.charAt(0).toUpperCase() + word.slice(1)
+}
+
+/** True once both steps are settled (passed or skipped): the pair condenses to one line. */
+export const framingSettled = (steps: readonly FramingStepV2[]): boolean => steps.length === 2 && steps.every(s => s.status === 'pass' || s.status === 'skipped')
+
 /** A step's time: its running latest card ticking from its served open run, else its served span, else nothing. */
 export function StepTime({ step }: { step: FramingStepV2 }) {
   const latest = step.latest
@@ -74,33 +84,67 @@ function PeekBody({ ws, step, detail, taxonomy }: PeekProps) {
 
 interface RowProps extends PeekProps { open: boolean; id: string; onToggle: () => void }
 
-/** One Define / Design row: glyph, label, state word, chip, time and chevron; opened, its detail in place. */
+/** Escape inside an opened step closes it and returns focus to its row. */
+function closeOnEscape(e: KeyboardEvent, row: RefObject<HTMLButtonElement | null>, onToggle: () => void) {
+  if (e.key !== 'Escape') return
+  e.preventDefault()
+  e.stopPropagation()
+  onToggle()
+  try { row.current?.focus() } catch { /* focus is best-effort */ }
+}
+
+/** An opened step's detail, in place. */
+const Peek = ({ id, onKeyDown, ...p }: PeekProps & { id: string; onKeyDown: (e: KeyboardEvent) => void }) =>
+  <div className="fc2-sp-peek" id={id} role="group" aria-label={`${p.step.label} detail`} data-stage={p.step.phase} onKeyDown={onKeyDown}>
+    <PeekBody {...p} />
+  </div>
+
+/** One live Define / Design row on one line: glyph, label, state word, time and chevron; opened, its detail in place
+ * (the model lives there, not on the row). */
 function StepRow({ open, id, onToggle, ...p }: RowProps) {
   const row = useRef<HTMLButtonElement | null>(null)
   const s = p.step
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape') return
-    e.preventDefault()
-    e.stopPropagation()
-    onToggle()
-    try { row.current?.focus() } catch { /* focus is best-effort */ }
-  }
+  const onKeyDown = (e: KeyboardEvent) => closeOnEscape(e, row, onToggle)
   return <li className="fc2-sp-stage" data-stage={s.phase} data-status={s.status}>
     <button key="r" ref={row} type="button" className="fc2-sp-row" data-action="framing-step" data-stage={s.phase}
       aria-expanded={open ? 'true' : 'false'} aria-controls={open ? id : undefined} onClick={onToggle} onKeyDown={open ? onKeyDown : undefined}>
       <FramingGlyph key="g" status={s.status} label={s.label} />
       <span key="n" className="fc2-sp-name">
         <span key="l">{s.label}</span>
-        <span key="w" className="fc2-sp-word">{framingStepView(s.status).word}</span>
-        {s.latest === null ? null : <VendorChip key="v" vendor={s.latest.vendor} model={s.latest.model_short} />}
+        <span key="w" className="fc2-sp-word">{stepWord(s.status)}</span>
       </span>
       <span key="t" className="fc2-sp-time"><StepTime step={s} /></span>
       {CHEVRON}
     </button>
-    {open ? <div key="p" className="fc2-sp-peek" id={id} role="group" aria-label={`${s.label} detail`} data-stage={s.phase} onKeyDown={onKeyDown}>
-      <PeekBody {...p} />
-    </div> : null}
+    {open ? <Peek key="p" {...p} id={id} onKeyDown={onKeyDown} /> : null}
   </li>
+}
+
+interface SettledProps { ws: string; steps: readonly FramingStepV2[]; detail: WorkstreamDetailResponse | undefined; taxonomy: TaxonomyResponse | null
+  open: FramingPhase | null; onOpen: (phase: FramingPhase | null) => void }
+
+/** Both steps settled: one line of two controls (glyph and label; a skipped step also says so), then the opened step's
+ * detail under the whole line. */
+function SettledPair({ ws, steps, detail, taxonomy, open, onOpen }: SettledProps) {
+  const rows: Readonly<Record<FramingPhase, RefObject<HTMLButtonElement | null>>> = { define: useRef<HTMLButtonElement | null>(null), design: useRef<HTMLButtonElement | null>(null) }
+  const opened = steps.find(s => s.phase === open)
+  const toggle = (phase: FramingPhase) => () => onOpen(open === phase ? null : phase)
+  const onKeyDown = opened === undefined ? undefined : (e: KeyboardEvent) => closeOnEscape(e, rows[opened.phase], toggle(opened.phase))
+  return <div className="fc2-sp-settled">
+    <ol key="l" className="fc2-sp fc2-sp--framing fc2-sp--pair" aria-label="Define and Design, oldest to newest">
+      {steps.map(s => <li key={s.phase} className="fc2-sp-stage" data-stage={s.phase} data-status={s.status}>
+        <button ref={rows[s.phase]} type="button" className="fc2-sp-row" data-action="framing-step" data-stage={s.phase}
+          aria-expanded={open === s.phase ? 'true' : 'false'} aria-controls={open === s.phase ? domId('fs', ws, s.phase) : undefined} onClick={toggle(s.phase)}
+          onKeyDown={open === s.phase ? onKeyDown : undefined}>
+          <FramingGlyph key="g" status={s.status} label={s.label} />
+          <span key="n" className="fc2-sp-name">{s.label}</span>
+          {s.status === 'skipped' ? <span key="w" className="fc2-sp-word">{stepWord(s.status)}</span> : null}
+        </button>
+      </li>)}
+    </ol>
+    {opened === undefined || onKeyDown === undefined ? null
+      : <Peek key="p" ws={ws} step={opened} detail={detail} taxonomy={taxonomy} id={domId('fs', ws, opened.phase)} onKeyDown={onKeyDown} />}
+  </div>
 }
 
 function ActiveRow({ active }: { active: FramingActiveV2 }) {
@@ -149,6 +193,10 @@ export function FramingRows({ ws, items, taxonomy, detail, open, onOpen }: Frami
   const active = ws.framing_active ?? null
   const needs = needsOf(ws, steps ?? []).map(n => <NeedRow key={`n/${n.item_id}`} need={n} item={items.find(i => i.id === n.item_id)} taxonomy={taxonomy} />)
   if (steps === null) return [<FramingLine key="f" ws={ws} />, active === null ? null : <ActiveRow key="c" active={active} />, ...needs]
+  if (framingSettled(steps)) {
+    const quick = ws.mode === 'quick' && steps.every(s => s.status === 'skipped')
+    return [quick ? null : <SettledPair key="sp" ws={ws.workstream} steps={steps} detail={detail} taxonomy={taxonomy} open={open} onOpen={onOpen} />, ...needs]
+  }
   return [
     <ol key="sp" className="fc2-sp fc2-sp--framing" aria-label="Define and Design, oldest to newest">
       {steps.map(s => <StepRow key={s.phase} ws={ws.workstream} step={s} detail={detail} taxonomy={taxonomy} open={open === s.phase}

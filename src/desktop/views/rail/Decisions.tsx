@@ -72,9 +72,10 @@ function Gated({ ctx, surface, children }: { ctx: PluginContext; surface: string
 /** `Decisions · N` with a served count, else `Decisions`. */
 const decisionsSummary = (count: unknown): string => (typeof count === 'number' && Number.isFinite(count) ? `Decisions · ${count}` : 'Decisions')
 
-/** A workstream's `Decisions` (`· N`: its served `human_decision_count`): its newest five human Ledger rows and
- * `All in Ledger ↗`, scoped to the workstream. */
+/** A workstream card's foot, `Decisions` (`· N`: its served `human_decision_count`): its newest five human Ledger rows
+ * and `All in Ledger ↗`, scoped to the workstream. A served zero has none; an unknown count keeps `Decisions`. */
 export function WorkstreamDecisions({ id, count, ...p }: Props & { id: string; count: number | null | undefined }) {
+  if (count === 0) return null
   return <div className="fc2-rws-dec" data-note="decisions">
     <Disclosure id={id} summary={decisionsSummary(count)}><Gated ctx={p.ctx} surface="Workstream decisions">{() => <NewestFive {...p} />}</Gated></Disclosure>
   </div>
