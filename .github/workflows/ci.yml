@@ -12,6 +12,18 @@ on:
         description: Run exhaustive tests and both sidebar benchmarks (no publication)
         type: boolean
         default: false
+  # The owner-only Release workflow (release.yml) calls this same graph with `full_suite: true` and publishes only
+  # from the strict `evidence` of that exact run attempt. Calling it never publishes anything by itself.
+  workflow_call:
+    inputs:
+      full_suite:
+        description: Run exhaustive tests and both sidebar benchmarks
+        type: boolean
+        required: true
+    outputs:
+      evidence:
+        description: Strict exhaustive-suite evidence (JSON) bound to this repository, SHA, run and attempt
+        value: ${{ jobs.result.outputs.evidence }}
 
 permissions:
   contents: read
@@ -173,7 +185,8 @@ jobs:
       - name: Upload coverage shard
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: coverage-shard-${{ matrix.shard }}
+          # Exhaustive runs scope shards to this attempt, so a partial rerun cannot reuse an earlier attempt's shards.
+          name: coverage-shard-${{ matrix.shard }}${{ github.event_name == 'workflow_dispatch' && inputs.full_suite && format('-attempt-{0}', github.run_attempt) || '' }}
           path: ${{ runner.temp }}/factonio-coverage/coverage.shard-${{ matrix.shard }}
           retention-days: 1
 
@@ -248,7 +261,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: sidebar-reports-${{ github.run_id }}
+          name: sidebar-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sidebar-reports/*.json
           if-no-files-found: error
           retention-days: 30
@@ -259,6 +272,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      broken_exit: ${{ steps.formal-controls.outputs.broken_exit }}
+      forged_exit: ${{ steps.formal-controls.outputs.forged_exit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -287,6 +303,7 @@ jobs:
         working-directory: hermes-agent
         run: uv sync --locked --python 3.14 --group dev
       - name: Formal model negative controls (broken Quint variant, forged JSONL trace)
+        id: formal-controls
         working-directory: factonio
         run: |
           cfg=.factonio/formal/panel_consensus_trace.json
@@ -300,6 +317,7 @@ jobs:
           forged=$?
           set -e
           echo "broken variant exit=$broken, forged trace exit=$forged"
+          printf 'broken_exit=%s\nforged_exit=%s\n' "$broken" "$forged" >> "$GITHUB_OUTPUT"
           test "$broken" -eq 1 && test "$forged" -eq 1
       - name: Verify .factonio/ harness (schema v2, hooks, read-only probes, property tests, code health, mutation, formal)
         working-directory: factonio
@@ -331,6 +349,8 @@ jobs:
     needs: [tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -348,9 +368,18 @@ jobs:
       - name: Download test coverage shards
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          pattern: coverage-shard-*
+          pattern: coverage-shard-*${{ github.event_name == 'workflow_dispatch' && inputs.full_suite && format('-attempt-{0}', github.run_attempt) || '' }}
           merge-multiple: true
           path: ${{ runner.temp }}/factonio-coverage
+      - name: Record the nonempty coverage shards downloaded for this run
+        id: shards
+        env:
+          COV_DIR: ${{ runner.temp }}/factonio-coverage
+        run: |
+          shards=$(find "$COV_DIR" -maxdepth 1 -type f -name 'coverage.shard-*' -size +0 -printf '%f\n' \
+            | sed -n 's/^coverage\.shard-\([0-9][0-9]*\)$/\1/p' | sort -n | xargs)
+          echo "Coverage shards present: ${shards:-none}"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
       - name: Combine coverage shards to coverage.json
         working-directory: factonio
         env:
@@ -392,18 +421,30 @@ jobs:
   result:
     name: CI passed
     # Single required check for branch protection: passes when every job above succeeded or was cleanly skipped.
+    # An exhaustive run instead needs positive success from every job except the pull-request-only media check, and
+    # emits the evidence the Release workflow requires.
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     needs: [lint, media, tests, harness, code-health, benchmarks]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      evidence: ${{ steps.check.outputs.evidence }}
     steps:
       - name: Check job results
+        id: check
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           FULL_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_suite }}
+          LINT: ${{ needs.lint.result }}
+          MEDIA: ${{ needs.media.result }}
+          TESTS: ${{ needs.tests.result }}
+          HARNESS: ${{ needs.harness.result }}
+          CODE_HEALTH: ${{ needs.code-health.result }}
           BENCHMARKS: ${{ needs.benchmarks.result }}
+          SHARDS: ${{ needs.code-health.outputs.shards }}
+          BROKEN_EXIT: ${{ needs.harness.outputs.broken_exit }}
+          FORGED_EXIT: ${{ needs.harness.outputs.forged_exit }}
         run: |
-          if [[ "$FULL_SUITE" == true ]]; then test "$BENCHMARKS" = success; fi
           echo "Job outcomes: $RESULTS"
           for r in $RESULTS; do
             case "$r" in
@@ -411,3 +452,23 @@ jobs:
               *) echo "::error::A CI job ended with status: $r"; exit 1 ;;
             esac
           done
+          if [[ "$FULL_SUITE" != true ]]; then exit 0; fi
+          for job in "lint=$LINT" "tests=$TESTS" "harness=$HARNESS" "code-health=$CODE_HEALTH" "benchmarks=$BENCHMARKS"; do
+            if [[ "${job#*=}" != success ]]; then echo "::error::Exhaustive run requires ${job%%=*} success, got '${job#*=}'"; exit 1; fi
+          done
+          if [[ "$MEDIA" != skipped ]]; then echo "::error::The pull-request-only media check ran: '$MEDIA'"; exit 1; fi
+          if [[ "$SHARDS" != "1 2 3 4 5 6" ]]; then echo "::error::Coverage shards for this attempt: '$SHARDS'"; exit 1; fi
+          if [[ "$BROKEN_EXIT" != 1 ]]; then echo "::error::Broken formal model exited '$BROKEN_EXIT', expected 1"; exit 1; fi
+          if [[ "$FORGED_EXIT" != 1 ]]; then echo "::error::Forged formal trace exited '$FORGED_EXIT', expected 1"; exit 1; fi
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json, os
+          e = os.environ
+          print("evidence=" + json.dumps({
+              "repository": e["GITHUB_REPOSITORY"], "sha": e["GITHUB_SHA"], "run_id": int(e["GITHUB_RUN_ID"]),
+              "attempt": int(e["GITHUB_RUN_ATTEMPT"]), "full_suite": True,
+              "jobs": {"lint": e["LINT"], "media": e["MEDIA"], "tests": e["TESTS"], "harness": e["HARNESS"],
+                       "code_health": e["CODE_HEALTH"], "benchmarks": e["BENCHMARKS"]},
+              "shards": [int(s) for s in e["SHARDS"].split()],
+              "formal": {"broken_exit": int(e["BROKEN_EXIT"]), "forged_exit": int(e["FORGED_EXIT"])},
+          }, sort_keys=True, separators=(",", ":")))
+          PY

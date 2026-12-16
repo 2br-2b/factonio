@@ -113,7 +113,7 @@ hermes plugins enable factonio
 python3 tools/run_tests.py
 ```
 
-Use `python3 tools/run_tests.py --full` for exhaustive Python coverage, including large history fixtures and subprocess controls. In GitHub Actions, dispatch **CI** with `full_suite` enabled to also collect cold and history benchmark reports. This does not publish a release. Missing samples and incorrect results fail the run. Elapsed times are advisory.
+Use `python3 tools/run_tests.py --full` for exhaustive Python coverage, including large history fixtures and subprocess controls. In GitHub Actions, dispatch **CI** with `full_suite` enabled to also collect cold and history benchmark reports. This does not publish a release. Only the owner publishes, by dispatching **Release** with a version as described in [Releasing](docs/releasing.md). Missing samples and incorrect results fail the run. Elapsed times are advisory.
 
 The full suite needs a Hermes Agent checkout and Node 22.15+, and every test runs in an isolated temporary `HERMES_HOME`, never your real `~/.hermes`. **[AGENTS.md](AGENTS.md)** lists every check, such as `bun run desktop:*` for the Desktop source in `src/desktop/`. Run `python3 tools/capture_readme_media.py --capture` to refresh the README media. See **[GitHub Releases](https://github.com/omnim-ai/factonio/releases)** for release history.
 
