@@ -18,6 +18,7 @@ from ..foundation.vocabulary import HOLDOUT_REDACTED, contains_holdout_reference
 from .journey_acceptance import accept_journey_loosening, accepted_digests
 from .journey_receipt import journey_receipt_fields
 from .approval import HarnessApprovalError, require_harness_approved, resolve_approval_key
+from .failure_log import collect_hook_runs, failed_hook_runs, failure_log_fields, with_full_streams
 from .read_only_probes import read_only_commands
 from .mechanical_checks import (
     classify_scenarios,
@@ -545,18 +546,20 @@ def _harness_result(work: Path, base_ref: str, public: tuple[PathSpellings, Path
                     runner_session: Optional[EnvSession] = None, cache_root: Optional[str] = None) -> dict[str, Any]:
     """`check_harness` (schema, Doctor, every hook, read-only probes, formal specs, gate loosening vs ``base_ref``) in ``work``,
     approved under the registered checkout's ``approval_key`` (never the throwaway clone's path), in ``runner_session``
-    with the run's shared ``cache_root``. ``public`` is ``(worktree_paths, hidden)``; ``_raw_failure_text`` is private
-    and stripped by `_run_in_worktree`."""
+    with the run's shared ``cache_root``. ``public`` is ``(worktree_paths, hidden)``; the private ``_raw_failure_text``
+    and ``_failed_hook_runs`` (`failure_log`) are popped before anything is published."""
     hidden = public[1]
     checker = facade().check_harness
-    chk = checker(str(work), run_doctor=True, run_hooks=True, run_read_only_probes=True, base_ref=base_ref,
-                  progress_cb=progress[0], **supported_kwargs(checker, parallel_hooks=True, approval_key=progress[1],
-                                                              run_setup=False, runner_session=runner_session,
-                                                              cache_root=cache_root,
-                                                              **({"accepted_journey_loosening": progress[2]}
-                                                                 if progress[2] else {})))
+    with collect_hook_runs() as runs:
+        chk = checker(str(work), run_doctor=True, run_hooks=True, run_read_only_probes=True, base_ref=base_ref,
+                      progress_cb=progress[0], **supported_kwargs(checker, parallel_hooks=True, approval_key=progress[1],
+                                                                  run_setup=False, runner_session=runner_session,
+                                                                  cache_root=cache_root,
+                                                                  **({"accepted_journey_loosening": progress[2]}
+                                                                     if progress[2] else {})))
+    failed = failed_hook_runs(runs, chk)  # private: selects each excerpt from the whole output, then the failure log
     flags = harness_flags(chk)
-    required, results = hook_evidence(chk, timings=True, worktree_paths=public[0], hidden=hidden)
+    required, results = hook_evidence(with_full_streams(chk, failed), timings=True, worktree_paths=public[0], hidden=hidden)
     removed = _removed_harness_files(work, base_ref)
     errors = [*removed, *(public_error(str(e), hidden) for e in chk.get("errors") or []),
               *(public_error(line, hidden) for line in map(failing_hook_error, results) if line)]
@@ -571,6 +574,7 @@ def _harness_result(work: Path, base_ref: str, public: tuple[PathSpellings, Path
         "public_errors": errors,
         "_raw_failure_text": _raw_failure_text(chk),
         "_hook_results": (chk.get("hook_results") or {}).get("results"),
+        "_failed_hook_runs": failed,
     }
 
 
@@ -957,6 +961,7 @@ def run_mechanical_verify_local(
         cleaned = remove_private_checkout(run)
     result = _with_checkout_root(result, run)
     result.update(journey_receipt_fields(result.pop("_hook_results", None), base_sha))
+    result.update(failure_log_fields(sha, result.pop("_failed_hook_runs", [])))
     result["mechanical_checks"]["duration_s"] = round(time.monotonic() - started, 3)
     if not cleaned:
         result["public_errors"].append("Mechanical Verification worktree cleanup failed.")

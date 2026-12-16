@@ -14,6 +14,7 @@ from ..foundation.ports import EnvSession
 from ..foundation.vocabulary import redact_holdout_text
 from .approval import resolve_approval_key
 from .check import check_harness
+from .failure_log import collect_hook_runs, failed_hook_runs, with_full_streams
 from .journey_acceptance import ACCEPTED_KEY, valid_acceptance
 from .runtime_parts.fs_primitives import facade, make_tree_writable
 from .runtime_parts.git_repo import resolve_repo
@@ -213,6 +214,12 @@ def hook_evidence(chk: dict[str, Any], *, timings: bool = False, worktree_paths:
 MAX_REPORT_VIOLATIONS = 5
 
 
+# A concrete diagnostic: a located `error` (mypy, gcc / clang, tsc pretty), a Rust or TypeScript error code, a Ruff
+# concise or standalone rule line, or a pytest failing node / collection error. Ranked above any count or footer.
+SPECIFIC_FAILURE_RE = re.compile(r"[^\s:]+(?::\d+)+:?\s+(?:-\s+)?(?:fatal\s+)?error\b|\berror(\[E\d+\]| TS\d+)"
+                                 r"|^[^\s:]+:\d+:\d+: [A-Z]+\d+ |^[A-Z]{1,6}\d{3,4} (\[\*\] )?\S"
+                                 r"|^(FAILED|ERROR) \S+(::|\.py\b)")
+UNLOCATED_ERROR_RE = re.compile(r"^(?:fatal\s+)?error\b(?:\[[^\]]*\])?:\s*\S", re.IGNORECASE)
 STRONG_FAILURE_RE = re.compile(r"--- FAIL:|\bFAILED\b|::error\b|\bpanic:|\bAssertionError\b|\berror(\[E\d+\]| TS\d+)"
                                r"|\(fail\)|^[✗✖×] ")
 WEAK_FAILURE_RE = re.compile(r"\bFAIL\b|\berrors?\b|\bfail(ed|ures?)?\b", re.IGNORECASE)
@@ -228,11 +235,13 @@ def _stream_lines(stream: Any) -> list[str]:
 
 
 def first_output_line(res: Mapping[str, Any]) -> str:
-    """The most relevant failure line of a hook result (raw: callers sanitize it), chosen bottom-up: the last strong
-    failure marker line, else the last weak one ignoring zero counts, else the last non-blank line; each tier searches
-    stderr before stdout. ``""`` when both streams are blank."""
+    """The most relevant failure line of a hook result (raw: callers sanitize it), chosen bottom-up: the last
+    `SPECIFIC_FAILURE_RE` diagnostic, else the last unlocated ``error:`` line, else the last strong failure marker
+    line, else the last weak one ignoring zero counts, else the last non-blank line; each tier searches stderr before
+    stdout, so a count or footer never displaces a concrete diagnostic. ``""`` when both streams are blank."""
     streams = [_stream_lines(res.get("stderr")), _stream_lines(res.get("stdout"))]
-    tiers = (STRONG_FAILURE_RE.search, lambda ln: WEAK_FAILURE_RE.search(ZERO_COUNT_RE.sub("", ln)), bool)
+    tiers = (SPECIFIC_FAILURE_RE.search, UNLOCATED_ERROR_RE.search, STRONG_FAILURE_RE.search,
+             lambda ln: WEAK_FAILURE_RE.search(ZERO_COUNT_RE.sub("", ln)), bool)
     for matches in tiers:
         for lines in streams:
             line = next((ln for ln in reversed(lines) if matches(ln)), "")
@@ -361,13 +370,15 @@ def run_mechanical_checks(
     clean_unit = optional_unit_slug(unit)
     target = resolve_repo(repo_spec)
     scenarios, hidden = _inventory(holdout_dir, clean_unit)
-    chk = check_harness(repo_spec, run_doctor=True, run_hooks=True, run_read_only_probes=True, base_ref=base_ref,
-                        **supported_kwargs(check_harness, parallel_hooks=True,
-                                           approval_key=resolve_approval_key(repo_spec),
-                                           **({} if runner_session is None else {"runner_session": runner_session})))
+    with collect_hook_runs() as runs:  # each excerpt is selected from the complete output, never persisted here
+        chk = check_harness(repo_spec, run_doctor=True, run_hooks=True, run_read_only_probes=True, base_ref=base_ref,
+                            **supported_kwargs(check_harness, parallel_hooks=True,
+                                               approval_key=resolve_approval_key(repo_spec),
+                                               **({} if runner_session is None else {"runner_session": runner_session})))
     flags = harness_flags(chk)
     ok = all(flags.values())
-    required_hooks, hook_results = hook_evidence(chk, worktree_paths=_path_spellings(target["path"]), hidden=hidden)
+    required_hooks, hook_results = hook_evidence(with_full_streams(chk, failed_hook_runs(runs, chk)),
+                                                 worktree_paths=_path_spellings(target["path"]), hidden=hidden)
     gate = public_gate(chk.get("gate_loosening") or {}, (), hidden)
     return {
         "ok": ok,

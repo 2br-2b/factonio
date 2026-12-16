@@ -844,6 +844,11 @@ Checkouts sit beside the caches so installs clone instead of copying ([Manual](h
 - Mechanical Verification and `prove-red` clone into `<root HERMES_HOME>/plugin-data/factonio/work/` (`0700`, owner-`flock`ed run directories), Mechanical Verification reusing `mv-slots/<id>/slot-<n>/`.
 - It shares a filesystem with `{cache_dir}`, so `uv`, `pnpm`, `bun` and `yarn` link or clone from their caches.
 - A symlinked, foreign, group/other-accessible or unwritable `work/` (or `plugin-data/factonio/`) falls back to the system temp directory, with one warning and `checkout_root: "temp_fallback"`.
+- A Mechanical Verification run with a failed required or optional hook keeps one private failure log at `<root HERMES_HOME>/plugin-data/factonio/mv-failures/<failure_log_ref>.json`.
+  - The log holds the exact `head_sha` and, per failed hook, its command, exit code or timeout and complete `stdout` and `stderr`. Passing hooks add nothing.
+  - The receipt and its Decision Trail row carry only the opaque `failure_log_ref` (32 hex characters). Read the log as the owner, for example `jq . <that path>`.
+  - The directory is `0700` and each file `0600`. The newest 20 logs are kept, and an expired reference simply finds no file.
+  - An unsafe or unwritable directory is never replaced by another location. The receipt then says `failure_log_ref: "unavailable"`, and the verification outcome is unchanged.
 - `hermes factonio harness setup .` runs the owner-approved `setup_steps` once in a linked Worktree, with the registered Repository's caches, slots and runtime.
 - `eval "$(hermes factonio harness env .)"` exports that approved `cache_env` for ad hoc installs, minus slotted names and `null` opt-outs.
 - `hermes factonio cache status` is read-only: cache roots, `cache_env` and `deps/` logical bytes, busy slots, orphan roots and stale `work/` entries.

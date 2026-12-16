@@ -3274,6 +3274,16 @@ class TestMechanicalVerifyTimingHardening(unittest.TestCase):
         self.assertEqual(fv.validate_mechanical_verify_receipt({**r, "optional_hook_results": {}}, **kw),
                          (False, msg))
 
+    def test_failure_log_ref(self):
+        good = "0123456789abcdef" * 2
+        for value in (good, "unavailable"):
+            self.assertIs(fv.is_failure_log_ref(value), True)
+            self.assertEqual(_mv_receipt(failure_log_ref=value)["failure_log_ref"], value)
+        for bad in (None, 1, "", "Unavailable", "unavailable ", good[:-1], good.upper(), good + "a", f"/x/{good}"):
+            self.assertIs(fv.is_failure_log_ref(bad), False, bad)
+            self.assertNotIn("failure_log_ref", _mv_receipt(failure_log_ref=bad))
+        self.assertEqual(_mv_receipt(failure_log_ref=good)["status"], "pass")
+
 
 class TestMechanicalVerifyPublicHookNameHardening(unittest.TestCase):
     """Path-like or surrogate hook names and unknown hook kinds fail closed in Mechanical Verification receipts."""

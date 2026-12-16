@@ -15,12 +15,14 @@ stdlib-only trace, drift, scoping and receipt-field helpers), re-exporting every
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping, Optional, Sequence
 
 from ..foundation.vocabulary import (
     CHECKOUT_ROOT_KINDS, GATE_VERIFY_ON_CI_POLICIES, HOOK_KINDS, MECHANICAL_VERIFY_STATUSES, QUINT_BACKEND,
     QUINT_PACKAGE, RIGOR_LEVELS, duration_or_none as _duration_or_none, timeout_or_none as _timeout_or_none,
-    contains_holdout_reference, is_public_hook_name, is_utf8_text, mechanical_check_failed_flags, scrub_public,
+    FAILURE_LOG_UNAVAILABLE, contains_holdout_reference, is_public_hook_name, is_utf8_text,
+    mechanical_check_failed_flags, scrub_public,
 )
 from .formal_parts.contracts import (
     bad_timing as _bad_timing, blackbox_reasons as _blackbox_reasons, canonical_changed_file, canonical_qnt_path,
@@ -311,6 +313,15 @@ def _timing_errors(receipt: Mapping[str, Any]) -> list[str]:
                      for label, holder in hook_holders if _bad_timing(holder, "timeout_s", _timeout_or_none)]
 
 
+_FAILURE_LOG_REF_RE = re.compile(r"[0-9a-f]{32}")
+
+
+def is_failure_log_ref(value: Any) -> bool:
+    """Whether ``value`` is a well-formed ``failure_log_ref``: 32 lowercase hex characters (an opaque private
+    failure log name, never a path) or `FAILURE_LOG_UNAVAILABLE`."""
+    return type(value) is str and (value == FAILURE_LOG_UNAVAILABLE or _FAILURE_LOG_REF_RE.fullmatch(value) is not None)
+
+
 def _checkout_root_errors(receipt: Mapping[str, Any]) -> list[str]:
     """Absent ``checkout_root`` (legacy receipts) is fine; present, it must be one of `CHECKOUT_ROOT_KINDS`."""
     if "checkout_root" not in receipt:
@@ -448,6 +459,7 @@ def build_mechanical_verify_evidence(
     duration_s: Optional[float] = None,
     optional_hook_results: Sequence[Mapping[str, Any]] = (),
     checkout_root: Optional[str] = None,
+    failure_log_ref: Optional[str] = None,
 ) -> dict[str, Any]:
     """The canonical schema-v1 ``mechanical_verify`` receipt (the `trail.db` row's evidence).
 
@@ -465,6 +477,7 @@ def build_mechanical_verify_evidence(
     and kept apart from ``hook_results``, so an optional hook never gates the receipt or the fast path; the key is
     present only when at least one well-formed entry remains. ``checkout_root`` (`CHECKOUT_ROOT_KINDS`: where the
     throwaway checkout lived) is kept only when it is one of those values; absent, the legacy receipt is unchanged.
+    ``failure_log_ref`` (the opaque private failure log reference, `is_failure_log_ref`) is kept only when well formed.
     """
     out: dict[str, Any] = {
         "schema_version": MECHANICAL_VERIFY_SCHEMA_VERSION,
@@ -486,6 +499,8 @@ def build_mechanical_verify_evidence(
     out = _with_duration(out, {"duration_s": duration_s})
     if checkout_root in CHECKOUT_ROOT_KINDS:
         out["checkout_root"] = checkout_root
+    if is_failure_log_ref(failure_log_ref):
+        out["failure_log_ref"] = failure_log_ref
     optional = [e for e in map(_public_named, _timed_hook_results(optional_hook_results)) if _valid_hook_result(e)]
     out = scrub_public({**out, "optional_hook_results": optional} if optional else out)
     fail, waiting = mechanical_verify_blocking_reasons(out)

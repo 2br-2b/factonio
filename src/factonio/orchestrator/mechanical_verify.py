@@ -36,7 +36,7 @@ from .verify_cards import resolve_verify_target, verification_mode, verify_task_
 MV_RECEIPT_FIELDS = (
     "harness_present", "mechanical_checks", "formal_spec", "gate_loosening", "required_hooks", "hook_results",
     "optional_hook_results", "scenarios", "changed_files", "pure_core_globs", "has_ui", "public_errors",
-    "checkout_root",
+    "checkout_root", "failure_log_ref",
 )
 
 

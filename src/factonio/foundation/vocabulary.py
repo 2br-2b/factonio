@@ -51,6 +51,9 @@ MECHANICAL_HOOK_STATUSES: tuple[str, ...] = ("pending", "running", "pass", "fail
 CHECKOUT_ROOT_KINDS: tuple[str, ...] = ("work", "temp_fallback")
 # The single non-blocking public warning of a `temp_fallback` checkout root (MV result and prove-red result).
 WORK_ROOT_WARNING = "throwaway checkout root unusable; using the system temp directory"
+# A receipt's optional `failure_log_ref` when a failed hook's private log could not be captured or stored (else
+# the log's opaque name: 32 lowercase hex characters).
+FAILURE_LOG_UNAVAILABLE = "unavailable"
 # `trail.db` decision name of the immutable, `head_sha`-pinned Mechanical Verification receipt.
 MECHANICAL_VERIFY_DECISION = "mechanical_verify"
 # Every decision name a reader accepts: the canonical one, then the historical pre-rename `trail.db` name.

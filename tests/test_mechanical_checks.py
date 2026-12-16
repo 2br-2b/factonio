@@ -11,22 +11,25 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 from unittest import mock
 
 from tests._env import PLUGIN_ROOT, isolated_hermes_home
-from tests._harness_fixtures import _harnessed_repo, _rendezvous_repo, approve_test_repo
+from tests._harness_fixtures import _git, _harnessed_repo, _rendezvous_repo, approve_test_repo
 from tests.test_verify_harness import TestSurfaces, _commit_all, _copy_tracked_checkout, _make_repo, _write
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
 
 # AI Verification-focused suite: the Mechanical Verification gate is stubbed to `skipped` (covered in tests/test_mechanical_verify_gate.py).
-from tests._mechanical_verify import start_legacy_gate_stub, stop_legacy_gate_stub
+from tests._mechanical_verify import _register_repo, start_legacy_gate_stub, stop_legacy_gate_stub
+from tests._repo_fixtures import _trail_rows
 
 setUpModule, tearDownModule = start_legacy_gate_stub, stop_legacy_gate_stub
 
@@ -1550,6 +1553,337 @@ class TestSquashMergeProvenance(unittest.TestCase):
             self.assertEqual(chk["formal_invariants"]["unresolved_sync_commits"], [{"name": "model", "sync_commit": proof}])
             self.assertIsNone(_model_entry(chk)["covered_sha256"])
             self.assertEqual(_model_entry(chk)["live_covered_sha256"], digest)
+
+
+# Mechanical Verification keeps the failing hook's actual error: concrete excerpts (`test_mv_excerpt_`), the private
+# per-run capture of failed hooks behind an opaque receipt reference (`test_mv_capture_`, end to end through real
+# failing commands) and its bounded owner-only storage (`test_mv_log_`).
+
+WS = "t-mv-evidence"
+MYPY_LINE = "src/pkg.py:41: error: Incompatible return value type"
+MYPY_FOOTER = "Found 1 error in 1 file (checked 300 source files)"
+
+
+def _noisy(tag: str, code: int, diag: str = "") -> str:
+    """A hook command printing more than 4,000 distinct characters on each stream (``diag`` first on stdout, then a
+    long tail and a count footer), exiting ``code``."""
+    return (f"printf 'BEGIN-{tag}-OUT\\n{diag}'; head -c 4500 /dev/zero | tr '\\0' o; "
+            f"printf '\\n{MYPY_FOOTER}\\nEND-{tag}-OUT\\n'; printf 'BEGIN-{tag}-ERR\\n' >&2; "
+            f"head -c 4500 /dev/zero | tr '\\0' e >&2; printf '\\nEND-{tag}-ERR\\n' >&2; exit {code}")
+
+
+def _hook(name: str, command: str, *, optional: bool = False, **extra: Any) -> dict[str, Any]:
+    return {"name": name, "kind": "custom", "command": command, "optional": optional, **extra}
+
+
+def _feature(home: Path, hooks: list[dict[str, Any]]) -> tuple[Path, str]:
+    """``(repo, head)``: an approved harness whose ``hooks`` are committed on ``main`` plus a ``feat`` branch; the
+    repository is registered as ``acme/svc``."""
+    repo = _harnessed_repo(home)
+    manifest = repo / ".factonio" / "harness.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["hooks"] = [{**data["hooks"][0], **h} for h in hooks]
+    manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _commit_all(repo, "hooks")
+    _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "rev-parse", "HEAD"))
+    _git(repo, "checkout", "-q", "-b", "feat")
+    _write(repo, "svc/core.py", "X = 1\n")
+    head = _commit_all(repo, "feature")
+    _git(repo, "checkout", "-q", "main")
+    _register_repo(repo)
+    return repo, head
+
+
+def _verify(head: str) -> dict[str, Any]:
+    from factonio.orchestrator.mechanical_verify import run_mechanical_verify  # the module stub patches the package
+
+    with mock.patch("os.cpu_count", return_value=4):
+        return run_mechanical_verify("acme/svc", WS, branch="feat", head_sha=head)
+
+
+def _store_dir(home: Path) -> Path:
+    return home / "plugin-data" / "factonio" / "mv-failures"
+
+
+def _log(home: Path, ref: str) -> dict[str, Any]:
+    return json.loads((_store_dir(home) / f"{ref}.json").read_text(encoding="utf-8"))
+
+
+def _failed(name: str, stdout: str = "o", stderr: str = "e", code: Optional[int] = 1) -> dict[str, Any]:
+    attempt = {"exit_code": code, "timed_out": code is None, "stdout": stdout, "stderr": stderr}
+    return {"name": name, "optional": False, "command": f"run {name}", "attempts": [attempt], "diagnostic": attempt}
+
+
+class TestMvExcerpt(unittest.TestCase):
+    """The public excerpt is the concrete diagnostic, never a count or footer, still one sanitized line."""
+
+    def _line(self, **streams: str) -> str:
+        from factonio.harness.mechanical_checks import first_output_line
+
+        return first_output_line(streams)
+
+    def test_mv_excerpt_concrete_tool_output_beats_summaries(self):
+        cases = (
+            ("mypy", {"stdout": f"{MYPY_LINE}\n{MYPY_FOOTER}\n"}, MYPY_LINE),
+            ("ruff full", {"stdout": "F401 [*] `os` imported but unused\n --> x.py:1:8\n  |\nhelp: Remove it\n\n"
+                                     "Found 1 error.\n[*] 1 fixable with the `--fix` option.\n"},
+             "F401 [*] `os` imported but unused"),
+            ("ruff concise", {"stdout": "x.py:1:8: F401 [*] `os` imported but unused\nFound 1 error.\n"},
+             "x.py:1:8: F401 [*] `os` imported but unused"),
+            ("pytest", {"stdout": "FAILED tests/t.py::test_b - assert 1 == 2\n=== 1 failed, 3 passed in 0.1s ===\n"},
+             "FAILED tests/t.py::test_b - assert 1 == 2"),
+            ("pytest collection", {"stdout": "ERROR tests/test_x.py - ModuleNotFoundError\n=== 1 error in 0.1s ===\n"},
+             "ERROR tests/test_x.py - ModuleNotFoundError"),
+            ("tsc pretty", {"stdout": "src/a.ts:3:1 - error TS2304: Cannot find name 'x'.\n\nFound 1 error in src/a.ts:3\n"},
+             "src/a.ts:3:1 - error TS2304: Cannot find name 'x'."),
+            ("clang", {"stderr": "a.c:3:1: error: unknown type name 'foo'\n    3 | foo x;\n1 error generated.\n"},
+             "a.c:3:1: error: unknown type name 'foo'"),
+            ("generic error:", {"stderr": "error: boom happened\n1 error generated.\n"}, "error: boom happened"),
+            ("specific stdout beats a stderr footer", {"stderr": "Found 1 error.", "stdout": f"{MYPY_LINE}\nok"},
+             MYPY_LINE),
+            ("bottom-up among diagnostics", {"stdout": "a.py:1: error: first\nb.py:2: error: last\nFound 2 errors"},
+             "b.py:2: error: last"),
+        )
+        for name, streams, want in cases:
+            with self.subTest(name):
+                self.assertEqual(self._line(**streams), want)
+
+    def test_mv_excerpt_plain_progress_and_silence_keep_the_fallback(self):
+        self.assertEqual(self._line(stderr="step 1\nstep 2\n", stdout="out"), "step 2")
+        self.assertEqual(self._line(stderr=" \n", stdout="working\n  done  \n"), "done")
+        self.assertEqual(self._line(stderr="", stdout=" \n"), "")
+
+    def test_mv_excerpt_is_path_scrubbed_redacted_and_clipped(self):
+        from factonio.harness.mechanical_checks import failing_hook_diagnostics
+
+        diag = failing_hook_diagnostics({"exit_code": 1, "stdout": f"/tmp/wt-q/{MYPY_LINE}\n{MYPY_FOOTER}"},
+                                        worktree_paths=("/tmp/wt-q",))
+        self.assertEqual(diag["output_excerpt"], f"[worktree]/{MYPY_LINE}")
+        late = "src/a.py:1: error: " + "x" * 250 + " see holdout/s1.md"
+        self.assertEqual(failing_hook_diagnostics({"stdout": late})["output_excerpt"], "[redacted]")
+        long = failing_hook_diagnostics({"stdout": "src/a.py:1: error: " + "y" * 400})["output_excerpt"]
+        self.assertEqual((len(long), "\n" in long), (200, False))
+
+    def test_mv_excerpt_selects_from_the_complete_output_not_its_tail(self):
+        from factonio.harness.failure_log import with_full_streams
+        from factonio.harness.mechanical_checks import hook_evidence
+
+        full = f"{MYPY_LINE}\n" + "o" * 5000 + f"\n{MYPY_FOOTER}\n"
+        result = {"name": "mypy", "kind": "static_check", "optional": False, "ok": False, "exit_code": 1,
+                  "stdout": "..." + full[-4000:], "stderr": ""}
+        chk = {"hook_results": {"results": [result]}}
+        self.assertEqual(hook_evidence(chk)[1][0]["output_excerpt"], MYPY_FOOTER)
+        failed = [{**_failed("mypy", stdout=full, stderr=""), "optional": False}]
+        self.assertEqual(hook_evidence(with_full_streams(chk, failed))[1][0]["output_excerpt"], MYPY_LINE)
+        self.assertEqual(chk["hook_results"]["results"][0]["stdout"], "..." + full[-4000:], "input left unchanged")
+
+
+class TestMvCapture(unittest.TestCase):
+    """Real failing commands through Mechanical Verification: one owner log per run, an opaque public reference."""
+
+    def test_mv_capture_parallel_failures_keep_complete_streams_behind_an_opaque_ref(self):
+        hooks = [_hook("r1", _noisy("r1", 1, f"{MYPY_LINE}\\n")), _hook("r2", _noisy("r2", 3)),
+                 _hook("opt", _noisy("opt", 2), optional=True), _hook("ok", "printf PASSMARK; printf PASSMARK >&2"),
+                 _hook("slow", "printf 'SLOW-OUT\\n'; sleep 5", timeout=1)]
+        with isolated_hermes_home() as home:
+            _, head = _feature(home, hooks)
+            res = _verify(head)
+            receipt, stored = res["receipt"], _trail_rows("mechanical_verify", WS)[0]["evidence"]
+            ref = receipt["failure_log_ref"]
+            self.assertRegex(ref, r"^[0-9a-f]{32}$")
+            self.assertEqual((res["status"], stored["failure_log_ref"]), ("fail", ref))
+            self.assertIn(f"Required hook 'r1' exited 1: {MYPY_LINE}", " ".join(res["public_errors"]))
+            self.assertEqual(receipt["optional_hook_results"][0]["name"], "opt")
+            self.assertNotIn("output_excerpt", receipt["optional_hook_results"][0])
+            log = _log(home, ref)
+            self.assertEqual((log["head_sha"], log["failure_log_ref"]), (head, ref))
+            self.assertEqual([h["name"] for h in log["hooks"]], ["r1", "r2", "opt", "slow"])
+            for entry, (tag, code) in zip(log["hooks"][:3], (("r1", 1), ("r2", 3), ("opt", 2)), strict=True):
+                self._assert_complete(entry, tag, code, next(h for h in hooks if h["name"] == tag))
+            slow = log["hooks"][3]
+            self.assertEqual((slow["exit_code"], slow["timed_out"], slow["stdout"]), (None, True, "SLOW-OUT\n"))
+            self._assert_public_is_private(home, res, stored)
+
+    def _assert_complete(self, entry: dict[str, Any], tag: str, code: int, hook: dict[str, Any]) -> None:
+        self.assertEqual((entry["command"], entry["exit_code"], entry["timed_out"], entry["optional"]),
+                         (hook["command"], code, False, tag == "opt"))
+        for stream, mark in (("stdout", "OUT"), ("stderr", "ERR")):
+            self.assertTrue(entry[stream].startswith(f"BEGIN-{tag}-{mark}\n"), entry[stream][:40])
+            self.assertTrue(entry[stream].endswith(f"END-{tag}-{mark}\n"), entry[stream][-40:])
+            self.assertGreater(len(entry[stream]), 4500)
+
+    def _assert_public_is_private(self, home: Path, res: dict[str, Any], stored: dict[str, Any]) -> None:
+        for blob in (json.dumps(res), json.dumps(stored)):
+            for leak in ("BEGIN-", "END-r", "PASSMARK", "o" * 50, "e" * 50, "mv-failures", "head -c", str(home)):
+                self.assertNotIn(leak, blob)
+
+    def test_mv_capture_optional_only_failure_passes_and_reuse_creates_no_log(self):
+        with isolated_hermes_home() as home:
+            _, head = _feature(home, [_hook("ok", "true"), _hook("opt", _noisy("opt", 2), optional=True)])
+            first = _verify(head)
+            ref = first["receipt"]["failure_log_ref"]
+            self.assertEqual(first["status"], "pass", first["reasons"])
+            self.assertEqual([h["name"] for h in _log(home, ref)["hooks"]], ["opt"])
+            again = _verify(head)
+            self.assertEqual((again["reused"], again["receipt"]["failure_log_ref"]), (True, ref))
+            self.assertEqual(sorted(p.name for p in _store_dir(home).iterdir() if p.suffix == ".json"), [f"{ref}.json"])
+
+    def test_mv_capture_passing_run_omits_the_field(self):
+        with isolated_hermes_home() as home:
+            _, head = _feature(home, [_hook("ok", "printf fine")])
+            res = _verify(head)
+            self.assertEqual(res["status"], "pass", res["reasons"])
+            self.assertNotIn("failure_log_ref", res["receipt"])
+            self.assertFalse(_store_dir(home).exists())
+
+    def test_mv_capture_unusable_storage_keeps_the_failure_and_discloses_nothing(self):
+        with isolated_hermes_home() as home:
+            _, head = _feature(home, [_hook("r1", _noisy("r1", 1, f"{MYPY_LINE}\\n"))])
+            _store_dir(home).parent.mkdir(parents=True, exist_ok=True)
+            _store_dir(home).write_text("not a directory", encoding="utf-8")
+            res = _verify(head)
+            self.assertEqual((res["status"], res["receipt"]["failure_log_ref"]), ("fail", "unavailable"))
+            self.assertIn(f"Required hook 'r1' exited 1: {MYPY_LINE}", " ".join(res["public_errors"]))
+            self.assertNotIn("mv-failures", json.dumps(res))
+            self.assertEqual(_store_dir(home).read_text(encoding="utf-8"), "not a directory")
+
+    def test_mv_capture_every_runner_hands_over_the_complete_streams(self):
+        from factonio.adapters.runners.devcontainer import DevcontainerEnvSession, _Container
+        from factonio.adapters.runners.mise import MiseEnvSession
+        from factonio.foundation.git_cli import capture_full_streams
+        from factonio.harness.runtime import run_command_default
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(os.path.realpath(tmp))
+            fake = root / "fake-cli"  # drops the runner's own arguments and runs the `sh -c` command on the host
+            fake.write_text('#!/bin/sh\nwhile [ $# -gt 0 ] && [ "$1" != sh ]; do shift; done\nexec "$@"\n')
+            fake.chmod(0o700)
+            container = _Container(str(fake), "docker", root, root / "devcontainer.json", "s1")
+            command = "head -c 6000 /dev/zero | tr '\\0' a; printf Z; exit 4"
+            runners = {"host": lambda: run_command_default(command, root, 30),
+                       "mise": lambda: MiseEnvSession(str(fake), (), {}).run(command, cwd=root, timeout=30).to_dict(),
+                       "devcontainer": lambda: DevcontainerEnvSession(container, "/w").run(
+                           command, cwd=root, timeout=30).to_dict()}
+            for name, run in runners.items():
+                with self.subTest(name), capture_full_streams() as streams:
+                    res = run()
+                    self.assertEqual((res["exit_code"], res["stdout"]), (4, "..." + ("a" * 6000 + "Z")[-4000:]))
+                    self.assertEqual(streams, [("a" * 6000 + "Z", "")])
+
+
+class TestMvLog(unittest.TestCase):
+    """The owner-only store: never overwritten, newest `MAX_FAILURE_LOGS` kept, unsafe locations refused."""
+
+    def _publish(self, head: str = "c" * 40, **kw: Any) -> str:
+        from factonio.harness.failure_log import publish_failure_log
+
+        return publish_failure_log(head, [_failed("lint", **kw)])
+
+    def test_mv_log_repeated_runs_at_one_head_never_overwrite(self):
+        with isolated_hermes_home() as home:
+            first, second = self._publish(stdout="one"), self._publish(stdout="two")
+            self.assertNotEqual(first, second)
+            self.assertEqual((_log(home, first)["hooks"][0]["stdout"], _log(home, second)["hooks"][0]["stdout"]),
+                             ("one", "two"))
+
+    def test_mv_log_keeps_the_newest_runs_and_only_touches_its_own_files(self):
+        from factonio.harness.failure_log import MAX_FAILURE_LOGS
+
+        with isolated_hermes_home() as home:
+            refs = []
+            for i in range(MAX_FAILURE_LOGS + 3):
+                refs.append(self._publish(stdout=f"run-{i}"))
+                os.utime(_store_dir(home) / f"{refs[-1]}.json", (1_000_000 + i, 1_000_000 + i))
+                if i == 0:
+                    (_store_dir(home) / "notes.txt").write_text("mine", encoding="utf-8")
+            kept = sorted(p.name for p in _store_dir(home).iterdir() if p.name.endswith(".json"))
+            self.assertEqual(kept, sorted(f"{r}.json" for r in refs[3:]))
+            self.assertEqual(_log(home, refs[3])["hooks"][0]["stdout"], "run-3", "history is never rewritten")
+            self.assertTrue((_store_dir(home) / "notes.txt").exists())
+
+    def test_mv_log_is_private_to_the_owner(self):
+        old = os.umask(0)  # the modes are explicit, never left to the umask
+        try:
+            with isolated_hermes_home() as home:
+                ref = self._publish()
+                self._assert_owner_only(home, ref)
+        finally:
+            os.umask(old)
+
+    def _assert_owner_only(self, home: Path, ref: str) -> None:
+        modes = [stat.S_IMODE(os.lstat(p).st_mode) for p in (_store_dir(home), _store_dir(home) / f"{ref}.json",
+                                                             _store_dir(home) / ".lock")]
+        self.assertEqual(modes, [0o700, 0o600, 0o600])
+        self.assertEqual([p.name for p in _store_dir(home).iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_mv_log_unsafe_storage_is_unavailable_without_fallback(self):
+        from factonio.harness.failure_log import failure_log_fields
+
+        for name, unsafe in (("symlinked", self._symlinked), ("group-writable", self._group_writable),
+                             ("foreign lock", self._lock_symlink)):
+            with self.subTest(name), isolated_hermes_home() as home, tempfile.TemporaryDirectory() as elsewhere:
+                unsafe(home, Path(elsewhere))
+                self.assertEqual(failure_log_fields("c" * 40, [_failed("lint")]), {"failure_log_ref": "unavailable"})
+                self.assertEqual(os.listdir(elsewhere), [] if name != "foreign lock" else ["x"])
+
+    def _symlinked(self, home: Path, elsewhere: Path) -> None:
+        _store_dir(home).parent.mkdir(parents=True)
+        _store_dir(home).symlink_to(elsewhere, target_is_directory=True)
+
+    def _group_writable(self, home: Path, elsewhere: Path) -> None:
+        _store_dir(home).mkdir(parents=True)
+        _store_dir(home).chmod(0o770)
+
+    def _lock_symlink(self, home: Path, elsewhere: Path) -> None:
+        _store_dir(home).mkdir(parents=True, mode=0o700)
+        (elsewhere / "x").write_text("x", encoding="utf-8")
+        (_store_dir(home) / ".lock").symlink_to(elsewhere / "x")
+
+    def test_mv_log_fields_omit_unavailable_and_crash_leftovers(self):
+        from factonio.harness.failure_log import failure_log_fields
+
+        with isolated_hermes_home() as home:
+            self.assertEqual(failure_log_fields("c" * 40, []), {})
+            self.assertEqual(failure_log_fields("c" * 40, None), {"failure_log_ref": "unavailable"})
+            self.assertFalse(_store_dir(home).exists())
+            _store_dir(home).mkdir(parents=True, mode=0o700)
+            (_store_dir(home) / f".{'d' * 32}.json.tmp").write_text("{", encoding="utf-8")
+            ref = failure_log_fields("c" * 40, [_failed("lint")])["failure_log_ref"]
+            self.assertEqual(sorted(os.listdir(_store_dir(home))), sorted([".lock", f"{ref}.json"]))
+
+    def test_mv_log_malformed_refs_are_ignored_on_projection(self):
+        from factonio.verification.formal import is_failure_log_ref
+        from tests._mechanical_verify import _receipt
+
+        good = "0123456789abcdef" * 2
+        for value in (good, "unavailable"):
+            self.assertTrue(is_failure_log_ref(value))
+            self.assertEqual(_receipt(failure_log_ref=value)["failure_log_ref"], value)
+        for bad in (None, "", "UNAVAILABLE", good.upper(), good + "0", good + "\n", "../" + good, f"/x/{good}.json",
+                    1, ["unavailable"]):
+            with self.subTest(bad=bad):
+                self.assertFalse(is_failure_log_ref(bad))
+                self.assertNotIn("failure_log_ref", _receipt(failure_log_ref=bad))
+
+    def test_mv_log_reference_round_trips_and_legacy_receipts_stay_usable(self):
+        from factonio.orchestrator.mechanical_verify import mv_receipt
+        from factonio.verification.formal import validate_mechanical_verify_receipt
+        from tests._mechanical_verify import FORMAL, HOOK_RESULTS, HOOKS, MECHANICAL_CHECKS, SHA
+
+        t = {"target_mode": "pr", "full_repo": "acme/svc", "slug": "acme-svc", "workstream": WS, "head_sha": SHA,
+             "pr": 7, "branch": None, "base_branch": "main", "local": False, "unit": None}
+        fields = {"harness_present": True, "mechanical_checks": MECHANICAL_CHECKS, "formal_spec": FORMAL,
+                  "required_hooks": HOOKS, "hook_results": HOOK_RESULTS,
+                  "gate_loosening": {"checked": True, "loosened": False, "findings": []}}
+        ci = {"status": "skipped", "ok": True, "reasons": []}
+        legacy = mv_receipt(t, ci, fields)
+        with_ref = mv_receipt(t, ci, {**fields, "failure_log_ref": "f" * 32})
+        self.assertNotIn("failure_log_ref", legacy)
+        self.assertEqual(mv_receipt(t, ci, json.loads(json.dumps(with_ref)))["failure_log_ref"], "f" * 32)
+        self.assertEqual({k: v for k, v in with_ref.items() if k != "failure_log_ref"}, legacy)
+        for receipt in (legacy, with_ref):
+            self.assertEqual(validate_mechanical_verify_receipt(receipt, target_mode="pr", head_sha=SHA, pr_number=7,
+                                                                base_branch="main"), (True, []))
 
 
 if __name__ == "__main__":

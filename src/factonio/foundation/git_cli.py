@@ -9,6 +9,7 @@ modules keep their own patchable wrappers (``factonio.repos._run_gh`` / ``_run_g
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import os
 import signal
@@ -99,9 +100,30 @@ def kill_process_tree(proc: subprocess.Popen[Any]) -> None:
         time.sleep(0.02)
 
 
+def _decode(raw: bytes) -> str:
+    return raw.decode("utf-8", errors="replace")
+
+
 def _tail(raw: bytes, limit: int) -> str:
-    text = raw.decode("utf-8", errors="replace")
+    text = _decode(raw)
     return text if len(text) <= limit else "..." + text[-limit:]
+
+
+# The private sink of `capture_full_streams`, per thread / task context (never process-wide).
+_FULL_STREAMS: contextvars.ContextVar[Optional[list[tuple[str, str]]]] = contextvars.ContextVar(
+    "factonio_full_streams", default=None)
+
+
+@contextlib.contextmanager
+def capture_full_streams() -> Iterator[list[tuple[str, str]]]:
+    """Yield a list that receives the complete decoded ``(stdout, stderr)`` of every `run_process_captured` call made
+    in this context while it is open; the returned results (tails, digests) are unchanged."""
+    sink: list[tuple[str, str]] = []
+    token = _FULL_STREAMS.set(sink)
+    try:
+        yield sink
+    finally:
+        _FULL_STREAMS.reset(token)
 
 
 def _communicate(proc: subprocess.Popen[Any], timeout: Union[int, float], mod: Any) -> tuple[bytes, bytes, bool]:
@@ -160,6 +182,9 @@ def run_process_captured(
             code = None if timed_out else proc.returncode
         finally:
             _release(proc)
+    sink = _FULL_STREAMS.get()
+    if sink is not None:
+        sink.append((_decode(out), _decode(err)))
     return {
         "command": command,
         "exit_code": code,
