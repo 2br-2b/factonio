@@ -229,7 +229,7 @@ hermes factonio harness check owner/repo --run-doctor --run-hooks --json
 - **`runtime`:** the Env Runner (`host` by default, or `mise` / `devcontainer`, see below).
 - **`setup_steps`:** argv install steps with a `cwd` (e.g. `["npm", "ci"]`). Each runs with `HUSKY=0` so a `prepare` script cannot rewrite the checkout's `core.hooksPath`, and an `env HUSKY=1 ...` argv prefix overrides it.
 - **`cache_env`:** tool caches redirected to `{cache_dir}/<name>`, one persistent per-repository root `<root HERMES_HOME>/plugin-data/factonio/caches/<sha256(approval key)[:16]>/` (mode `0700`), shared by setup, hooks, read-only probes and later runs.
-  - Each name a matched Stack Pack declares in `slotted_cache_env` (today only `js_ts`'s `NPM_CONFIG_CACHE`: npm/npx unpack without locking) resolves to a persistent `slot-<n>` subdirectory, exclusively `flock`ed by each setup run and hook using it.
+  - Each name a matched Stack Pack declares in `slotted_cache_env` resolves to a persistent `slot-<n>` subdirectory, exclusively `flock`ed by each setup run and hook using it. These are `js_ts`'s `NPM_CONFIG_CACHE` (npm/npx unpack without locking) and `python`'s `MYPY_CACHE_DIR` (separate checkouts would overwrite each other's module entries).
   - The slot is the lowest free of 8, so sequential runs reuse `slot-0` while setup, concurrent hooks and overlapping runs never share one. When all 8 are busy, a throwaway directory.
   - Other names stay shared: their tools lock or write atomically.
   - Under `devcontainer` the root maps to `/tmp/factonio-cache-<id>` inside the session container, removed afterwards, so those caches last one session.

@@ -167,7 +167,7 @@ class TestBuiltinStackPackLoader(unittest.TestCase):
     def test_cache_defaults_and_slotted_cache_env_per_pack(self) -> None:
         packs = dict(STACK_PACK_REGISTRY.items())
         self.assertEqual({i: p.slotted_cache_env for i, p in packs.items() if p.slotted_cache_env},
-                         {"js_ts": ("NPM_CONFIG_CACHE",)})
+                         {"js_ts": ("NPM_CONFIG_CACHE",), "python": ("MYPY_CACHE_DIR",)})
         self.assertEqual(dict(packs["js_ts"].cache_env), {
             "NPM_CONFIG_CACHE": "{cache_dir}/npm", "YARN_CACHE_FOLDER": "{cache_dir}/yarn",
             "PNPM_STORE_DIR": "{cache_dir}/pnpm-store", "BUN_INSTALL_CACHE_DIR": "{cache_dir}/bun",
@@ -196,11 +196,16 @@ class TestBuiltinStackPackLoader(unittest.TestCase):
 
     def test_merge_unions_the_matched_packs_slotted_names_minus_null_opt_outs(self) -> None:
         self.assertEqual(hp.merge_stack_pack_metadata(["rust", "js_ts", "python"], {})["slotted_cache_env"],
-                         ["NPM_CONFIG_CACHE"])
+                         ["MYPY_CACHE_DIR", "NPM_CONFIG_CACHE"])
+        self.assertEqual(hp.merge_stack_pack_metadata(["python"], {})["slotted_cache_env"], ["MYPY_CACHE_DIR"])
         self.assertEqual(hp.merge_stack_pack_metadata(["js_ts"], {"cache_env": {"NPM_CONFIG_CACHE": None}})[
             "slotted_cache_env"], [])
+        self.assertEqual(hp.merge_stack_pack_metadata(["js_ts", "python"], {"cache_env": {"MYPY_CACHE_DIR": None}})[
+            "slotted_cache_env"], ["NPM_CONFIG_CACHE"])
         self.assertEqual(hp.merge_stack_pack_metadata(["python"], {"cache_env": {
-            "NPM_CONFIG_CACHE": "{cache_dir}/npm"}})["slotted_cache_env"], [])
+            "NPM_CONFIG_CACHE": "{cache_dir}/npm"}})["slotted_cache_env"], ["MYPY_CACHE_DIR"])
+        self.assertEqual(hp.merge_stack_pack_metadata(["js_ts"], {"cache_env": {
+            "MYPY_CACHE_DIR": "{cache_dir}/mypy"}})["slotted_cache_env"], ["NPM_CONFIG_CACHE"])
 
     def test_document_shape_fails_closed(self) -> None:
         good = stacks.parse_stack_pack_yaml((PACK_DIR / "jvm.yaml").read_text(encoding="utf-8"))

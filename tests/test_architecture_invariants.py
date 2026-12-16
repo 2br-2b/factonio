@@ -1280,7 +1280,7 @@ TEST_SUITE_DOMAIN: dict[str, str] = {
               "harness_non_hook_failure_display", "large_repo_scan_truncation", "mechanical_checks",
               "mechanical_verify_git_edges", "mechanical_verify_setup_command", "mutation_and_sensitivity",
               "polyglot_adaptability", "stack_pack_contracts", "verify_harness", "harness_v3_and_migrate",
-              "runner_contracts", "report_parser_contracts", "harness_report_gate", "harness_cache_env",
+              "runner_contracts", "report_parser_contracts", "harness_report_gate", "harness_cache_env", "mypy_cache_slots",
               "harness_read_only_probes", "harness_exclusive_hooks", "mv_checkout_slots", "dep_cache",
               "storage_diagnostics", "harness_schema_v4", "harness_schema_v4_core", "starter_helpers",
               "stateful_core_audit", "harness_gap_report", "feature_flags",

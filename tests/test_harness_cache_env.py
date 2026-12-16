@@ -325,7 +325,7 @@ class TestNpmCacheSlots(unittest.TestCase):
     """Each hook holds its own flock'd persistent `slot-<n>` of every `PARALLEL_UNSAFE_CACHE_ENV_KEYS` cache, so no
     two hooks (concurrent in one run or across overlapping runs) share one; every other key stays shared."""
 
-    CACHE_ENV = {"NPM_CONFIG_CACHE": "{cache_dir}/npm", "GOCACHE": "{cache_dir}/go"}
+    CACHE_ENV = {"NPM_CONFIG_CACHE": "{cache_dir}/npm", "GOCACHE": "{cache_dir}/go", "MYPY_CACHE_DIR": "{cache_dir}/mypy"}
 
     def _run(self, repo: Path, parallel: bool, barrier: Optional[Path] = None) -> list[list[str]]:
         from factonio.harness import run_harness_hooks
@@ -335,7 +335,8 @@ class TestNpmCacheSlots(unittest.TestCase):
         wait = "" if barrier is None else (  # both hooks hold their slot at once
             f"import pathlib, time; b = pathlib.Path({str(barrier)!r}); (b / str(os.getpid())).touch(); "
             "[time.sleep(0.05) for _ in range(200) if len(list(b.iterdir())) < 2]; ")
-        probe = _py("import os; " + wait + "print(os.environ['NPM_CONFIG_CACHE'] + '|' + os.environ['GOCACHE'], end='')")
+        probe = _py("import os; " + wait + "print('|'.join(os.environ[k] for k in "
+                    "('NPM_CONFIG_CACHE', 'GOCACHE', 'MYPY_CACHE_DIR')), end='')")
         hooks = [{"name": f"formal-{i}", "kind": "custom", "command": shlex.join(probe)} for i in range(2)]
         with mock.patch.dict(os.environ, {hr.PARALLEL_HOOKS_ENV: ""}):
             res = run_harness_hooks(repo, hooks=hooks, cache_env=self.CACHE_ENV, parallel_hooks=parallel,
@@ -361,6 +362,9 @@ class TestNpmCacheSlots(unittest.TestCase):
         self.assertEqual({r[0] for r in second}, slots)  # persistent: later runs reuse the warmed slots
         self.assertEqual({r[0] for r in serial}, {os.path.join(root, "npm", "slot-0")})
         self.assertEqual({r[1] for r in first + second + serial}, {os.path.join(root, "go")})
+        for run in (first, second, serial):  # mypy holds the same slot index as npm in each hook
+            self.assertEqual([r[2] for r in run], [r[0].replace(os.path.join(root, "npm"), os.path.join(root, "mypy"))
+                                                    for r in run])
 
     def test_a_held_slot_moves_the_hook_to_the_next_free_one_and_all_busy_uses_a_throwaway(self) -> None:
         with isolated_hermes_home() as home, approval_stub():
@@ -378,9 +382,11 @@ class TestNpmCacheSlots(unittest.TestCase):
             real = os.path.realpath(root)
         self.assertEqual({r[0] for r in free}, {os.path.join(real, "npm", "slot-0")})
         self.assertEqual({r[0] for r in held}, {os.path.join(real, "npm", "slot-1")})
-        for npm, go in busy:
-            self.assertFalse(Path(npm).is_relative_to(real), npm)
-            self.assertFalse(os.path.lexists(npm), "the throwaway npm cache must be removed")
+        self.assertEqual({r[2] for r in free + held}, {os.path.join(real, "mypy", f"slot-{n}") for n in range(2)})
+        for npm, go, mypy in busy:
+            for private in (npm, mypy):
+                self.assertFalse(Path(private).is_relative_to(real), private)
+                self.assertFalse(os.path.lexists(private), "the throwaway slotted cache must be removed")
             self.assertEqual(go, os.path.join(real, "go"))
 
 
@@ -393,7 +399,7 @@ class TestNpmCacheSlots(unittest.TestCase):
                       "    fd = os.open(n.parent.parent / (n.name + '.lock'), os.O_RDWR)\n"
                       "    try:\n        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n        state = 'free'\n"
                       "    except BlockingIOError:\n        state = 'held'\n"
-                      f"open({str(out)!r}, 'w').write(f\"{{n}}|{{os.environ['GOCACHE']}}|{{state}}\")")
+                      f"open({str(out)!r}, 'w').write(f\"{{n}}|{{os.environ['GOCACHE']}}|{{state}}|{{os.environ['MYPY_CACHE_DIR']}}\")")
 
             def setup(**kw: Any) -> list[str]:
                 res = hr.run_setup_steps(home, [{"cwd": ".", "argv": _py(record)}], 30, cache_env=self.CACHE_ENV,
@@ -403,26 +409,32 @@ class TestNpmCacheSlots(unittest.TestCase):
 
             root = Path(hr.persistent_cache_root("repo:acme")[0])
             real = os.path.realpath(root)
-            self.assertEqual(setup(), [os.path.join(real, "npm", "slot-0"), os.path.join(real, "go"), "held"])
+            go = os.path.join(real, "go")
+
+            def slot(n: int) -> list[str]:  # setup holds one slot index for every slotted cache
+                return [os.path.join(real, "npm", f"slot-{n}"), go, "held", os.path.join(real, "mypy", f"slot-{n}")]
+
+            self.assertEqual(setup(), slot(0))
             fd = self._hold(root, 0)  # an overlapping hook holds slot-0
             try:
-                self.assertEqual(setup(), [os.path.join(real, "npm", "slot-1"), os.path.join(real, "go"), "held"])
+                self.assertEqual(setup(), slot(1))
                 with mock.patch.object(hr, "CACHE_SLOTS", 1):
                     busy = setup()
             finally:
                 os.close(fd)
-            self.assertEqual(busy[1:], [os.path.join(real, "go"), "shared"])
-            self.assertFalse(Path(busy[0]).is_relative_to(real), busy)
-            self.assertFalse(os.path.lexists(busy[0]), "the throwaway npm cache must be removed")
-            self.assertEqual(setup(slotted_cache_env=()), [os.path.join(real, "npm"), os.path.join(real, "go"),
-                                                           "shared"])
+            self.assertEqual(busy[1:3], [go, "shared"])
+            for private in (busy[0], busy[3]):
+                self.assertFalse(Path(private).is_relative_to(real), busy)
+                self.assertFalse(os.path.lexists(private), "the throwaway slotted cache must be removed")
+            self.assertEqual(setup(slotted_cache_env=()), [os.path.join(real, "npm"), go, "shared",
+                                                           os.path.join(real, "mypy")])
 
     def test_slotted_keys_come_from_the_stack_pack_registry_or_the_callers_effective_set(self) -> None:
         from factonio.foundation.registries import STACK_PACK_REGISTRY
 
         union = frozenset(k for _, p in STACK_PACK_REGISTRY.items() for k in p.slotted_cache_env)
         self.assertEqual(hr.PARALLEL_UNSAFE_CACHE_ENV_KEYS, union)
-        self.assertEqual(union, frozenset({"NPM_CONFIG_CACHE"}))
+        self.assertEqual(union, frozenset({"NPM_CONFIG_CACHE", "MYPY_CACHE_DIR"}))
         self.assertEqual(hr.parallel_unsafe_cache_env_keys(), union)
         with self.assertRaises(AttributeError):
             hr.NOT_A_RUNTIME_CONSTANT  # noqa: B018 - module __getattr__ serves only the legacy constant
@@ -496,7 +508,13 @@ class TestStackCacheDefaults(unittest.TestCase):
         mine = {**v3, "cache_env": {"NPM_CONFIG_CACHE": "{cache_dir}/mine"}}  # an override stays slotted
         self.assertEqual(hr.snapshot_cache_env(mine)["slotted_cache_env"], ["NPM_CONFIG_CACHE"])
         py = {"schema_version": 3, "stack": ["python"], "cache_env": {"NPM_CONFIG_CACHE": "{cache_dir}/npm"}}
-        self.assertEqual(hr.snapshot_cache_env(py)["slotted_cache_env"], [])  # no matched pack slots it
+        self.assertEqual(hr.snapshot_cache_env(py)["slotted_cache_env"], ["MYPY_CACHE_DIR"])  # no npm slot
+        both = {**v3, "stack": ["node", "python"]}
+        self.assertEqual(hr.snapshot_cache_env(both)["slotted_cache_env"], ["MYPY_CACHE_DIR", "NPM_CONFIG_CACHE"])
+        moved = {**both, "cache_env": {"MYPY_CACHE_DIR": "{cache_dir}/types"}}  # an override stays slotted
+        self.assertEqual(hr.snapshot_cache_env(moved)["slotted_cache_env"], ["MYPY_CACHE_DIR", "NPM_CONFIG_CACHE"])
+        no_mypy = {**both, "cache_env": {"MYPY_CACHE_DIR": None}}
+        self.assertEqual(hr.snapshot_cache_env(no_mypy)["slotted_cache_env"], ["NPM_CONFIG_CACHE"])
         self.assertEqual(hr.snapshot_cache_env({**v3, "schema_version": 2})["slotted_cache_env"], [])
 
 

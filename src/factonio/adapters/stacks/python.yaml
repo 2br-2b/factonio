@@ -39,7 +39,7 @@ cache_env:
   UV_CACHE_DIR: "{cache_dir}/uv"
   MYPY_CACHE_DIR: "{cache_dir}/mypy"
   RUFF_CACHE_DIR: "{cache_dir}/ruff"
-slotted_cache_env: []
+slotted_cache_env: ["MYPY_CACHE_DIR"]
 regenerable_dirs: [".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", "htmlcov", "build", "dist"]
 mutation_template: "mutmut run"
 dep_cache: []
