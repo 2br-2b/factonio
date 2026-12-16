@@ -9,6 +9,7 @@ import itertools
 import json
 import os
 import sqlite3
+import threading
 import subprocess
 import sys
 import unittest
@@ -789,8 +790,8 @@ class TestSharedResources(unittest.TestCase):
                                 capacities_fn=lambda: {"port": ("10001", "10002")}):
                 held = client.get(f"{API}/v2/policy").json()["resources"]
             self.assertEqual(held, {"tab": False, "name_hint": HINTS[0], "slot_hint": HINTS[1], "error": None, "items": [
-                {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0},
-                {"name": "port", "slots": ["10001", "10002"], "in_use": 1, "queued": 0}]})
+                {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0, "busy": []},
+                {"name": "port", "slots": ["10001", "10002"], "in_use": 1, "queued": 0, "busy": ["10001"]}]})
             after = {k: v for k, v in _snapshot(home).items() if "resources.db" not in k}
             self.assertEqual(after, before)
             _write_settings(home, {"resources": {"browser": 0}})
@@ -803,8 +804,8 @@ class TestSharedResources(unittest.TestCase):
             res = self._put(client, {"resources": {"browser": ["0"], "port": ["10001", "10002"]}, "confirmed": True})
             self.assertEqual(res.status_code, 200, res.text)
             self.assertEqual(res.json(), {"ok": True, "resources": {"tab": False, "name_hint": HINTS[0], "slot_hint": HINTS[1], "error": None, "items": [
-                {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0},
-                {"name": "port", "slots": ["10001", "10002"], "in_use": 0, "queued": 0}]}})
+                {"name": "browser", "slots": ["0"], "in_use": 0, "queued": 0, "busy": []},
+                {"name": "port", "slots": ["10001", "10002"], "in_use": 0, "queued": 0, "busy": []}]}, "stopping": 0})
             self.assertEqual(config.resolve_host_resources(), {"browser": ("0",), "port": ("10001", "10002")})
             self.assertEqual(config.load_settings(use_root=True)["resources"], {"browser": 1, "port": ["10001", "10002"]})
             self.assertEqual(self._put(client, {"resources": {}, "confirmed": True}).json()["resources"]["items"], [])
@@ -839,6 +840,29 @@ class TestSharedResources(unittest.TestCase):
                              (False, ["gpu"]))
             self.assertIs(config.load_settings(use_root=True)["resources_tab"], False)
 
+    def test_put_with_stop_asks_the_hooks_on_removed_slots_to_stop(self):
+        from factonio.harness.runtime_parts import resource_slots as rs
+
+        with _home() as (home, client, _):
+            _write_settings(home, {"resources": {"browser": 2}})
+            caps = lambda: {"browser": ("0", "1")}  # noqa: E731
+            with rs.hold_resources({"browser": 1}, {"hook": "a", "repo": "web"}, capacities_fn=caps) as first, \
+                    rs.hold_resources({"browser": 1}, {"hook": "b", "repo": "web"}, capacities_fn=caps) as second:
+                self.assertEqual(client.get(f"{API}/v2/policy").json()["resources"]["items"][0]["busy"], ["0", "1"])
+                res = self._put(client, {"resources": {"browser": 1}, "confirmed": True})
+                self.assertEqual(res.json()["stopping"], 0)
+                board = client.get(f"{API}/v2/resources").json()["items"][0]
+                self.assertEqual([s["label"] for s in board["retiring"]], ["1"])
+                for bad in ({"resources": {"browser": 1}, "stop": "yes", "confirmed": True}, {"stop": True, "confirmed": True}):
+                    self.assertEqual(self._put(client, bad).status_code, 422)
+                res = self._put(client, {"resources": {"browser": 1}, "stop": True, "confirmed": True})
+                self.assertEqual(res.json()["stopping"], 1)
+                for _ in range(200):
+                    if second.stopped is not None:
+                        break
+                    threading.Event().wait(0.05)
+                self.assertEqual((first.stopped, second.stopped), (None, proj.STOP_REASON))
+
     def test_board_serves_each_slot_holder_and_the_fifo_queue_with_card_titles(self):
         import threading
         from factonio.harness.runtime_parts.resource_slots import hold_resources
@@ -850,7 +874,7 @@ class TestSharedResources(unittest.TestCase):
                 conn.execute("INSERT INTO tasks VALUES ('t_a', 'Build: checkout', 'running', 'ws-checkout')")
                 conn.commit()
             self.assertEqual(client.get(f"{API}/v2/resources").json(), {"tab": True, "error": None, "items": [
-                {"name": "browser", "slots": [{"label": "0", "holder": None}], "queue": []}]})
+                {"name": "browser", "slots": [{"label": "0", "holder": None}], "retiring": [], "queue": []}]})
             caps = lambda: {"browser": ("0",)}  # noqa: E731
             queued = threading.Event()
 

@@ -648,7 +648,7 @@ async def _v2_json_body(request: Request) -> Any:
         raise _v2_error(422, "invalid_request", "Request body must be valid UTF-8 JSON.") from None
 
 
-_RESOURCES_FIELDS = ("resources", "tab", "confirmed")
+_RESOURCES_FIELDS = ("resources", "tab", "stop", "confirmed")
 _RESOURCES_OWNER_ONLY = "Shared resource capacity is owner-only: it cannot be changed from a Factonio worker."
 
 
@@ -666,9 +666,10 @@ def v2_resources(request: Request):
 @router.put("/v2/resources")
 def v2_put_resources(request: Request, payload: Any = Depends(_v2_json_body)):
     """Replace the owner's ``settings.resources`` and/or set ``settings.resources_tab``
-    (``{resources?: {name: count | [slot names]}, tab?: bool, confirmed: true}``, at least one of the two), validated
-    like the config file and stored compactly in one write. ``403`` from a worker; ``422`` on any other body (nothing
-    is written); ``503`` when `config.yaml` is unreadable. ``200 {ok, resources}``."""
+    (``{resources?: {name: count | [slot names]}, tab?: bool, stop?: bool, confirmed: true}``, at least one of the
+    first two), validated like the config file and stored compactly in one write. ``stop: true`` then asks every hook
+    holding a slot the new capacity lacks to stop; without it those hooks finish first. ``403`` from a worker; ``422``
+    on any other body (nothing is written); ``503`` when `config.yaml` is unreadable. ``200 {ok, resources, stopping}``."""
     _v2_query(request, ())
     if _config.is_worker_profile():
         raise _v2_error(403, "forbidden", _RESOURCES_OWNER_ONLY)
@@ -677,15 +678,18 @@ def v2_put_resources(request: Request, payload: Any = Depends(_v2_json_body)):
         if any(k not in _RESOURCES_FIELDS for k in body) or not ({"resources", "tab"} & body.keys()):
             raise _validation.unprocessable("Body must be {resources?, tab?, confirmed} with resources or tab.")
         _validation.require_confirmed(body)
+        if not isinstance(body.get("stop", False), bool):
+            raise _validation.unprocessable("stop must be true or false.")
         try:
-            _config.save_resource_settings(body)
+            _config.save_resource_settings({k: v for k, v in body.items() if k in ("resources", "tab")})
         except ValueError as exc:
             raise _validation.unprocessable(str(exc)) from None
     settings = _config.read_plugin_settings_strict()
     if settings is None:
         raise _v2_error(503, "store_unavailable", "config.yaml is unreadable after the write.")
+    stopping = _projection_repos.stop_removed_slots(settings) if body.get("stop") is True else 0
     return _v2_public(_schemas.ResourcesWriteResponseV2,
-                      {"ok": True, "resources": _projection_repos.resources_policy(settings)})
+                      {"ok": True, "resources": _projection_repos.resources_policy(settings), "stopping": stopping})
 
 
 @router.post("/v2/trail/decisions", status_code=201)

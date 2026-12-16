@@ -322,7 +322,7 @@ export const V2_POLICY = {
     file_sink: 'default', sinks: ['file', 'http'], auth_header_env: ['OTEL_EXPORTER_OTLP_TRACES_HEADERS', 'OTEL_EXPORTER_OTLP_HEADERS'],
     auth_headers_configured: 1, warnings: [],
   },
-  resources: { tab: true, name_hint: 'Letters, digits and _, starting with a letter. Names may not differ only by case.', slot_hint: 'Slot names are unique and contain no spaces or commas.', error: null, items: [{ name: 'browser', slots: ['0'], in_use: 1, queued: 1 }, { name: 'port', slots: ['10001', '10002'], in_use: 1, queued: 0 }] },
+  resources: { tab: true, name_hint: 'Letters, digits and _, starting with a letter. Names may not differ only by case.', slot_hint: 'Slot names are unique and contain no spaces or commas.', error: null, items: [{ name: 'browser', slots: ['0'], in_use: 1, queued: 1, busy: ['0'] }, { name: 'port', slots: ['10001', '10002'], in_use: 1, queued: 0, busy: ['10001'] }] },
   doctor: {
     ok: false, failing: ['GitLab CLI signed in'], warnings_count: 1,
     checks: [{ name: 'Kanban database', ok: true }, { name: 'GitHub CLI signed in', ok: true }, { name: 'GitLab CLI signed in', ok: false }, { name: 'Decision trail', ok: true }, { name: 'Worker profile', ok: true }],
@@ -334,9 +334,9 @@ const RES_NOW = Date.now() / 1000;
 const resUser = (card_id, title, workstream, hook, repo, minutesAgo) => ({ card_id, title, workstream, hook, repo, since: RES_NOW - minutesAgo * 60 });
 export const V2_RESOURCES = {
   tab: true, error: null, items: [
-    { name: 'browser', slots: [{ label: '0', holder: resUser('t_b1', 'Build: checkout redesign', 'checkout-redesign', 'e2e', 'acme/web', 3) }],
+    { name: 'browser', slots: [{ label: '0', holder: resUser('t_b1', 'Build: checkout redesign', 'checkout-redesign', 'e2e', 'acme/web', 3) }], retiring: [],
       queue: [{ ...resUser('t_v7', 'Verify: search v2', 'search-v2', 'e2e', 'acme/web', 1), needed: 1 }] },
-    { name: 'port', slots: [{ label: '10001', holder: resUser('t_a3', 'Verify: api auth', 'api-auth', 'integration', 'acme/api', 7) }, { label: '10002', holder: null }], queue: [] },
+    { name: 'port', slots: [{ label: '10001', holder: resUser('t_a3', 'Verify: api auth', 'api-auth', 'integration', 'acme/api', 7) }, { label: '10002', holder: null }], retiring: [], queue: [] },
   ],
 };
 

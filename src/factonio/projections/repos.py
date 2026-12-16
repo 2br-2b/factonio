@@ -42,7 +42,7 @@ from ..foundation.store_kanban import query_card_heads, resolve_kanban_db_path
 from ..foundation.validators import RESOURCE_NAME_HINT, RESOURCE_SLOT_HINT, validate_host_resources
 from ..harness import approval
 from ..harness.approval import APPROVALS_FILE
-from ..harness.runtime_parts.resource_slots import resource_status
+from ..harness.runtime_parts.resource_slots import resource_status, stop_outside
 from ..metrics import otlp
 from ..setup.profile_setup import run_doctor
 from . import memo
@@ -666,8 +666,19 @@ def resources_policy(settings: Mapping[str, Any]) -> dict[str, Any]:
     capacities, status, error = _resource_status(settings)
     return {"tab": settings.get("resources_tab") is True, "name_hint": RESOURCE_NAME_HINT, "slot_hint": RESOURCE_SLOT_HINT,
             "error": error, "items": [
-        {"name": name, "slots": list(labels), "in_use": len(status[name]["held"]), "queued": len(status[name]["queued"])}
+        {"name": name, "slots": list(labels), "in_use": len(status[name]["held"]), "queued": len(status[name]["queued"]),
+         "busy": sorted({h["label"] for h in status[name]["held"]})}
         for name, labels in sorted(capacities.items())]}
+
+
+STOP_REASON = "the host owner removed the shared resource slot it held"
+
+
+def stop_removed_slots(settings: Mapping[str, Any]) -> int:
+    """Ask the hooks holding a slot ``settings.resources`` no longer has to stop (`resource_slots.stop_outside`);
+    an invalid setting stops nothing. Returns how many hooks were asked."""
+    capacities, _status, error = _resource_status(settings)
+    return 0 if error is not None else stop_outside(capacities, STOP_REASON)
 
 
 def resources_board(settings: Mapping[str, Any]) -> dict[str, Any]:
@@ -686,6 +697,7 @@ def resources_board(settings: Mapping[str, Any]) -> dict[str, Any]:
     for name, labels in sorted(capacities.items()):
         holders = {e["label"]: who(e) for e in status[name]["held"]}
         items.append({"name": name, "slots": [{"label": label, "holder": holders.get(label)} for label in labels],
+                      "retiring": [{"label": label, "holder": holders.get(label)} for label in status[name]["retiring"]],
                       "queue": [{**who(e), "needed": e["needed"]} for e in status[name]["queued"]]})
     return {"tab": settings.get("resources_tab") is True, "error": error, "items": items}
 

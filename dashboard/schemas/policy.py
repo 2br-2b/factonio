@@ -112,6 +112,7 @@ class SharedResourceV2(Wire):
     slots: list[str]
     in_use: int = Field(ge=0)
     queued: int = Field(ge=0)
+    busy: list[str] = Field(description="Labels held right now, including removed slots still finishing.")
 
 
 class ResourcesPolicyV2(Wire):
@@ -144,6 +145,7 @@ class ResourceSlotV2(Wire):
 class ResourceBoardItemV2(Wire):
     name: str
     slots: list[ResourceSlotV2]
+    retiring: list[ResourceSlotV2] = Field(description="Removed slots still held until their hooks end.")
     queue: list[ResourceQueueEntryV2]
 
 
@@ -160,6 +162,7 @@ class ResourcesWriteResponseV2(Wire):
 
     ok: Literal[True]
     resources: ResourcesPolicyV2
+    stopping: int = Field(ge=0, description="Hooks asked to stop because they held a slot the write removed.")
 
 
 class PolicyResponse(Wire):

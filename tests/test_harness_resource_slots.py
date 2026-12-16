@@ -254,7 +254,7 @@ class TestSlotStore(unittest.TestCase):
                                          capacities_fn=lambda: {"browser": ("0",)}) as held:
                 self.assertEqual(held, {"browser": ("0",)})
             self.assertEqual(_slots().resource_status({"browser": ("0",)})["browser"],
-                             {"capacity": 1, "labels": ["0"], "held": [], "queued": []})
+                             {"capacity": 1, "labels": ["0"], "retiring": [], "held": [], "queued": []})
             self.assertEqual(os.stat(home / "plugin-data" / "factonio" / "resources.db").st_mode & 0o777, 0o600)
 
     def test_waiting_card_ids_lists_only_live_queued_workers(self):
@@ -343,6 +343,52 @@ class TestRunnerHandOff(unittest.TestCase):
             waited = next(e for e in events if e.get("event") == "hook_waiting")
             self.assertEqual(waited["message"], "Waiting for browser resource: all 1 slot in use")
 
+    def test_an_owner_stop_puts_the_running_hook_back_in_the_queue_ahead_of_later_hooks(self):
+        from factonio.harness import run_harness_hooks
+        from tests.test_harness_exclusive_hooks import _harness_repo, _set_hooks
+
+        with isolated_hermes_home() as home:
+            _write_resources(home, "        resources:\n          browser: 1\n")
+            runs = home / "runs.txt"
+            repo, _ = _harness_repo(home)
+            # The first run never ends on its own; the rerun after the stop passes at once.
+            script = ("import sys, time, pathlib; p = pathlib.Path(sys.argv[1]); n = len(p.read_text()) if p.exists() else 0;"
+                      " p.write_text('x' * (n + 1)); time.sleep(60 if n == 0 else 0)")
+            _set_hooks(repo, [{"name": "e2e", "kind": "custom", "resources": {"browser": 1},
+                               "command": [sys.executable, "-c", script, str(runs)]}])
+            started = threading.Event()
+            events: list[dict[str, Any]] = []
+            results: list[dict[str, Any]] = []
+
+            def progress(event: dict[str, Any]) -> None:
+                events.append(event)
+                if event.get("event") == "hook_started":
+                    started.set()
+
+            runner = threading.Thread(target=lambda: results.append(run_harness_hooks(repo, progress_cb=progress)))
+            runner.start()
+            self.assertTrue(started.wait(30))
+            for _ in range(600):
+                if runs.exists():
+                    break
+                threading.Event().wait(0.05)
+            late = _Waiter({"browser": 1}, lambda: {"browser": ("0",)})
+            late.start()
+            self.assertTrue(late.waiting.wait(30))
+            reason = "the host owner removed the shared resource slot it held"
+            for _ in range(200):
+                if _slots().stop_outside({}, reason):
+                    break
+                threading.Event().wait(0.05)
+            runner.join(60)
+            e2e = results[0]["results"][0]
+            self.assertEqual((e2e["ok"], e2e["requeued"], runs.read_text()), (True, [reason], "xx"))
+            self.assertFalse(late.held.is_set())
+            self.assertEqual([e.get("event") for e in events if e.get("name") == "e2e"].count("hook_started"), 2)
+            self.assertTrue(late.held.wait(30))
+            late.release.set()
+            late.join(30)
+
     def test_a_hook_without_resources_never_touches_the_store(self):
         from factonio.harness import run_harness_hooks
         from tests.test_harness_exclusive_hooks import _harness_repo
@@ -424,6 +470,108 @@ class TestClaimLoosening(unittest.TestCase):
                                                         for why in reasons], gate)
                     self.assertEqual((gate["loosened"], gate["loosened_hook_commands"]),
                                      (bool(reasons), ["props"] if reasons else []))
+
+
+
+def _row(rid: int, hold: str, resource: str, *, needed: int = 1, label: Any = None, waiting: bool = False,
+         within: str = "", hook: str = "h") -> dict[str, Any]:
+    return {"id": rid, "hold": hold, "within": within, "resource": resource, "needed": needed, "label": label,
+            "acquired_at": None if waiting else 1.0, "hook": hook, "repo": "r"}
+
+
+class TestDeadlocks(unittest.TestCase):
+    CAPS = {"browser": ("0",), "port": ("1",)}
+
+    def test_a_hook_waiting_inside_a_hook_that_holds_its_slot_is_the_victim(self):
+        rows = [_row(1, "outer", "browser", label="0", hook="e2e"), _row(2, "inner", "browser", waiting=True, within="outer", hook="nested")]
+        victim = _slots().deadlock_victim(rows, self.CAPS)
+        self.assertEqual(victim[0], 2)
+        self.assertEqual(victim[1], "Shared resources would deadlock: e2e (r) holds browser and runs a hook that waits; "
+                                    "nested (r) holds nothing and waits for browser. This hook gave up so the others can run.")
+
+    def test_a_cycle_through_another_workstream_names_its_newest_waiter_not_a_bystander(self):
+        rows = [_row(1, "p", "browser", label="0"), _row(2, "q", "port", label="1"), _row(3, "p", "port", waiting=True),
+                _row(4, "r", "browser", waiting=True, within="q"), _row(5, "s", "browser", waiting=True)]
+        self.assertEqual(_slots().deadlock_victim(rows, self.CAPS)[0], 4)
+
+    def test_ordinary_waits_and_claims_the_owner_must_raise_are_not_cycles(self):
+        dl = _slots().deadlock_victim
+        self.assertIsNone(dl([_row(1, "a", "browser", label="0"), _row(2, "b", "browser", waiting=True)], self.CAPS))
+        self.assertIsNone(dl([_row(1, "a", "browser", label="0"), _row(2, "b", "gpu", waiting=True, within="a")], self.CAPS))
+        self.assertIsNone(dl([_row(1, "a", "browser", label="0"), _row(2, "b", "port", waiting=True, within="a")], self.CAPS))
+
+    def test_a_nested_run_that_needs_its_outer_hooks_slot_gives_up_instead_of_hanging(self):
+        _fast_polls(self)
+        with isolated_hermes_home():
+            with _slots().hold_resources({"browser": 1}, HOLDER, capacities_fn=lambda: {"browser": ("0",)}) as held:
+                code = ("import sys; sys.path.insert(0, sys.argv[1]);"
+                        "from factonio.harness.runtime_parts import resource_slots as rs; rs.POLL_INTERVAL_S = 0.01\n"
+                        "try:\n"
+                        "    with rs.hold_resources({'browser': 1}, {'hook': 'nested', 'repo': 'r'}, capacities_fn=lambda: {'browser': ('0',)}):\n"
+                        "        print('held')\n"
+                        "except rs.ResourceDeadlock as exc:\n"
+                        "    print(exc)")
+                out = subprocess.run([sys.executable, "-c", code, str(PLUGIN_ROOT / "src")], capture_output=True, text=True,
+                                     timeout=60, env={**os.environ, **_slots().resource_env(held)})
+            self.assertTrue(out.stdout.startswith("Shared resources would deadlock: e2e (svc) holds browser"), out.stdout + out.stderr)
+
+
+class TestCapacityChanges(unittest.TestCase):
+    def test_lowering_capacity_lets_hooks_on_removed_slots_finish_before_another_starts(self):
+        _fast_polls(self)
+        with isolated_hermes_home():
+            caps = {"now": ("0", "1", "2")}
+            holders = [_Waiter({"browser": 1}, lambda: {"browser": caps["now"]}) for _ in range(3)]
+            for w in holders:
+                w.start()
+                self.assertTrue(w.held.wait(30))
+            self.assertEqual([w.labels["browser"] for w in holders], [("0",), ("1",), ("2",)])
+            caps["now"] = ("0", "1")
+            holders[0].release.set()
+            holders[0].join(30)
+            late = _Waiter({"browser": 1}, lambda: {"browser": caps["now"]})
+            late.start()
+            self.assertTrue(late.waiting.wait(30))
+            self.assertEqual(late.messages[-1], "Waiting for browser resource: 1 removed slot is still in use; it frees up "
+                                                "as those hooks end")
+            self.assertEqual(_slots().resource_status({"browser": caps["now"]})["browser"]["retiring"], ["2"])
+            holders[2].release.set()
+            self.assertTrue(late.held.wait(30))
+            self.assertEqual(late.labels["browser"], ("0",))
+            for w in (holders[1], late):
+                w.release.set()
+                w.join(30)
+
+    def test_a_process_the_hook_starts_after_the_stop_arrived_is_ended_too(self):
+        _fast_polls(self)
+        with isolated_hermes_home():
+            with _slots().hold_resources({"browser": 1}, HOLDER, capacities_fn=lambda: {"browser": ("0",)}) as held:
+                _slots().stop_outside({}, "slot removed")
+                for _ in range(600):
+                    if held.stopped is not None:
+                        break
+                    threading.Event().wait(0.01)
+                late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                        env={**os.environ, **_slots().resource_env(held)})
+                self.assertIsNotNone(late.wait(30))
+
+    def test_the_owner_stop_ends_only_the_hook_on_a_removed_slot(self):
+        _fast_polls(self)
+        with isolated_hermes_home():
+            caps = lambda: {"browser": ("0", "1")}  # noqa: E731
+            keep = _Waiter({"browser": 1}, caps)
+            keep.start()
+            self.assertTrue(keep.held.wait(30))
+            with _slots().hold_resources({"browser": 1}, HOLDER, capacities_fn=caps) as held:
+                self.assertEqual(held["browser"], ("1",))
+                sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                           env={**os.environ, **_slots().resource_env(held)})
+                self.assertEqual(_slots().stop_outside({"browser": ("0",)}, "slot removed"), 1)
+                self.assertIsNotNone(sleeper.wait(30))
+                self.assertEqual(held.stopped, "slot removed")
+            keep.release.set()
+            keep.join(30)
+            self.assertTrue(keep.held.is_set())
 
 
 if __name__ == "__main__":

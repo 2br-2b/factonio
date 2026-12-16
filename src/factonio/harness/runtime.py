@@ -91,7 +91,7 @@ from .runtime_parts.env_sessions import (
     runtime_runner, session_command, setup_step, CONTAINER_MKDIR_TIMEOUT_S as CONTAINER_MKDIR_TIMEOUT_S,
     HOST_RUNTIME as HOST_RUNTIME, session_cache_env as session_cache_env,
 )
-from .runtime_parts.resource_slots import hold_resources, resource_env, resource_status
+from .runtime_parts.resource_slots import ResourceDeadlock, hold_resources, resource_env, resource_status
 from .runtime_parts.setup_approval import (
     execution_approval_kwargs, owned_label, owned_worktree, refused_setup, standalone_setup_refusal,
     STANDALONE_SETUP_ERROR as STANDALONE_SETUP_ERROR,
@@ -688,7 +688,9 @@ def _execute_hook(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
     """`_run_hook_body`, first holding the hook's ``resources`` host slots (`resource_slots.hold_resources`): queued
     with one ``hook_waiting`` progress event per new reason, the command run with ``FACTONIO_RESOURCE_<NAME>``, the
     slots released when it ends. The wait is not part of ``duration_s``; the result carries it as ``resource_wait_s``
-    next to the held ``resources`` labels."""
+    next to the held ``resources`` labels. A wait that would deadlock fails the hook without running it. A hook the
+    owner stops to free a removed slot goes back in the queue at its old place and runs again from the start once it
+    holds its slots; ``requeued`` lists each stop's reason and ``resource_wait_s`` counts every wait."""
     body = (hook, root, hook_timeout, base_ref, cache_dirs, progress_cb, cache_env, session, opt_outs, slotted, as_of,
             changed_files_file)
     claims = hook.get("resources")
@@ -696,11 +698,27 @@ def _execute_hook(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref:
         return _run_hook_body(*body)
     public = hook_public(hook, hook_timeout)
     queued = time.monotonic()
-    with hold_resources(claims, {"hook": hook["name"], "repo": root.name},
-                        lambda info: emit_progress(progress_cb, {"event": "hook_waiting", **public, **info})) as held:
-        wait_s = round(time.monotonic() - queued, 3)
-        entry = _run_hook_body(*body, resource_vars=resource_env(held))
-    return {**entry, "resources": {name: list(labels) for name, labels in held.items()}, "resource_wait_s": wait_s}
+    requeued: list[str] = []
+    try:
+        with hold_resources(claims, {"hook": hook["name"], "repo": root.name},
+                            lambda info: emit_progress(progress_cb, {"event": "hook_waiting", **public, **info})) as held:
+            wait_s = time.monotonic() - queued
+            entry = _run_hook_body(*body, resource_vars=resource_env(held))
+            while held.stopped is not None:
+                requeued.append(held.stopped)
+                again = time.monotonic()
+                held.requeue()
+                wait_s += time.monotonic() - again
+                entry = _run_hook_body(*body, resource_vars=resource_env(held))
+    except ResourceDeadlock as exc:
+        emit_progress(progress_cb, {"event": "hook_finished", **public, "ok": False, "duration_s": 0.0})
+        return {**public, "command": hook["command"], "exit_code": None, "ok": False, "timed_out": False, "stdout": "",
+                "stderr": str(exc), "duration_s": 0.0, "resources": {}, "deadlock": str(exc),
+                "resource_wait_s": round(time.monotonic() - queued, 3)}
+    if requeued:
+        entry = {**entry, "requeued": requeued}
+    return {**entry, "resources": {name: list(labels) for name, labels in held.items()},
+            "resource_wait_s": round(wait_s, 3)}
 
 
 def _run_hook_body(hook: dict[str, Any], root: Path, hook_timeout: int, base_ref: Optional[str],
