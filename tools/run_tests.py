@@ -20,14 +20,13 @@ With ``--coverage-dir DIR``, every worker runs under ``coverage run --parallel-m
 ``DIR`` (outside the checkout), then combines the shards and exports ``DIR/coverage.json`` for
 ``tools/code_health_check.py``.
 
-When the root ``HERMES_HOME``'s ``plugin-data/factonio`` exists (POSIX only), warm-up and the suite hold the Harness
-host hook lock shared, so an ``exclusive`` hook (the journey probe) never overlaps a test run on the same host.
+Discovery defaults to everyday tests. Use ``--full`` for load and subprocess journey probes;
+explicit dotted modules, classes and methods always run as requested.
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import json
 import math
@@ -42,8 +41,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
-from typing import Iterator, Optional
+from typing import Optional
 
 _RAN_RE = re.compile(r"^Ran\s+(\d+)\s+tests?\s+in\s+", re.MULTILINE)
 _MODULE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -77,6 +75,18 @@ _EXPAND_MODULES: frozenset[str] = frozenset({
     "tests.test_watchdog_metrics_api",
 })
 
+# Keep proposal, strict-bound, codec and restart checks in everyday discovery.
+_FULL_ONLY = frozenset({
+    "tests.test_journey_dogfood.TestColdSidebarSlowReads",
+    "tests.test_journey_dogfood.TestColdSidebarProbe",
+    "tests.test_journey_dogfood.TestHistorySidebarProbe",
+    "tests.test_journey_dogfood.TestHistorySyntheticHomes",
+    "tests.test_journey_dogfood.TestHistoryCalibrationScale",
+    "tests.test_journey_dogfood.TestHistory1xScale",
+    "tests.test_journey_dogfood.TestHistory2xScale",
+    "tests.test_projection_store.TestStoreControls",
+})
+
 # Measured seconds per target (median of CI `-v` shard logs, under coverage on 4-core runners). Targets
 # missing from it are estimated: a class target pro-rates its module's entry by test count, anything else
 # weighs its file size at _BYTES_PER_SECOND (about the median CI ratio).
@@ -106,8 +116,12 @@ def expand(name):
         if isinstance(obj, type) and issubclass(obj, unittest.TestCase) and obj not in seen:
             seen.add(obj)
             cnt = loader.loadTestsFromTestCase(obj).countTestCases()
-            if cnt > 0:
-                out.append([name + "." + attr, cnt])
+            target = name + "." + attr
+            if target == "tests.test_desktop_plugin.TestCaptureStaticTargets":
+                # Only one method launches Chromium; preserve the static checks.
+                out.extend([target + "." + method, 1] for method in loader.getTestCaseNames(obj))
+            elif cnt > 0:
+                out.append([target, cnt])
     if full <= 0 or not out:
         return "no tests in TestCase classes"
     if sum(c for _, c in out) != full:
@@ -314,6 +328,7 @@ def _load_expansion(root: Path, modules: list[str], python_exe: str) -> tuple[ob
 
 def expand_targets(
     root: Path, modules: list[str], *, python_exe: str = sys.executable, strict: bool = False,
+    split: Optional[frozenset[str]] = None,
 ) -> tuple[list[str], dict[str, int]]:
     """Split ``_EXPAND_MODULES`` members of ``modules`` into per-class targets.
 
@@ -322,14 +337,15 @@ def expand_targets(
     ``strict`` (shard mode) it raises ValueError naming the module and why instead, since another
     shard's run may have split it and the shards would then partition different lists.
     """
-    candidates = [m for m in modules if m in _EXPAND_MODULES]
+    split = _EXPAND_MODULES if split is None else split
+    candidates = [m for m in modules if m in split]
     payload, load_error = _load_expansion(root, candidates, python_exe) if candidates else (None, "")
     targets: list[str] = []
     counts: dict[str, int] = {}
     for module in modules:
-        expansion = _parse_expansion(payload, module) if module in _EXPAND_MODULES else None
+        expansion = _parse_expansion(payload, module) if module in split else None
         if expansion is None:
-            if strict and module in _EXPAND_MODULES:
+            if strict and module in split:
                 raw = payload.get(module) if isinstance(payload, dict) else None
                 why = load_error or (raw if isinstance(raw, str) else "malformed loader output")
                 raise ValueError(f"--shard: cannot split {module} into class targets ({why}); "
@@ -367,78 +383,6 @@ def warm_npx_cache(root: Path, env: dict[str, str]) -> None:
             )
         except (OSError, subprocess.SubprocessError):
             continue
-
-
-HOST_LOCK_ENV = "FACTONIO_HOST_HOOK_LOCK"
-
-
-def root_hermes_home() -> Path:
-    """The root ``HERMES_HOME`` (``store_kanban.get_root_hermes_home_path`` without importing Hermes): the active
-    ``HERMES_HOME`` (default ``~/.hermes``) with a terminal ``profiles/<name>`` stripped."""
-    raw = os.environ.get("HERMES_HOME", "").strip()
-    suffix = os.environ.get("HERMES_DATA_DIR_SUFFIX", "")
-    active = Path(os.path.expanduser(os.path.expandvars(raw))) if raw else Path.home() / f".hermes{suffix}"
-    return active.parent.parent if active.parent.name == "profiles" else active
-
-
-def _posix_fcntl() -> Optional[ModuleType]:
-    try:
-        import fcntl
-    except ImportError:  # non-POSIX: no flock
-        return None
-    return fcntl
-
-
-def _acquire_shared(fcntl_mod: ModuleType, directory: Path) -> int:
-    """``hooks.lock`` held shared after passing ``hooks.turnstile`` (as ``harness/runtime_parts/host_lock.py``)."""
-    directory.mkdir(mode=0o700, exist_ok=True)
-    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
-    lock_fd = os.open(directory / "hooks.lock", flags, 0o600)
-    try:
-        turnstile = os.open(directory / "hooks.turnstile", flags, 0o600)
-        try:
-            fcntl_mod.flock(turnstile, fcntl_mod.LOCK_EX)
-            fcntl_mod.flock(lock_fd, fcntl_mod.LOCK_SH)
-        finally:
-            os.close(turnstile)  # admitted: a waiting exclusive hook may take the turnstile now
-    except BaseException:
-        os.close(lock_fd)
-        raise
-    return lock_fd
-
-
-@contextlib.contextmanager
-def host_hook_lock_shared() -> Iterator[Optional[str]]:
-    """Hold the host hook lock shared for the body and expose it to children as ``FACTONIO_HOST_HOOK_LOCK``; yields
-    the lock's realpath, or ``None`` when not joined (no ``<root>/plugin-data/factonio``, non-POSIX, or a lock setup
-    ``OSError``). A run nested under this root's held lock inherits it without waiting again."""
-    data = root_hermes_home() / "plugin-data" / "factonio"
-    fcntl = _posix_fcntl()
-    if fcntl is None or not data.is_dir():
-        yield None
-        return
-    directory = data / "host-locks"
-    if os.environ.get(HOST_LOCK_ENV) == os.path.realpath(directory / "hooks.lock"):
-        yield os.environ[HOST_LOCK_ENV]
-        return
-    try:
-        lock_fd = _acquire_shared(fcntl, directory)
-    except OSError as exc:
-        print(f"Host hook lock unavailable, running unlocked: {type(exc).__name__}: {exc.strerror or exc}",
-              file=sys.stderr)
-        yield None
-        return
-    marker = os.path.realpath(directory / "hooks.lock")
-    previous = os.environ.get(HOST_LOCK_ENV)
-    os.environ[HOST_LOCK_ENV] = marker
-    try:
-        yield marker
-    finally:
-        if previous is None:
-            os.environ.pop(HOST_LOCK_ENV, None)
-        else:
-            os.environ[HOST_LOCK_ENV] = previous
-        os.close(lock_fd)
 
 
 def _build_env(root: Path) -> dict[str, str]:
@@ -654,9 +598,12 @@ def _print_summary(results: list[ModuleResult], wall_s: float, exit_code: int) -
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run Factonio unittest modules in parallel.")
-    parser.add_argument("modules", nargs="*", help="Optional dotted test modules (default: all tests/test_*.py).")
+    parser.add_argument("modules", nargs="*", help="Dotted unittest targets (default: everyday discovery).")
+    parser.add_argument("--full", action="store_true", help="Include load and subprocess journey probes.")
     parser.add_argument("-j", "--workers", type=int, default=default_workers(), help="Parallel worker count.")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent, help="Repository root.")
+    parser.add_argument("--affected-base", metavar="REF", help="Skip disjoint browser/backend probes since the merge "
+                        "base with REF (everyday discovery only; unknown changes run all everyday tests).")
     parser.add_argument("--shard", type=str, default=None, help="Run 1-based shard I/N (e.g. 1/4).")
     parser.add_argument("--coverage-dir", type=Path, default=None, help="Directory for parallel coverage + coverage.json.")
     parser.add_argument("--coverage-shard", type=Path, default=None, help="Write combined shard .coverage here (skip JSON).")
@@ -667,13 +614,71 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _changed_paths(root: Path, base: str) -> list[str]:
+    """Include local changes and untracked files. Missing history must never narrow a run."""
+    if not base or base.startswith("-"):
+        return []
+    paths: list[str] = []
+    for cmd in (["diff", "--name-only", "--no-renames", "-z", "--merge-base", base, "--"],
+                ["ls-files", "--others", "--exclude-standard", "-z"]):
+        try:
+            out = subprocess.run(["git", *cmd], cwd=root, capture_output=True, check=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        paths.extend(os.fsdecode(path) for path in out.stdout.split(b"\0") if path)
+    return paths
+
+
+_BROWSER_TESTS = frozenset({
+    "tests.test_cli_and_tools.TestRailHeaderLayoutInChromium",
+    "tests.test_cli_and_tools.TestKeyboardFocusInChromium",
+    "tests.test_cli_and_tools.TestRailOneColumnGeometryInChromium",
+    "tests.test_cli_and_tools.TestRailClocksAndGateEvidenceInChromium",
+    "tests.test_desktop_plugin.TestCaptureStaticTargets.test_intervention_scenes_render_their_cards_with_an_empty_qa_overflow_in_chromium",
+})
+_BACKEND_TESTS = frozenset({"tests.test_v2_unit_rail.TestRailBackendProbe"})
+
+
+def _unaffected(paths: list[str]) -> frozenset[str]:
+    # Chromium uses fixture responses, not the Python domain. The backend probe never loads the bundle.
+    skip = _BROWSER_TESTS | _BACKEND_TESTS
+    for path in paths:
+        if ".." in path.split("/"):
+            return frozenset()
+        if path == "README.md" or (path.startswith("docs/") and path.endswith(".md")):
+            continue
+        if path.startswith("src/factonio/") and path.endswith(".py"):
+            skip -= _BACKEND_TESTS
+        elif path == "desktop/plugin.js" or path.startswith("src/desktop/"):
+            skip -= _BROWSER_TESTS
+        else:
+            return frozenset()
+    return skip if paths else frozenset()
+
+
+def _affected_targets(root: Path, targets: list[str], base: str) -> list[str]:
+    skip = _unaffected(_changed_paths(root, base))
+    if not skip:
+        return targets
+    split = frozenset(".".join(t.split(".")[:2]) for t in skip)
+    expanded, _ = expand_targets(root, targets, split=split)
+    return [t for t in expanded if t not in skip]
+
+
 def _resolve_target_modules(args: argparse.Namespace) -> list[str]:
     shard = parse_shard(args.shard) if args.shard is not None else None
     modules = discover_modules(args.root, args.modules or None)
     targets, counts = expand_targets(args.root, modules, strict=shard is not None)
     seconds = estimate_seconds(targets, _module_sizes(args.root, modules), counts, load_durations(DURATIONS_FILE))
+    everyday = not args.modules and not args.full
+    if everyday:
+        targets = [target for target in targets if target not in _FULL_ONLY]
     ordered = order_targets(targets, seconds)
-    return shard_modules(ordered, *shard, seconds) if shard is not None else ordered
+    selected = shard_modules(ordered, *shard, seconds) if shard is not None else ordered
+    # Filter *after* sharding so a missing base or failed optional split never moves tests between shards.
+    if everyday and args.affected_base:
+        return _affected_targets(args.root, selected, args.affected_base)
+    return selected
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -697,18 +702,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not modules:
         print(f"No test modules found under {args.root / 'tests'}", file=sys.stderr)
         return 2
-    with host_hook_lock_shared():
-        if args.workers > 1 and len(modules) > 1:
-            warm_npx_cache(args.root, dict(os.environ))
-        code, results, wall = run_suite(
-            args.root,
-            modules,
-            workers=args.workers,
-            coverage_dir=args.coverage_dir,
-            coverage_shard=args.coverage_shard,
-            failfast=args.failfast,
-            verbose=args.verbose,
-        )
+    if args.workers > 1 and len(modules) > 1:
+        warm_npx_cache(args.root, dict(os.environ))
+    code, results, wall = run_suite(
+        args.root,
+        modules,
+        workers=args.workers,
+        coverage_dir=args.coverage_dir,
+        coverage_shard=args.coverage_shard,
+        failfast=args.failfast,
+        verbose=args.verbose,
+    )
     _print_summary(results, wall, code)
     return code
 

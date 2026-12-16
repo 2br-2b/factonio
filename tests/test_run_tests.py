@@ -9,12 +9,9 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Optional
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,10 +27,6 @@ def _load_run_tests() -> ModuleType:
 
 
 rt = _load_run_tests()
-
-
-def stat_mode(path: Path) -> int:
-    return os.stat(path).st_mode & 0o777
 
 
 class TestRunTestsTool(unittest.TestCase):
@@ -286,6 +279,7 @@ class TestClassLevelExpansion(unittest.TestCase):
         mod = "tests.test_m"
         good = {mod: [["tests.test_m.A", 2]]}
         self.assertEqual(rt._parse_expansion(good, mod), [("tests.test_m.A", 2)])
+        bad: object
         for bad in (None, [], "x", {mod: None}, {mod: []}, {mod: "x"}, {mod: [["tests.test_m.A"]]},
                     {mod: [["tests.test_other.A", 1]]}, {mod: [["tests.test_m.A", 0]]},
                     {mod: [["tests.test_m.A", True]]}, {mod: [["tests.test_m.A", 1.0]]},
@@ -546,261 +540,82 @@ class TestNpxCacheWarmUp(unittest.TestCase):
                 suite.assert_called_once()
 
 
-_HOLDER = """import importlib.util, pathlib, sys, time
-spec = importlib.util.spec_from_file_location("rt_holder", sys.argv[1])
-rt = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = rt
-spec.loader.exec_module(rt)
-logs, name = pathlib.Path(sys.argv[2]), sys.argv[3]
-with rt.host_hook_lock_shared() as marker:
-    (logs / (name + ".in")).write_text(str(marker))
-    deadline = time.time() + 60
-    while not (logs / (name + ".release")).exists() and time.time() < deadline:
-        time.sleep(0.02)
-(logs / (name + ".out")).write_text("")
-"""
+class TestSuiteSelection(unittest.TestCase):
+    def resolve(self, *args):
+        return rt._resolve_target_modules(rt.build_parser().parse_args(args))
 
-_LOCK_PROBE = """import fcntl, os, unittest
-class T(unittest.TestCase):
-    def test_lock(self):
-        marker = os.environ["FACTONIO_HOST_HOOK_LOCK"]
-        self.assertEqual(marker, os.environ["EXPECTED_LOCK"])
-        fd = os.open(marker, os.O_RDWR)
-        try:
-            with self.assertRaises(BlockingIOError):  # the runner still holds the lock shared
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared admission still works
-        finally:
-            os.close(fd)
-"""
+    def test_everyday_keeps_fast_contracts_and_owner_cli_and_full_restores_probes(self):
+        everyday = set(self.resolve())
+        journey = "tests.test_journey_dogfood."
+        store = "tests.test_projection_store."
+        costly = {journey + name for name in (
+            "TestHistorySyntheticHomes", "TestHistoryCalibrationScale", "TestHistory1xScale", "TestHistory2xScale",
+            "TestHistorySidebarProbe", "TestColdSidebarSlowReads", "TestColdSidebarProbe",
+        )} | {store + "TestStoreControls"}
+        self.assertFalse(everyday & costly)
+        self.assertTrue({journey + "TestColdSidebarProposal", journey + "TestColdSidebarStrictBound",
+                         store + "TestCodec", store + "TestRestart", "tests.test_owner_cli_e2e"} <= everyday)
+        self.assertEqual(set(self.resolve("--full")), everyday | costly)
+        self.assertIn(store + "TestStoreControls", self.resolve(store[:-1]))
+        self.assertCountEqual(self.resolve(*sorted(costly)), costly)
 
+    def test_only_disjoint_integrations_are_omitted_and_unknown_changes_keep_everyday(self):
+        cli = "tests.test_cli_and_tools"
+        desktop = "tests.test_desktop_plugin"
+        rail = "tests.test_v2_unit_rail"
+        modules = [cli, desktop, rail, "tests.test_owner_cli_e2e"]
+        expanded, _ = rt.expand_targets(ROOT, modules, split=frozenset(modules[:3]), strict=True)
+        browsers = {t for t in expanded if t.endswith(("InChromium", "_in_chromium"))}
+        self.assertEqual(len(browsers), 5)
+        backend = {rail + ".TestRailBackendProbe"}
+        self.assertTrue(backend <= set(expanded))
+        for paths, omit in ((["docs/PRODUCT.md"], browsers | backend), (["src/desktop/api/host.ts"], backend),
+                            (["src/factonio/config.py"], browsers)):
+            with mock.patch.object(rt, "_changed_paths", return_value=paths):
+                selected = rt._affected_targets(ROOT, modules, "main")
+            untouched = [m for m in selected if m in modules]
+            restored, _ = rt.expand_targets(ROOT, untouched, split=frozenset(modules[:3]), strict=True)
+            self.assertCountEqual([t for t in selected if t not in modules] + restored, set(expanded) - omit)
+        for paths in ([], ["docs/x.md", "unknown"], ["docs/../x.md"], ["dashboard/plugin_api.py"],
+                      ["src/desktop/a.ts", "src/factonio/b.py"]):
+            with mock.patch.object(rt, "_changed_paths", return_value=paths):
+                self.assertEqual(rt._affected_targets(ROOT, modules, "main"), modules)
+        self.assertEqual(self.resolve("--affected-base", "missing-ref-no-such-name"), self.resolve())
+        with mock.patch.object(rt, "_changed_paths", return_value=["README.md"]) as diff:
+            self.assertEqual(self.resolve("--affected-base", "main", cli), [cli])
+            self.assertIn(cli, self.resolve("--full", "--affected-base", "main"))
+            diff.assert_not_called()
+            self.assertNotIn(cli, self.resolve("--affected-base", "main"))
+        self.assertEqual(rt._changed_paths(ROOT, "--stat"), [])
 
-def _wait_for(path: Path, timeout: float = 30.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while not path.exists():
-        if time.monotonic() > deadline:
-            return False
-        time.sleep(0.02)
-    return True
+    def test_changed_paths_include_untracked_files_and_both_sides_of_renames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            git("init", "-q")
+            (root / "unknown").write_text("x")
+            git("add", "unknown")
+            git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "base")
+            git("mv", "unknown", "README.md")
+            (root / "new\nfile").touch()
+            self.assertCountEqual(rt._changed_paths(root, "HEAD"), ["unknown", "README.md", "new\nfile"])
 
-
-@unittest.skipUnless(os.name == "posix", "flock host lock is POSIX-only")
-class TestRunnerHostHookLock(unittest.TestCase):
-    """The runner shares the Harness host hook lock from warm-up through the suite, so exclusive hooks never overlap it."""
-
-    def setUp(self) -> None:
-        tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="factonio-runner-lock-"))
-        self.root = Path(tmp) / "root"
-        self.data = self.root / "plugin-data" / "factonio"
-        self.data.mkdir(parents=True)
-        self.locks = self.data / "host-locks"
-        self.marker = os.path.realpath(self.locks / "hooks.lock")
-        self.logs = Path(tmp) / "logs"
-        self.logs.mkdir()
-        self.enterContext(mock.patch.dict(os.environ, {"HERMES_HOME": str(self.root)}))
-        self.enterContext(mock.patch.object(sys, "stdout", io.StringIO()))  # the runner's own summaries
-        os.environ.pop(rt.HOST_LOCK_ENV, None)
-
-    def _exclusive(self, blocking: bool = True) -> int:
-        """Take ``hooks.lock`` exclusive through the turnstile, exactly as an ``exclusive`` Harness hook does."""
-        import fcntl
-        self.locks.mkdir(mode=0o700, exist_ok=True)
-        flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC
-        fd, turnstile = os.open(self.locks / "hooks.lock", flags, 0o600), os.open(self.locks / "hooks.turnstile", flags, 0o600)
-        try:
-            fcntl.flock(turnstile, fcntl.LOCK_EX)
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        except BlockingIOError:
-            os.close(fd)
-            raise
-        finally:
-            os.close(turnstile)
-        return fd
-
-    def _exclusive_free(self) -> bool:
-        try:
-            os.close(self._exclusive(blocking=False))
-        except BlockingIOError:
-            return False
-        return True
-
-    def _turnstile_held(self) -> bool:
-        import fcntl
-        fd = os.open(self.locks / "hooks.turnstile", os.O_RDWR | os.O_CLOEXEC)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        finally:
-            os.close(fd)
-        return False
-
-    def _holder(self, name: str, **env: str) -> subprocess.Popen[bytes]:
-        child_env = {k: v for k, v in os.environ.items() if k != rt.HOST_LOCK_ENV}
-        proc = subprocess.Popen([sys.executable, "-S", "-c", _HOLDER, str(ROOT / "tools" / "run_tests.py"),
-                                 str(self.logs), name], env={**child_env, **env}, stdin=subprocess.DEVNULL)
-        self.addCleanup(proc.wait, 60)
-        self.addCleanup((self.logs / f"{name}.release").touch)
-        return proc
-
-    def _in_thread(self, body: Any) -> tuple[threading.Thread, threading.Event]:
-        entered = threading.Event()
-
-        def run() -> None:
-            with rt.host_hook_lock_shared():
-                entered.set()
-                body()
-        thread = threading.Thread(target=run, daemon=True)
-        thread.start()
-        return thread, entered
-
-    def test_root_resolution_strips_a_terminal_profile_and_defaults_to_dot_hermes(self):
-        user = self.root.parent / "user"
-        cases = {str(self.root / "profiles" / "factonio"): self.root, str(self.root): self.root,
-                 "  ": user / ".hermes", f" {self.root}/profiles/x ": self.root}
-        for raw, expected in cases.items():
-            with mock.patch.dict(os.environ, {"HERMES_HOME": raw, "HOME": str(user)}), self.subTest(raw):
-                os.environ.pop("HERMES_DATA_DIR_SUFFIX", None)
-                self.assertEqual(rt.root_hermes_home(), expected)
-        with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.root / "profiles" / "p")}):
-            with rt.host_hook_lock_shared() as marker:  # a profile run joins its root's lock
-                self.assertEqual((marker, os.environ[rt.HOST_LOCK_ENV]), (self.marker, self.marker))
-                self.assertFalse(self._exclusive_free())
-
-    def test_shared_runs_overlap_and_an_exclusive_holder_blocks_admission(self):
-        self._holder("a")
-        self.assertTrue(_wait_for(self.logs / "a.in"))
-        self.assertEqual((self.logs / "a.in").read_text(), self.marker)
-        self._holder("b")
-        self.assertTrue(_wait_for(self.logs / "b.in"), "a second shared run must overlap the first")
-        self.assertFalse(self._exclusive_free(), "a running suite must block exclusive access")
-        for name in ("a", "b"):
-            (self.logs / f"{name}.release").touch()
-            self.assertTrue(_wait_for(self.logs / f"{name}.out"))
-        fd = self._exclusive()
-        try:
-            self._holder("c")
-            time.sleep(0.5)
-            self.assertFalse((self.logs / "c.in").exists(), "a run started while an exclusive hook held the host")
-        finally:
-            os.close(fd)
-        self.assertTrue(_wait_for(self.logs / "c.in"))
-        self.assertEqual((stat_mode(self.locks), stat_mode(self.locks / "hooks.lock")), (0o700, 0o600))
-
-    def test_a_waiting_exclusive_writer_admits_no_new_readers(self):
-        self._holder("a")
-        self.assertTrue(_wait_for(self.logs / "a.in"))
-        writer_in, writer_release = threading.Event(), threading.Event()
-
-        def writer() -> None:
-            fd = self._exclusive()
-            writer_in.set()
-            writer_release.wait(60)
-            os.close(fd)
-        threading.Thread(target=writer, daemon=True).start()
-        deadline = time.monotonic() + 30
-        while not self._turnstile_held() and time.monotonic() < deadline:  # the writer waits on the shared reader
-            time.sleep(0.02)
-        self._holder("b")
-        time.sleep(0.5)
-        self.assertFalse(writer_in.is_set() or (self.logs / "b.in").exists())
-        (self.logs / "a.release").touch()
-        self.assertTrue(writer_in.wait(30))
-        time.sleep(0.3)
-        self.assertFalse((self.logs / "b.in").exists(), "a reader overtook the exclusive writer")
-        writer_release.set()
-        self.assertTrue(_wait_for(self.logs / "b.in"))
-
-    def test_nested_run_inherits_its_roots_lock_but_a_foreign_marker_does_not_bypass_it(self):
-        fd = self._exclusive()
-        try:
-            os.environ[rt.HOST_LOCK_ENV] = self.marker  # nested under the holder of this very lock
-            with rt.host_hook_lock_shared() as marker:
-                self.assertEqual((marker, os.environ[rt.HOST_LOCK_ENV]), (self.marker, self.marker))
-            self.assertEqual(os.environ[rt.HOST_LOCK_ENV], self.marker)
-            foreign = str(self.root.parent / "other" / "plugin-data" / "factonio" / "host-locks" / "hooks.lock")
-            os.environ[rt.HOST_LOCK_ENV] = foreign
-            seen: list[str] = []
-            thread, entered = self._in_thread(lambda: seen.append(os.environ[rt.HOST_LOCK_ENV]))
-            self.assertFalse(entered.wait(0.5), "another root's marker bypassed this root's lock")
-        finally:
-            os.close(fd)
-        thread.join(30)
-        self.assertEqual((seen, os.environ[rt.HOST_LOCK_ENV]), ([self.marker], foreign))
-
-    def test_main_holds_one_shared_lock_across_warm_up_and_suite_and_releases_on_failure(self):
-        tests = self.logs / "repo" / "tests"
-        tests.mkdir(parents=True)
-        for name in ("test_a", "test_b"):
-            (tests / f"{name}.py").write_text("x = 1\n", encoding="utf-8")
-        seen: list[tuple[str, Optional[str], bool]] = []
-
-        def observe(step: str, result: Any = None) -> Any:
-            def record(*args: Any, **kwargs: Any) -> Any:
-                env = args[1] if step == "warm" else os.environ
-                seen.append((step, env.get(rt.HOST_LOCK_ENV), self._exclusive_free()))
-                if isinstance(result, BaseException):
-                    raise result
-                return result
-            return record
-        for outcome, expected in (((0, [], 0.0), 0), ((1, [], 0.0), 1)):
-            seen.clear()
-            os.environ[rt.HOST_LOCK_ENV] = "prior-value"
-            with mock.patch.object(rt, "warm_npx_cache", observe("warm")), \
-                    mock.patch.object(rt, "run_suite", observe("suite", outcome)):
-                self.assertEqual(rt.main(["--root", str(tests.parent), "-j", "2"]), expected)
-            self.assertEqual(seen, [("warm", self.marker, False), ("suite", self.marker, False)])
-            self.assertEqual(os.environ[rt.HOST_LOCK_ENV], "prior-value")
-            self.assertTrue(self._exclusive_free(), "the runner leaked its shared lock")
-        os.environ.pop(rt.HOST_LOCK_ENV)
-        with mock.patch.object(rt, "run_suite", observe("suite", RuntimeError("boom"))), \
-                self.assertRaises(RuntimeError):
-            rt.main(["--root", str(tests.parent), "-j", "1", "tests.test_a"])
-        self.assertNotIn(rt.HOST_LOCK_ENV, os.environ)
-        self.assertTrue(self._exclusive_free())
-
-    def test_real_workers_inherit_the_marker_while_the_runner_holds_the_lock(self):
-        repo = self.logs / "repo"
-        (repo / "tests").mkdir(parents=True)
-        (repo / "tests" / "__init__.py").write_text("", encoding="utf-8")
-        for name in ("test_a", "test_b"):
-            (repo / "tests" / f"{name}.py").write_text(_LOCK_PROBE, encoding="utf-8")
-        (repo / "tests" / "test_fail.py").write_text(_LOCK_PROBE + "        self.fail('boom')\n", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"EXPECTED_LOCK": self.marker}), \
-                mock.patch.object(rt, "warm_npx_cache"):
-            self.assertEqual(rt.main(["--root", str(repo), "-j", "2", "tests.test_a", "tests.test_b"]), 0)
-            self.assertEqual(rt.main(["--root", str(repo), "-j", "2", "tests.test_a", "tests.test_fail"]), 1)
-        self.assertNotIn(rt.HOST_LOCK_ENV, os.environ)
-        self.assertTrue(self._exclusive_free())
-        self.assertEqual(list(repo.rglob("__pycache__")), [])
-
-    def test_no_lock_state_without_factonio_data_or_off_posix_and_runnable_on_setup_errors(self):
-        self.data.rmdir()
-        with rt.host_hook_lock_shared() as marker:
-            self.assertEqual((marker, os.environ.get(rt.HOST_LOCK_ENV)), (None, None))
-        self.assertFalse(self.data.exists())
-        self.data.mkdir()
-        with mock.patch.dict(sys.modules, {"fcntl": None}), rt.host_hook_lock_shared() as marker:
-            self.assertEqual((marker, os.environ.get(rt.HOST_LOCK_ENV)), (None, None))
-        self.assertFalse(self.locks.exists())
-        self.locks.write_text("not a directory", encoding="utf-8")  # setup OSError: tests still run, unlocked
-        stderr = io.StringIO()
-        with mock.patch.object(sys, "stderr", stderr), rt.host_hook_lock_shared() as marker:
-            self.assertEqual((marker, os.environ.get(rt.HOST_LOCK_ENV)), (None, None))
-        self.assertIn("Host hook lock unavailable", stderr.getvalue())
-        self.locks.unlink()
-        if os.geteuid() != 0:
-            self.data.chmod(0o500)
-            self.addCleanup(self.data.chmod, 0o700)
-            with mock.patch.object(sys, "stderr", io.StringIO()), rt.host_hook_lock_shared() as marker:
-                self.assertIsNone(marker)
-            self.assertFalse(self.locks.exists())
-        tests = self.logs / "repo" / "tests"
-        tests.mkdir(parents=True)
-        (tests / "test_a.py").write_text("x = 1\n", encoding="utf-8")
-        with mock.patch.object(rt, "run_suite", return_value=(1, [], 0.0)), \
-                mock.patch.object(sys, "stderr", io.StringIO()):
-            self.assertEqual(rt.main(["--root", str(tests.parent), "-j", "1"]), 1, "a failing suite must still fail")
+    def test_runner_neither_joins_nor_advertises_host_scheduling(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HERMES_HOME": tmp}):
+            data = Path(tmp) / "plugin-data" / "factonio"
+            data.mkdir(parents=True)
+            tests = Path(tmp) / "tests"
+            tests.mkdir()
+            (tests / "__init__.py").touch()
+            for name in ("test_a", "test_b"):
+                _write_module(tests, name, "import os, unittest\nclass T(unittest.TestCase):\n"
+                              "    def test_env(self): self.assertNotIn('FACTONIO_HOST_HOOK_LOCK', os.environ)\n")
+            os.environ.pop("FACTONIO_HOST_HOOK_LOCK", None)
+            with mock.patch.object(rt, "warm_npx_cache") as warm:
+                self.assertEqual(rt.main(["--root", tmp, "-j", "2"]), 0)
+            self.assertNotIn("FACTONIO_HOST_HOOK_LOCK", warm.call_args.args[1])
+            self.assertFalse((data / "host-locks").exists())
 
 
 class TestDefaultWorkers(unittest.TestCase):
