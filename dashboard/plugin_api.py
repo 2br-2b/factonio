@@ -57,6 +57,7 @@ _projection_memo = importlib.import_module(f"{_PKG_NAME}.projections.memo")
 _projection_taxonomy = importlib.import_module(f"{_PKG_NAME}.projections.taxonomy")
 _projection_watermark = importlib.import_module(f"{_PKG_NAME}.projections.watermark")
 _projection_workstreams = importlib.import_module(f"{_PKG_NAME}.projections.workstreams")
+_projection_workstream_pause = importlib.import_module(f"{_PKG_NAME}.projections.workstream_pause")
 _projection_status_shares = importlib.import_module(f"{_PKG_NAME}.projections.status_shares")
 _repos = importlib.import_module(f"{_PKG_NAME}.repos")
 _trail = importlib.import_module(f"{_PKG_NAME}.trail")
@@ -116,6 +117,8 @@ _CAPABILITY_ROUTES: dict[str, tuple[str, str]] = {
     "trail_audit": ("GET", "/trail/audit"),
     "workstream_archive": ("POST", "/workstreams/{workstream}/archive"),
     "workstream_done": ("POST", "/workstreams/{workstream}/done"),
+    "workstream_pause": ("POST", "/workstreams/{workstream}/pause"),
+    "workstream_resume": ("POST", "/workstreams/{workstream}/resume"),
     "workstream_report": ("GET", "/workstreams/{workstream}/report"),
     "v2_events": ("GET", "/v2/events"),
     "v2_evidence_draft": ("POST", "/v2/trail/evidence-draft"),
@@ -361,6 +364,21 @@ def workstream_report(workstream: str, profile: Optional[str] = Query(None)):
 def archive_workstream_route(workstream: str, payload: Any = Body(None), profile: Optional[str] = Query(None)):
     """Archive every Factonio card of ``workstream`` (explicit human confirmation; refuses while any card runs)."""
     return _control_actions.archive_workstream(workstream, payload)
+
+
+@router.post("/workstreams/{workstream}/pause")
+def pause_workstream_route(workstream: str, payload: Any = Body(None), profile: Optional[str] = Query(None)):
+    """Pause ``workstream`` at its next transition (owner-only, ``{confirmed: true, why?}``, actor human; a repeat is
+    ``already_paused``): `orchestrator.pause_workstream`. ``409`` ``state_unknown`` / ``other_board`` when refused."""
+    return _control_actions.pause_workstream(workstream, payload)
+
+
+@router.post("/workstreams/{workstream}/resume")
+def resume_workstream_route(workstream: str, payload: Any = Body(None), profile: Optional[str] = Query(None)):
+    """Resume a paused ``workstream`` from its live state (owner-only, ``{confirmed: true, why?}``, actor human; a
+    repeat is ``already_resumed``): `orchestrator.resume_workstream`. ``409`` ``state_unknown`` / ``other_board``,
+    or ``resume_incomplete`` with the full resume result when it could not finish (still paused)."""
+    return _control_actions.resume_workstream(workstream, payload)
 
 
 @router.post("/workstreams/{workstream}/done")
@@ -798,30 +816,43 @@ def _v2_attention_view(view: Any, roots: tuple[str, ...]) -> tuple[dict[str, Any
 def v2_workstreams(request: Request):
     """Keyset page of workstream summaries (no cards, no rounds): ``scope=global|session`` (+ ``session_id``),
     ``limit`` 1..200, ``before`` cursor, ``status`` (5-state) and ``repo`` (registered slug) filters; with
-    ``scope=global``, ``focus_session`` marks each summary ``in_session``."""
+    ``scope=global``, ``focus_session`` marks each summary ``in_session``. Each serves ``paused`` (``null``: unknown);
+    a paused one shows ``Paused`` as its status label."""
     query = _v2_query(request, _projection_workstreams.LIST_PARAMS)
     registry = _v2_registry()
     try:
         parsed = _projection_workstreams.parse_list_query(query, registry)
     except ValueError as exc:
         raise _v2_error(422, "invalid_request", str(exc)) from None
-    read = _v2_store(lambda: _projection_workstreams.load_scope(parsed.session_id,
-                                                                focus_session=parsed.focus_session))
+    read = _v2_store(lambda: _projection_workstreams.load_scope(parsed.session_id, focus_session=parsed.focus_session,
+                                                                unreadable_trail_absent=True))
     roots = _projection_workstreams.host_roots(registry)
 
-    def page() -> dict[str, Any]:
+    def rows() -> dict[str, Any]:
         summaries = []
         for view in read.views:
             detail, refs = _v2_attention_view(view, roots)
             member = None if read.focus is None else detail["workstream"] in read.focus.names
             summaries.append(_projection_workstreams.summary_of(detail, refs["needs"], refs["framing_need"], member))
-        return _v2_public(_schemas.WorkstreamListResponse, _projection_workstreams.page_summaries(summaries, parsed))
+        return _projection_workstreams.page_summaries(summaries, parsed)
+
+    # Equal view versions name the very same memoized views: one page build serves them all.
+    unpaused = rows() if read.focus is not None else \
+        _projection_memo.get_or_compute(("v2_workstreams_rows", parsed, roots), read.versions, rows)
+    # Read per request for the page's rows only, outside every memo: the pause state follows store health, which no
+    # view version keys.
+    paused = _orchestrator.listed_paused([s["workstream"] for s in unpaused["workstreams"]])
+
+    def page() -> dict[str, Any]:
+        listed = [_projection_workstream_pause.with_pause(s, paused.get(s["workstream"])) for s in unpaused["workstreams"]]
+        return _v2_public(_schemas.WorkstreamListResponse, {**unpaused, "workstreams": listed})
 
     if read.focus is not None:
         return page()
-    # Equal view versions name the very same memoized views: one page build and one rendered body serve them all.
-    return Response(_projection_memo.get_or_compute(("v2_workstreams_page", parsed, roots), read.versions,
-                                                    lambda: JSONResponse(page()).body), media_type="application/json")
+    # Equal view versions and pause states name the very same page: one rendered body serves them all.
+    return Response(_projection_memo.get_or_compute(("v2_workstreams_page", parsed, roots, tuple(paused.items())),
+                                                    read.versions, lambda: JSONResponse(page()).body),
+                    media_type="application/json")
 
 
 @router.get("/v2/inbox")
@@ -921,14 +952,18 @@ def v2_inbox_recheck(item_id: str, request: Request, payload: Any = Depends(_v2_
 @router.get("/v2/workstreams/{workstream}")
 def v2_workstream_detail(workstream: str, request: Request):
     """One workstream's summary fields plus every unit's stage flow, checks, Merge Gate, rounds, panel, countersign
-    and `ActionV2` list, its arenas and design actions; ``404`` when it has no live card."""
+    and `ActionV2` list, its arenas and design actions, ``paused`` and the ``pause`` summary (``null`` unless paused);
+    ``404`` when it has no live card."""
     _v2_query(request, ())
     try:
         _validators.validate_workstream_slug(workstream)
     except ValueError as exc:
         raise _v2_error(422, "invalid_request", str(exc)) from None
-    found = _v2_store(lambda: _projection_workstreams.load_views(only=workstream))
+    found = _v2_store(lambda: _projection_workstreams.load_scope(only=workstream, unreadable_trail_absent=True).views)
     if not found:
         raise _v2_error(404, "not_found", "No live workstream with that name.")
     roots = _projection_workstreams.host_roots(_v2_registry())
-    return _v2_public(_schemas.WorkstreamDetailResponse, _v2_attention_view(found[0], roots)[0])
+    detail = _v2_attention_view(found[0], roots)[0]
+    pause = _orchestrator.detail_pause_fields(workstream)  # owner status's answer, per request
+    return _v2_public(_schemas.WorkstreamDetailResponse, _projection_workstream_pause.with_pause(
+        detail, pause.get("paused"), _control_actions.served_pause(pause.get("pause"))))

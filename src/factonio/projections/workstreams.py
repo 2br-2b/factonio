@@ -451,7 +451,7 @@ def project_view(facts: WorkstreamFacts) -> WorkstreamView:
         "active": is_active(facts.cards, closed),
         "audit_count": len(facts.audit),
         "latest_activity_ms": epoch_ms(summary["latest_activity_at"]), "created_ms": epoch_ms(summary["created_at"]),
-        "version": facts.version,
+        "version": facts.version, "paused": None, "pause": None,  # served per request (`workstream_pause.with_pause`)
         "arenas": detail_arenas,
         "framing_cards": [card_view(c, facts.attempts, facts.host_roots) for c in framing_raw],
         "actions": design_actions(facts, rows), "human_decision_count": facts.human_decisions,
@@ -477,7 +477,7 @@ def _framing_raw(facts: WorkstreamFacts, unit_rows: Sequence[Mapping[str, Any]])
 SUMMARY_KEYS: tuple[str, ...] = (
     "workstream", "title", "repo", "mode", "status", "status_label", "status_reason", "tone", "framing", "planned_units", "done_units",
     "running_count", "needs_you_count", "active", "audit_count", "latest_activity_ms", "created_ms", "version",
-    "human_decision_count", "framing_steps",
+    "human_decision_count", "framing_steps", "paused",
 )
 
 
@@ -805,27 +805,27 @@ class ScopeRead(NamedTuple):
 
 
 def load_scope(session_id: Optional[str] = None, only: Optional[str] = None,
-               focus_session: Optional[str] = None) -> ScopeRead:
+               focus_session: Optional[str] = None, unreadable_trail_absent: bool = False) -> ScopeRead:
     """`project_view` pairs of every in-scope workstream with a live card (all, or chat ``session_id``'s; just
     ``only`` when given), memoized per workstream, plus the scope's running card count, the reply facts of its
     workstream-less needs-input cards (`loose_replies`, unmemoized) and every open audit row, all from one read;
     with ``focus_session`` the same read also serves that chat session's scope (`FocusRead`).
     `StoreUnavailableError` (never an empty or partial result) when `kanban.db`, `trail.db` or `repos.json` is
-    unreadable, including any ``sqlite3.Error`` mid-read.
+    unreadable, including any ``sqlite3.Error`` mid-read; ``unreadable_trail_absent`` reads a `trail.db` that holds no
+    readable Decision Trail as absent instead (`watermark.open_trail`: the `/v2` Workstream reads).
 
     Every store read (watermark, scope, versions, runs, cards, governing trail, audit) goes through one `kanban.db`
     and one `trail.db` connection inside one read snapshot each, so a concurrent writer never mixes revisions and a
     memo entry always holds the state its key versions. The key: the workstream's ``k``/``t`` version, the exact
     rows anchoring it, both stores' file identities and resolved paths (a same-path recreation reusing low ids
     misses), the policy / repos fingerprints, the exact gate snapshot files and `summaries.db` rows the workstream
-    read (`_grain_versions`: another workstream's gate or summary write keeps it cached), the digest of the specialist
-    reviews it decided, re-decided for its exact targets per read (`specialists.review_versions`: a round, rostered
-    Card or countersign of the same target in any workstream re-keys it), the host roots, the
-    workstream's open audit rows (a
-    correction anywhere in the trail that closes one re-keys it) and the workstream's active live Mechanical
-    Verification progress (read once per request, already filtered for a dead writer or a stale snapshot, and the
-    same read the projection uses), so a live run's start, update, clear or expiry re-keys it at once; never the
-    global maxima, so an unrelated workstream's change keeps this one cached.
+    read (`_grain_versions`: another workstream's gate or summary write keeps it cached), the digest of the
+    specialist reviews it decided, re-decided for its exact targets per read (`specialists.review_versions`: a
+    round, rostered Card or countersign of the same target in any workstream re-keys it), the host roots, the
+    workstream's open audit rows (a correction anywhere in the trail that closes one re-keys it) and the
+    workstream's active live Mechanical Verification progress (read once per request, already filtered for a dead
+    writer or a stale snapshot, and the same read the projection uses), so a live run's start, update, clear or
+    expiry re-keys it at once; never the global maxima, so an unrelated workstream's change keeps this one cached.
 
     An idle store is read ``immutable=1`` (no sidecar file is left behind); when a writer changed it before the reads
     finished (`StoreChangedError`) the whole read is discarded and redone, up to `READ_ATTEMPTS` times.
@@ -834,11 +834,11 @@ def load_scope(session_id: Optional[str] = None, only: Optional[str] = None,
     change; add them to the watermark if they must be live."""
     for _ in range(READ_ATTEMPTS - 1):
         try:
-            return _load_once(session_id, only, focus_session)
+            return _load_once(session_id, only, focus_session, unreadable_trail_absent)
         except StoreChangedError:
             continue
     try:
-        return _load_once(session_id, only, focus_session)
+        return _load_once(session_id, only, focus_session, unreadable_trail_absent)
     except StoreChangedError as exc:
         raise StoreUnavailableError(STORE_UNAVAILABLE) from exc
 
@@ -930,7 +930,7 @@ def _store_header(kconn: Optional[sqlite3.Connection], tconn: Optional[sqlite3.C
     return store.header((cookies[0], cookies[1]), identities)
 
 
-def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Optional[str] = None) -> ScopeRead:
+def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Optional[str] = None, unreadable_trail_absent: bool = False) -> ScopeRead:
     paths = (os.path.realpath(resolve_kanban_db_path()), os.path.realpath(trail.trail_db_path()))
     fresh_views: dict[str, WorkstreamView] = {}
     fresh_extra: list[Entry] = []  # other freshly computed entries persisted with the views
@@ -938,7 +938,7 @@ def _load_once(session_id: Optional[str], only: Optional[str], focus_session: Op
         identities, tokens = store_identities(), (_stat_token(Path(paths[0])), _stat_token(Path(paths[1])))
         token = tokens[1]
         with memo.Batch[str]() as batch:
-            with open_kanban() as kconn, open_trail() as tconn, read_snapshot(kconn), trail.read_trail_snapshot(tconn):
+            with open_kanban() as kconn, open_trail(unreadable_trail_absent) as tconn, read_snapshot(kconn), trail.read_trail_snapshot(tconn):
                 mark = watermark_on(kconn, tconn, identities)
                 head = _store_header(kconn, tconn, identities)
                 restore(head)  # once per process and home: persisted entries enter the memo under their stored versions

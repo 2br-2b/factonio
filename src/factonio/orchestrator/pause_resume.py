@@ -74,8 +74,7 @@ from .pause import (
     work_cards,
     workstream_tasks,
 )
-from .pause_owner import (decision_why, pending_decisions, preflight, record_pause_once, refused, repo_slug,
-                          reported_pending)
+from .pause_owner import decision_why, pending_decisions, preflight, record_pause_once, refused, repo_slug, reported_pending, unknown_workstream
 
 def _pending_decisions(workstream: str, board: Optional[str]) -> int:
     return pending_decisions(workstream, board)
@@ -428,7 +427,8 @@ def _prepare(conn: sqlite3.Connection, workstream: str, why: Optional[str], acto
     state = read_state(conn, workstream)
     row = state["decision"]
     if not state["paused"]:
-        return _already_resumed(workstream, row, board), None, None
+        found = work_cards(workstream_tasks(conn, workstream))
+        return (_already_resumed(workstream, row, board) if found else unknown_workstream(workstream)), None, None
     if not on_pause_board(conn, row):
         return refused(workstream, f"Resume refused; the workstream stays paused: its pause {row['id']} holds board "
                         f"{row_board(row)}; run `hermes factonio resume {workstream}` on that board.",

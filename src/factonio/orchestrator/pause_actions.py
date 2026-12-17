@@ -34,7 +34,8 @@ from .pause import (
     work_cards,
     workstream_tasks,
 )
-from .pause_owner import decision_why, pending_on_board, preflight, record_pause_once, refused, repo_slug
+from .pause_owner import (decision_why, pending_on_board, preflight, record_pause_once, refused, repo_slug,
+                          unknown_workstream)
 
 # --- pause -----------------------------------------------------------------------------------------------------------
 
@@ -111,7 +112,7 @@ def _locked_pause(conn: sqlite3.Connection, workstream: str, why: Optional[str],
         return refused(workstream, str(other), blocked_by=other.blocked_by, paused=False, board=board,
                         workstream_board=state["board"])
     if not state["paused"] and not work_cards(tasks):
-        return refused(workstream, f"unknown workstream {workstream!r}: it has no Cards")
+        return unknown_workstream(workstream)
     active = str(row["id"]) if state["paused"] else None
     evidence, repo = _pause_evidence(workstream, board, active)  # every Trail read before the hold changes anything
     if not state["paused"]:
@@ -148,7 +149,8 @@ def _first_pause(conn: sqlite3.Connection, workstream: str, why: Optional[str], 
             claim=lambda trail: claimed_board(trail, workstream, evidence["board"]))
     except WorkstreamOnOtherBoard as other:  # a first Card on another board claimed the Workstream meanwhile
         undo_first_hold(conn, workstream, decision_id, hold, None)
-        return refused(workstream, str(other), blocked_by=other.blocked_by, paused=False, board=evidence["board"])
+        return refused(workstream, str(other), blocked_by=other.blocked_by, paused=False, board=evidence["board"],
+                       workstream_board=other.recorded)
     except Exception as exc:
         undo_first_hold(conn, workstream, decision_id, hold, exc if isinstance(exc, StateUnknown)
                          else CardStateUnknown(f"{stage} failed ({exc})", workstream))

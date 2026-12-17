@@ -127,11 +127,29 @@ def open_kanban() -> contextlib.AbstractContextManager[Optional[sqlite3.Connecti
                       lambda p, immutable: open_kanban_ro(p, strict=True, immutable=immutable))
 
 
-def open_trail() -> contextlib.AbstractContextManager[Optional[sqlite3.Connection]]:
+def open_trail(unreadable_absent: bool = False) -> contextlib.AbstractContextManager[Optional[sqlite3.Connection]]:
     """`trail.db` opened ``mode=ro`` (`guarded_ro`; ``None`` when absent; ``OSError`` / ``sqlite3.Error`` when
-    unusable or changed under the read)."""
-    return guarded_ro(trail.trail_db_path(),
-                      lambda p, immutable: query_trail_ro(p, immutable=immutable) if trail_db_exists(p) else None)
+    unusable or changed under the read). ``unreadable_absent`` (the `/v2` Workstream reads, which then serve
+    ``paused: null``) also reads as absent a `trail.db` holding no readable Decision Trail: one that cannot be opened,
+    is not a SQLite database (corrupt) or has no ``decisions`` table (uninitialized or empty)."""
+    def opener(path: Path, immutable: bool) -> Optional[sqlite3.Connection]:
+        if not trail_db_exists(path):
+            return None
+        try:
+            conn = query_trail_ro(path, immutable=immutable)
+        except (sqlite3.Error, PermissionError):
+            if unreadable_absent:
+                return None
+            raise
+        try:
+            if not unreadable_absent or has_table(conn, "decisions"):
+                return conn
+        except sqlite3.Error:
+            pass
+        conn.close()
+        return None
+
+    return guarded_ro(trail.trail_db_path(), opener)
 
 
 def host_roots(registry: Mapping[str, Any]) -> tuple[str, ...]:

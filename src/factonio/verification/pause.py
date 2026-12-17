@@ -9,12 +9,13 @@ missing; nothing here reads a stored plan. The shell is `orchestrator.pause` / `
 
 from __future__ import annotations
 
-from typing import Any, Collection, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from ..foundation.validators import is_full_sha
 from .panel_parts.stamps import BEHAVIOR_TASK_KEYS, CODE_TASK_KEYS, classify_phase, has_pr_metadata, parse_json_list
 from ..foundation.vocabulary import (
     BEHAVIOR_CHECK_MODES_MECHANICAL_ONLY,
+    PAUSE_HOLD_KEY_PREFIX,
     PAUSE_WORKSTREAM_DECISION,
     RESUME_WORKSTREAM_DECISION,
     SPECIALIST_PHASE,
@@ -83,6 +84,70 @@ def pause_state(rows: Sequence[Mapping[str, Any]], open_hold_pauses: Collection[
                 return {"paused": True, "decision": row, "resuming": resumed}
             return {"paused": name == PAUSE_WORKSTREAM_DECISION, "decision": row}
     return {"paused": False, "decision": None}
+
+
+def is_hold(task: Mapping[str, Any]) -> bool:
+    """Whether ``task`` is a pause's hold Card (unassigned, keyed `PAUSE_HOLD_KEY_PREFIX`)."""
+    return str(task.get("idempotency_key") or "").startswith(PAUSE_HOLD_KEY_PREFIX) and not task.get("assignee")
+
+
+def hold_pause(task: Mapping[str, Any]) -> str:
+    """The pause decision id a hold Card's key (the prefix, the id, maybe ``:<n>``) names."""
+    return str(task["idempotency_key"])[len(PAUSE_HOLD_KEY_PREFIX):].split(":", 1)[0]
+
+
+def open_holds(tasks: Iterable[Mapping[str, Any]]) -> list[str]:
+    return [str(t["id"]) for t in tasks if is_hold(t) and t["status"] not in TERMINAL_STATUSES]
+
+
+def open_hold_pauses(tasks: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The pause decision id of every open hold Card."""
+    return {hold_pause(t) for t in tasks if is_hold(t) and t["status"] not in TERMINAL_STATUSES}
+
+
+def released_pauses(holds: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The pause decision id of every hold Card the owner's resume completed (``done`` with `HOLD_RELEASED_RESULT`,
+    archived later or not). A hold archived or completed any other way, or a missing one, releases no resume."""
+    return {hold_pause(h) for h in holds if is_hold(h) and h["result"] == HOLD_RELEASED_RESULT and h["completed_at"]}
+
+
+def settled_state(workstream: str, row: Optional[Mapping[str, Any]], holds: tuple[Collection[str], Collection[str]],
+                  pause_of: Callable[[str], Optional[Mapping[str, Any]]], open_hold_ids: Sequence[str]
+                  ) -> dict[str, Any]:
+    """The shell's state read (`orchestrator.pause.read_state`) over the facts it read: the newest pause / resume
+    ``row``, its pause's ``holds`` (``(open, released)`` pause ids), the Trail row of a pause by id (``pause_of``)
+    and the Workstream's open hold Cards. ``{paused, decision}`` (plus ``resuming``: that resume row, while a resume
+    that recorded its row has not finished), or ``{unknown: why}`` when the state cannot be established."""
+    state = pause_state([row] if row is not None else [], *holds)
+    if state.get("resuming") and row is not None:
+        resumed = str(state["resuming"])
+        pause = pause_of(resumed)
+        if pause is None or pause["decision"] != PAUSE_WORKSTREAM_DECISION:
+            return {"unknown": f"the resume {row['id']} of workstream {workstream!r} names pause {resumed}, which "
+                               "the Decision Trail does not hold"}
+        return {"paused": True, "decision": pause, "resuming": row}
+    if not state["paused"] and open_hold_ids:
+        return {"unknown": f"workstream {workstream!r} has an open pause hold Card but the Decision Trail records no "
+                           "pause for it"}
+    return state
+
+
+def listed_state(workstream: str, row: Optional[Mapping[str, Any]], known: bool, own: Sequence[Mapping[str, Any]],
+                 held_on: Optional[Sequence[Mapping[str, Any]]], pause_of: Callable[[str], Optional[Mapping[str, Any]]]
+                 ) -> Optional[bool]:
+    """`orchestrator.pause.governed_pause_snapshot`'s answer from a `/v2` list page's batched rows: ``row`` the newest
+    pause / resume row, ``known`` whether the Trail has any row of the Workstream, ``own`` its hold Cards on the board
+    read, ``held_on`` those on the board its pause recorded (``None`` when unreadable: a resume's holds and a pause's
+    summary are read there) and ``pause_of`` a Trail row by id. ``True`` paused (a resume whose hold is still open
+    included), ``False`` not, ``None`` unknown (Cards but no Trail row, or `settled_state` cannot establish it)."""
+    resumed = row is not None and bool(resumed_pause_id(row))
+    if not known or (resumed and held_on is None):
+        return None
+    holds = (open_hold_pauses(held_on or ()), released_pauses(held_on or ())) if resumed else (set(), set())
+    state = settled_state(workstream, row, holds, pause_of, open_holds(own))
+    if "unknown" in state or (state["paused"] and held_on is None):
+        return None
+    return bool(state["paused"])
 
 
 def pause_refusal(workstream: str, decision_id: Any, action: str) -> str:
@@ -429,7 +494,8 @@ def unknown_result(result: Mapping[str, Any], why: str) -> dict[str, Any]:
 __all__ = [
     "FORGE_DECISIONS", "HOLD_RELEASED_RESULT", "NO_LONGER_DUE", "PAUSE_BLOCK_PREFIX", "PAUSE_WORKSTREAM_DECISION",
     "RESUME_WORKSTREAM_DECISION", "RESUMING_RESULT", "SUPERSEDED_REASON", "TERMINAL_STATUSES", "VERIFY_CARD_PHASES", "build_handoff", "build_target", "card_phase", "forge_window_start",
-    "forge_operations", "incomplete_result", "invalidated_reason", "missing_reviewers", "unknown_result",
+    "forge_operations", "hold_pause", "incomplete_result", "is_hold", "open_hold_pauses", "open_holds",
+    "released_pauses", "settled_state", "invalidated_reason", "missing_reviewers", "unknown_result",
     "round_ids_of", "is_landed", "mv_failed_keys", "needs_live_head", "newest_builds", "pause_refusal",
     "pause_state", "pending_step", "counted", "recorded_head", "resume_plan", "resumed_pause_id", "round_card_ids",
     "round_lane_ids", "verification_key",

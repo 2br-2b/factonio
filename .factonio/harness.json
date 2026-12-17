@@ -763,7 +763,9 @@
       "POST /v2/trail/decisions",
       "POST /v2/trail/evidence-draft",
       "POST /workstreams/{workstream}/archive",
-      "POST /workstreams/{workstream}/done"
+      "POST /workstreams/{workstream}/done",
+      "POST /workstreams/{workstream}/pause",
+      "POST /workstreams/{workstream}/resume"
     ],
     "cli_commands": [
       "add",

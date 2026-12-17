@@ -17,8 +17,9 @@ import os
 import sqlite3
 import threading
 from contextlib import closing, contextmanager
+from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 from ..config.config import PLUGIN_ID, WORKER_PROFILE, kanban_spawn_lock
 from ..foundation.store_kanban import (
@@ -35,17 +36,21 @@ from ..foundation.store_kanban import (
     open_kanban_ro,
     resolve_kanban_db_path,
 )
+from ..foundation.store_kanban import board_health, guarded_ro
 from ..foundation.validators import is_full_sha
 from ..foundation.vocabulary import PAUSE_HOLD_KEY_PREFIX as HOLD_KEY_PREFIX
 from ..foundation.vocabulary import RESUME_CARD_KEY_PREFIX, RESUME_WORKSTREAM_DECISION, WORKSTREAM_BOARD_DECISION
 from ..foundation.vocabulary import StateUnknown
 from ..metrics.kpi import card_expected_head
 from ..trail import log_decision_once, query_decisions_by_name
-from ..trail.pause import decision_row, latest_on, origin_board_on, origin_on, pause_row, require_writable
+from ..trail.pause import (decision_row, histories_on, latest_on, origin_board_on, origin_on, pause_row, require_writable,
+                           rows_by_id_on)
 from ..trail.store import (
     bootstrap_store,
     discard_bootstrap,
     parse_iso,
+    query_trail_ro,
+    read_trail_snapshot,
     resolve_db_path,
     store_errors,
     store_problem,
@@ -54,17 +59,22 @@ from ..trail.store import (
 from ..verification.panel import card_targets, parse_json_dict
 from ..verification.pause import (
     FORGE_DECISIONS,
-    HOLD_RELEASED_RESULT,
-    PAUSE_WORKSTREAM_DECISION,
     TERMINAL_STATUSES,
     VERIFY_CARD_PHASES,
     card_phase,
     forge_operations,
     forge_window_start,
+    hold_pause,
+    is_hold,
+    listed_state,
+    open_hold_pauses,
+    open_holds,
     pause_refusal,
-    pause_state,
+    released_pauses,
     resumed_pause_id,
+    settled_state,
 )
+from .pause_owner import listed_holds
 
 _COLS = (f"id, title, status, assignee, body, skills, idempotency_key, branch_name, workspace_path, created_at, "
          f"started_at, completed_at, result, {KANBAN_WORKSTREAM_COLUMN} AS workstream")
@@ -92,36 +102,18 @@ def _every_card_id(conn: sqlite3.Connection, workstream: str) -> list[str]:
     return [str(r[0]) for r in rows]
 
 
-def _is_hold(task: Mapping[str, Any]) -> bool:
-    return str(task.get("idempotency_key") or "").startswith(HOLD_KEY_PREFIX) and not task.get("assignee")
-
-
 def work_cards(tasks: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return [t for t in tasks if not _is_hold(t)]
+    return [t for t in tasks if not is_hold(t)]
 
 
 def holdable(tasks: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [t for t in work_cards(tasks) if t["status"] not in TERMINAL_STATUSES and t["status"] != "running"]
 
 
-def open_holds(tasks: Iterable[Mapping[str, Any]]) -> list[str]:
-    return [str(t["id"]) for t in tasks if _is_hold(t) and t["status"] not in TERMINAL_STATUSES]
-
-
-def _hold_pause(task: Mapping[str, Any]) -> str:
-    """The pause decision id a hold Card's key (`_hold_key`: the prefix, the id, maybe ``:<n>``) names."""
-    return str(task["idempotency_key"])[len(HOLD_KEY_PREFIX):].split(":", 1)[0]
-
-
-def open_hold_pauses(tasks: Iterable[Mapping[str, Any]]) -> set[str]:
-    """The pause decision id of every open hold Card."""
-    return {_hold_pause(t) for t in tasks if _is_hold(t) and t["status"] not in TERMINAL_STATUSES}
-
-
 def pause_holds(tasks: Iterable[Mapping[str, Any]], pause_id: str) -> list[str]:
     """The open hold Cards of pause ``pause_id``."""
-    return [str(t["id"]) for t in tasks if _is_hold(t) and t["status"] not in TERMINAL_STATUSES
-            and _hold_pause(t) == pause_id]
+    return [str(t["id"]) for t in tasks if is_hold(t) and t["status"] not in TERMINAL_STATUSES
+            and hold_pause(t) == pause_id]
 
 
 def released_hold_pauses(conn: sqlite3.Connection, workstream: str) -> set[str]:
@@ -131,8 +123,7 @@ def released_hold_pauses(conn: sqlite3.Connection, workstream: str) -> set[str]:
     rows = conn.execute(f"SELECT idempotency_key, assignee, result, completed_at FROM tasks WHERE "
                         f"{KANBAN_WORKSTREAM_COLUMN} = ? AND idempotency_key LIKE ?",
                         (workstream, f"{HOLD_KEY_PREFIX}%")).fetchall()
-    return {_hold_pause(dict(r)) for r in rows if _is_hold(dict(r)) and r["result"] == HOLD_RELEASED_RESULT
-            and r["completed_at"]}
+    return released_pauses(dict(r) for r in rows)
 
 
 def held_ids(conn: sqlite3.Connection, tasks: list[dict[str, Any]]) -> list[str]:
@@ -214,16 +205,9 @@ def read_state(conn: sqlite3.Connection, workstream: str) -> dict[str, Any]:
     board = recorded_board(row, origin_board, has_origin)
     resumed = resumed_pause_id(row) if row is not None else None
     holds = _holds_of(conn, row, tasks) if row is not None and resumed else (set(), set())
-    state = pause_state([row] if row is not None else [], *holds)
-    if state.get("resuming") and row is not None:
-        pause = decision_row(str(resumed), workstream)
-        if pause is None or pause["decision"] != PAUSE_WORKSTREAM_DECISION:
-            raise CardStateUnknown(f"the resume {row['id']} of workstream {workstream!r} names pause {resumed}, which "
-                                   "the Decision Trail does not hold", workstream)
-        return {"paused": True, "decision": pause, "resuming": row, "board": board}
-    if not state["paused"] and open_holds(tasks):
-        raise CardStateUnknown(f"workstream {workstream!r} has an open pause hold Card but the Decision Trail records "
-                               "no pause for it", workstream)
+    state = settled_state(workstream, row, holds, partial(decision_row, workstream=workstream), open_holds(tasks))
+    if "unknown" in state:
+        raise CardStateUnknown(state["unknown"], workstream)
     return {**state, "board": board}
 
 
@@ -576,3 +560,26 @@ def governed_pause_snapshot(workstream: str, *, board: Optional[str] = None
     return {"decision_id": row["id"], "paused_at_ms": int(parse_iso(str(row["ts"])).timestamp() * 1000),
             "actor": row.get("actor"), "why": row.get("why"), "running": running, "held": held,
             "forge_operations": forge, "review_href": f"/v2/workstreams/{workstream}"}, governing
+
+
+def listed_states(workstreams: Sequence[str], *, board: Optional[str] = None) -> dict[str, Optional[bool]]:
+    """`governed_pause_snapshot`'s answer (`listed_state`) for every row of a `/v2` list page, never per Workstream: the
+    store checks once, one chunked hold Card query on this board and each other board a row's pause recorded, and one
+    Trail snapshot (the rows and the pauses resumes name), read `guarded_ro`. A failed check or read raises."""
+    names, path = list(workstreams), resolve_kanban_db_path(board)
+    board_health(path)
+    require_writable()
+    here, holds = listed_holds(path, names)
+    if holds is None:
+        raise BoardUnavailable(f"the board {path.name} is missing or unreadable")
+    with guarded_ro(resolve_db_path(None), lambda p, immutable: query_trail_ro(p, immutable=immutable)) as trail_conn, \
+            read_trail_snapshot(trail_conn):
+        if trail_conn is None:
+            return dict.fromkeys(names)
+        histories, known = histories_on(trail_conn, names)
+        heads = {ws: rows[0] for ws, rows in histories.items() if rows}
+        pauses = rows_by_id_on(trail_conn, {str(resumed_pause_id(r)) for r in heads.values() if resumed_pause_id(r)})
+    on = {ws: row_board(r) or here for ws, r in heads.items()}
+    held = {b: holds if b == here else listed_holds(Path(str(b)), names)[1] for b in {*on.values(), here}}
+    held_on = {ws: None if (h := held[on.get(ws, here)]) is None else h.get(ws, []) for ws in names}
+    return {ws: listed_state(ws, heads.get(ws), ws in known, holds.get(ws, []), held_on[ws], pauses.get) for ws in names}

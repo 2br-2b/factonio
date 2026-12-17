@@ -145,7 +145,7 @@ const V2_SUMMARY = {
   workstream: V2_WS, title: 'UI-v2 Wave 2: thin desktop UI', repo: V2_REPO, mode: 'feature', status: 'needs_you', status_label: 'Needs you', status_reason: null,
   tone: 'warn', framing: { define: 'done', design: 'done' }, planned_units: 7, done_units: 1, running_count: 1, needs_you_count: 2, active: true, audit_count: 1,
   latest_activity_ms: V2_NOW - 600000, created_ms: V2_NOW - 86400000, version: 'w1', human_decision_count: 3,
-  framing_steps: framingSteps({ define: 'done', design: 'done' }),
+  framing_steps: framingSteps({ define: 'done', design: 'done' }), paused: false,
   needs: [{ item_id: V2_LAND_ID, kind: 'land_change', title: 'PR #352 is ready to land', unit_key: 'pr:352' },
     { item_id: V2_REPLY_ID, kind: 'reply_blocked', title: 'Choose where the sidebar keeps open units', unit_key: null }],
   framing_need: { item_id: V2_REPLY_ID, kind: 'reply_blocked' }, framing_active: null, in_session: null,
@@ -173,7 +173,7 @@ export const V2_WORKSTREAMS = {
 };
 const { needs: _v2Needs, framing_need: _v2FramingNeed, framing_active: _v2FramingActive, in_session: _v2InSession, ...V2_SUMMARY_FIELDS } = V2_SUMMARY;
 export const V2_WORKSTREAM_DETAIL = {
-  ...V2_SUMMARY_FIELDS, arenas: [], framing_cards: [], actions: [], units: [{
+  ...V2_SUMMARY_FIELDS, arenas: [], framing_cards: [], actions: [], pause: null, units: [{
     ...V2_UNIT, fast_path: false, retry: null,
     stage_flow: [
       { stage: 'build', label: 'Build', status: 'pass', started_ms: V2_NOW - 7200000, ended_ms: V2_NOW - 5400000 },
@@ -193,7 +193,7 @@ export const V2_WORKSTREAM_DETAIL = {
 };
 const { needs: _v2DesignNeeds, framing_need: _v2DesignFramingNeed, framing_active: _v2DesignFramingActive, in_session: _v2DesignInSession,
   ...V2_SUMMARY_DESIGN_FIELDS } = V2_SUMMARY_DESIGN;
-export const V2_WORKSTREAM_DETAIL_RATE = { ...V2_SUMMARY_DESIGN_FIELDS, arenas: [], framing_cards: [], actions: [], units: [] };
+export const V2_WORKSTREAM_DETAIL_RATE = { ...V2_SUMMARY_DESIGN_FIELDS, arenas: [], framing_cards: [], actions: [], pause: null, units: [] };
 
 // ===== v2 fixtures: ledger (Unit 4) =====
 const ledgerItem = (o) => ({
@@ -435,7 +435,7 @@ export const railWs = (workstream, title, status, units, o = {}) => {
   return { workstream, title, repo: V2_REPO, mode: 'feature', status, status_label: RAIL_LABEL[status], status_reason: null,
     tone: RAIL_TONE[status], framing, planned_units: units.length, done_units: units.filter(u => u.state === 'merged').length,
     running_count: units.filter(u => u.state === 'running').length, needs_you_count: 0, active: status !== 'done', audit_count: 0, latest_activity_ms: V2_NOW - 60000,
-    created_ms: V2_NOW - 86400000, version: `rw-${workstream}`, human_decision_count: 0, framing_steps: framingSteps(framing),
+    created_ms: V2_NOW - 86400000, version: `rw-${workstream}`, human_decision_count: 0, framing_steps: framingSteps(framing), paused: false,
     needs: [], framing_need: null, framing_active: null, in_session: null, units, ...o };
 };
 /** `{scope, workstreams, counts}` with served per-status counts of the whole list. */
@@ -447,7 +447,7 @@ export const railList = (scope, workstreams) => ({
  * `timing[key].served` adds that unit's served rounds, checks, Merge Gate, retry; `extra` adds framing cards and arenas. */
 export function railDetail({ needs: _needs, framing_need: _framingNeed, framing_active: _framingActive, in_session: _inSession, ...summary }, timing = {}, extra = {}) {
   return {
-    ...summary, arenas: [], framing_cards: [], actions: [], ...extra,
+    ...summary, arenas: [], framing_cards: [], actions: [], pause: null, ...extra,
     units: summary.units.map(u => {
       const t = timing[u.key] || {};
       const starts = t.starts || [140, 110, 80, 40];

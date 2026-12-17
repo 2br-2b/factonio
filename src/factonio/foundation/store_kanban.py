@@ -299,6 +299,7 @@ class WorkstreamOnOtherBoard(CardCreationRefused):
         super().__init__(f"Workstream {workstream!r} lives on board {recorded}, which its start or pause entry "
                          f"recorded: {action} on board {here or '?'} is refused; use board {recorded}.")
         self.workstream: Optional[str] = workstream
+        self.recorded, self.here = recorded, here
 
 
 # ``(conn, workstream, resume_of, card {title, skills, body, parents}) -> refusal or None``: the pause gate, installed
