@@ -1391,6 +1391,41 @@ ${IDLE}::after {
 .fc2-yt-items { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--fc2-line); padding-top: 6px; }
 .fc2-yt .fc2-state { padding: 8px 0 0; text-align: left; }
 
+/* == fc2:pause == Pause and resume of a workstream: the confirmation and outcome boxes reuse .fc2-act.fc2-confirm.fc2-rws-confirm. */
+.fc2-rws-confirm > .fc2-act-row { align-items: center; }
+.fc2-rws-confirm > .fc2-kv { align-self: stretch; grid-template-columns: minmax(0, max-content) max-content; color: var(--fc2-fg-1); }
+.fc2-rws-confirm > .fc2-kv dd { color: var(--fc2-fg-0); font-variant-numeric: tabular-nums; }
+/* Lists inside an outcome or a result (out-of-date reasons, next steps). */
+.fc2-pause-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0 0 0 16px; color: var(--fc2-fg-1); overflow-wrap: anywhere; }
+/* Dashboard: the pause summary and the resume result, under the Workstream header, above the owner action block. */
+.fc2-pause { display: flex; flex-direction: column; gap: 12px; margin: 0 0 12px; padding: 12px 16px; border: 1px solid var(--fc2-line-2); border-radius: var(--fc2-r3); background: var(--fc2-bg-1); font-size: var(--fc2-t13); }
+.fc2-pause > p { margin: 0; text-wrap: pretty; }
+/* Short helper lines break evenly, so no line ends in one stray word. */
+.fc2-pause .fc2-help, .fc2-pause-reason { text-wrap: balance; }
+/* The full review link closes the box; the rule keeps it from reading as part of the last group. */
+.fc2-pause-foot { display: flex; padding-top: 10px; border-top: 1px solid var(--fc2-line); }
+.fc2-pause-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.fc2-pause-head > .fc2-btn { margin-left: auto; }
+.fc2-pause > .fc2-rws-confirm { margin: 0; font-size: var(--fc2-t13); line-height: 20px; }
+/* The pause confirmation alone (nothing is paused yet): its own box is the frame. */
+.fc2-pause[data-state="confirm"] { padding: 0; border: 0; background: none; }
+.fc2-pause[data-state="confirm"] > .fc2-rws-confirm { padding: 12px 16px; border-radius: var(--fc2-r3); }
+.fc2-pause-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; }
+.fc2-pause-groups > * { min-width: 0; }
+.fc2-pause .fc2-card { align-items: baseline; }
+.fc2-pause .fc2-card-title { flex: 1 1 160px; overflow-wrap: anywhere; }
+.fc2-pause-reason { flex: 1 1 100%; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 16px; }
+/* A running card's branch and commit always sit on their own line under the title, at every width. */
+.fc2-pause-ref { flex: 1 1 100%; overflow-wrap: anywhere; }
+/* Dashboard header: Pause sits at the end of the line, beside the menu. */
+.fc2-insp-meta > [data-action="pause"] { margin-left: auto; }
+.fc2-insp-meta > [data-action="pause"] + .fc2-rws-menu-wrap { margin-left: 0; }
+/* The unit page's one-line pointer to the pause summary: the existing .fc2-note with an inline link. */
+.fc2-note[data-note="paused"] { margin: 0 0 12px; }
+.fc2-note[data-note="paused"] .fc2-link { display: inline; min-height: 0; margin-left: 4px; }
+@container (max-width: 640px) { .fc2-pause-groups { grid-template-columns: minmax(0, 1fr); } }
+@media (forced-colors: active) { .fc2-pause { border-color: CanvasText; } }
+
 /* == fc2:a11y == */
 @media (forced-colors: active) {
   .fc2-page, .fc2-beacon-wrap, .fc2-root { --fc2-ok: CanvasText; --fc2-bad: CanvasText; --fc2-warn: CanvasText; --fc2-info: CanvasText; --fc2-muted: CanvasText; --fc2-focus: Highlight; }
@@ -1827,6 +1862,9 @@ var SHAPES = {
   dash: /* @__PURE__ */ jsx("path", {
     className: "fc2-g-s",
     d: "M2.5 5.5h6"
+  }),
+  pause: /* @__PURE__ */ jsx("path", {
+    d: "M2.3 1.5h2.3v8H2.3zM6.4 1.5h2.3v8H6.4z"
   })
 };
 var SPIN_PERIOD_MS = 1200;
@@ -4516,6 +4554,7 @@ function Beacon({ ctx }) {
 // src/desktop/components/Badge.tsx
 import { jsx as jsx16, jsxs as jsxs12 } from "react/jsx-runtime";
 var TONE_GLYPH = { ok: "dot", bad: "x", warn: "dia" };
+var pausedGlyph = (paused) => paused === true ? "pause" : undefined;
 function Badge({ tone = "muted", size = "sm", glyph, children }) {
   const kind = glyph === undefined ? TONE_GLYPH[tone] : glyph;
   return /* @__PURE__ */ jsxs12("span", {
@@ -10008,8 +10047,243 @@ function SettingsTab({ ctx }) {
 }
 var SETTINGS_TAB = { id: "settings", label: "Settings", shipped: true, Panel: SettingsTab };
 
+// src/desktop/views/rail/PauseControls.tsx
+import { jsx as jsx38, jsxs as jsxs32, Fragment as Fragment4 } from "react/jsx-runtime";
+var PAUSE_COPY = {
+  pause: {
+    label: "Pause",
+    busy: "Pausing…",
+    consequence: "Pause this workstream? No new card starts, and Factonio publishes and lands nothing, until you resume. A card that is already running is not stopped: it finishes and keeps its commit."
+  },
+  resume: {
+    label: "Resume",
+    busy: "Resuming…",
+    consequence: "Resume this workstream? Factonio first checks the current branches, cards and approvals. Held cards that still apply are released. A check held for a commit that is no longer the branch head is not run. Resuming approves nothing."
+  }
+};
+var PATHS = {
+  pause: (ws) => `/workstreams/${ws}/pause`,
+  resume: (ws) => `/workstreams/${ws}/resume`
+};
+var RECALL = "Factonio cannot recall what was already sent.";
+function pauseOffered(paused, status) {
+  if (!hasCapability(status, "workstream_pause") || !hasCapability(status, "workstream_resume"))
+    return null;
+  if (paused === true)
+    return "resume";
+  return paused === false ? "pause" : null;
+}
+function waitingSentence(pending) {
+  if (pending === null || pending <= 0)
+    return null;
+  return `${pending === 1 ? "1 decision is" : `${pending} decisions are`} still waiting in Needs you.`;
+}
+function usePauseAction(ctx, workstream, kind) {
+  const client = useQueryClient();
+  const locks = usePendingLocks(ctx, kind);
+  const refusals = useRefusals(ctx, kind);
+  const run = async () => {
+    if (!locks.claim(workstream))
+      return null;
+    refusals.set(workstream, null);
+    try {
+      const result = await ctx.rest(PATHS[kind](encodeURIComponent(workstream)), { method: "POST", body: { confirmed: true } });
+      await client.invalidateQueries({ queryKey: V2_KEY }).catch(() => {
+        return;
+      });
+      return kind === "pause" ? { kind: "pause", result } : { kind: "resume", result };
+    } catch (err) {
+      const error = parseV2Error(err);
+      refusals.set(workstream, error.message);
+      if (isStaleState(error))
+        refreshStale(client, error.message);
+      return null;
+    } finally {
+      locks.release(workstream);
+    }
+  };
+  return { kind, busy: locks.has(workstream), error: refusals.get(workstream), run, reset: () => refusals.set(workstream, null) };
+}
+function PauseConfirm({ action, title, eligible = true, onDone, onCancel }) {
+  const copy = PAUSE_COPY[action.kind];
+  const ok = useRef(null);
+  useEffect(() => {
+    try {
+      ok.current?.focus();
+    } catch {}
+  }, []);
+  const confirm = async () => {
+    const answer = await action.run();
+    if (answer !== null)
+      onDone(answer);
+  };
+  const cancel = () => {
+    action.reset();
+    onCancel();
+  };
+  const onKeyDown = (e) => {
+    if (e.key !== "Escape")
+      return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!action.busy)
+      cancel();
+  };
+  return /* @__PURE__ */ jsxs32("div", {
+    className: "fc2-act fc2-confirm fc2-rws-confirm",
+    role: "group",
+    "aria-label": `${copy.label} ${title}`,
+    onKeyDown,
+    children: [
+      eligible ? /* @__PURE__ */ jsx38("p", {
+        className: "fc2-act-consequence",
+        children: copy.consequence
+      }, "c") : null,
+      /* @__PURE__ */ jsxs32("div", {
+        className: "fc2-act-row",
+        children: [
+          eligible ? /* @__PURE__ */ jsx38("button", {
+            ref: ok,
+            type: "button",
+            className: "fc2-btn fc2-btn--sm fc2-btn--pri",
+            "data-action": `confirm-${action.kind}`,
+            disabled: action.busy,
+            "aria-busy": action.busy ? "true" : "false",
+            onClick: () => {
+              confirm();
+            },
+            children: action.busy ? copy.busy : copy.label
+          }, "ok") : null,
+          /* @__PURE__ */ jsx38("button", {
+            type: "button",
+            className: "fc2-btn fc2-btn--sm",
+            "data-action": `cancel-${action.kind}`,
+            disabled: action.busy,
+            onClick: cancel,
+            children: "Cancel"
+          }, "no")
+        ]
+      }, "row"),
+      action.error ? /* @__PURE__ */ jsx38("p", {
+        className: "fc2-err",
+        role: "alert",
+        children: action.error
+      }, "e") : null
+    ]
+  });
+}
+function ServedList({ label, items }) {
+  if (items.length === 0)
+    return null;
+  return /* @__PURE__ */ jsxs32(Fragment4, {
+    children: [
+      /* @__PURE__ */ jsx38("p", {
+        className: "fc2-act-reason",
+        children: label
+      }, "l"),
+      /* @__PURE__ */ jsx38("ul", {
+        className: "fc2-pause-list",
+        children: items.map((s, i) => /* @__PURE__ */ jsx38("li", {
+          children: s
+        }, String(i)))
+      }, "u")
+    ]
+  });
+}
+function PausedLines({ r }) {
+  return /* @__PURE__ */ jsxs32(Fragment4, {
+    children: [
+      /* @__PURE__ */ jsx38("p", {
+        className: "fc2-act-consequence",
+        children: r.already_paused ? "Already paused. Nothing changed." : "Paused. No new card starts until you resume."
+      }, "s"),
+      /* @__PURE__ */ jsx38(KeyValue, {
+        rows: [
+          ["Still running", r.running.length],
+          ["Held", r.held.length],
+          ["Waiting for your decision", r.pending_decisions ?? "—"],
+          ["Already sent to the forge", r.forge_operations.length]
+        ]
+      }, "kv"),
+      r.forge_operations.length > 0 ? /* @__PURE__ */ jsx38("p", {
+        className: "fc2-act-reason",
+        children: RECALL
+      }, "r") : null
+    ]
+  });
+}
+function ResumedLines({ r }) {
+  if (r.already_resumed)
+    return /* @__PURE__ */ jsx38("p", {
+      className: "fc2-act-consequence",
+      children: "Already resumed. Nothing else was started."
+    });
+  const counts = [["Released", r.released.length], ["Unblocked", r.unblocked.length], ["Out of date", r.invalidated.length], ["Started", r.started.length]];
+  const shown = counts.filter(([, n]) => n > 0);
+  return /* @__PURE__ */ jsxs32(Fragment4, {
+    children: [
+      /* @__PURE__ */ jsx38("p", {
+        className: "fc2-act-consequence",
+        children: ["Resumed. No approval was given.", waitingSentence(r.pending_decisions)].filter(Boolean).join(" ")
+      }, "s"),
+      shown.length > 0 ? /* @__PURE__ */ jsx38(KeyValue, {
+        rows: shown
+      }, "kv") : /* @__PURE__ */ jsx38("p", {
+        className: "fc2-act-reason",
+        children: "Nothing was held, so nothing was released."
+      }, "kv"),
+      /* @__PURE__ */ jsx38(ServedList, {
+        label: "Out of date, so not run",
+        items: r.invalidated.map((i) => i.reason)
+      }, "o"),
+      /* @__PURE__ */ jsx38(ServedList, {
+        label: "Next steps",
+        items: r.next_steps
+      }, "n"),
+      /* @__PURE__ */ jsx38(ServedList, {
+        label: "Warnings",
+        items: r.warnings
+      }, "w")
+    ]
+  });
+}
+function PauseOutcome({ answer, workstream, onClose }) {
+  const link = answer.kind === "pause" ? /* @__PURE__ */ jsx38(NavLink, {
+    href: inspectorHref(workstream),
+    children: "Open in page"
+  }, "l") : /* @__PURE__ */ jsx38(NavLink, {
+    href: pageHref({ tab: "ledger", workstream }),
+    children: "All in Ledger"
+  }, "l");
+  return /* @__PURE__ */ jsxs32("div", {
+    className: "fc2-act fc2-confirm fc2-rws-confirm",
+    role: "status",
+    "data-outcome": answer.kind,
+    children: [
+      answer.kind === "pause" ? /* @__PURE__ */ jsx38(PausedLines, {
+        r: answer.result
+      }, "b") : /* @__PURE__ */ jsx38(ResumedLines, {
+        r: answer.result
+      }, "b"),
+      /* @__PURE__ */ jsxs32("div", {
+        className: "fc2-act-row",
+        children: [
+          link,
+          /* @__PURE__ */ jsx38("button", {
+            type: "button",
+            className: "fc2-btn fc2-btn--sm",
+            "data-action": "close-outcome",
+            onClick: onClose,
+            children: "Close"
+          }, "x")
+        ]
+      }, "row")
+    ]
+  });
+}
+
 // src/desktop/views/rail/WorkstreamMenu.tsx
-import { jsx as jsx38, jsxs as jsxs32 } from "react/jsx-runtime";
+import { jsx as jsx39, jsxs as jsxs33 } from "react/jsx-runtime";
 var noUnitsCopy = (framing) => framing.design === "awaiting" ? "Units appear when the design is approved." : "No delivery units yet.";
 var COPY = {
   archive: {
@@ -10025,34 +10299,34 @@ var COPY = {
     consequence: "Mark this workstream Done? It leaves Active. A new unit reopens it."
   }
 };
-var MENU_ICON = /* @__PURE__ */ jsxs32("svg", {
+var MENU_ICON = /* @__PURE__ */ jsxs33("svg", {
   className: "fc2-g",
   viewBox: "0 0 16 16",
   "aria-hidden": "true",
   focusable: "false",
   children: [
-    /* @__PURE__ */ jsx38("circle", {
+    /* @__PURE__ */ jsx39("circle", {
       cx: 3,
       cy: 8,
       r: 1.4
     }),
-    /* @__PURE__ */ jsx38("circle", {
+    /* @__PURE__ */ jsx39("circle", {
       cx: 8,
       cy: 8,
       r: 1.4
     }),
-    /* @__PURE__ */ jsx38("circle", {
+    /* @__PURE__ */ jsx39("circle", {
       cx: 13,
       cy: 8,
       r: 1.4
     })
   ]
 });
-var PATHS = {
+var PATHS2 = {
   archive: (ws) => `/workstreams/${ws}/archive`,
   done: (ws) => `/workstreams/${ws}/done`
 };
-var actionPath = (workstream, kind) => PATHS[kind](encodeURIComponent(workstream));
+var actionPath = (workstream, kind) => PATHS2[kind](encodeURIComponent(workstream));
 function useWsAction(ctx, workstream, kind) {
   const client = useQueryClient();
   const locks = usePendingLocks(ctx, kind);
@@ -10087,19 +10361,19 @@ function ActionConfirm({ action, ws, onDone, onCancel = onDone, eligible = true 
     if (await action.run())
       onDone();
   };
-  return /* @__PURE__ */ jsxs32("div", {
+  return /* @__PURE__ */ jsxs33("div", {
     className: "fc2-confirm fc2-rws-confirm",
     role: "group",
     "aria-label": `${copy.label} ${ws.title}`,
     children: [
-      eligible ? /* @__PURE__ */ jsx38("p", {
+      eligible ? /* @__PURE__ */ jsx39("p", {
         className: "fc2-act-consequence",
         children: copy.consequence
       }, "c") : null,
-      /* @__PURE__ */ jsxs32("div", {
+      /* @__PURE__ */ jsxs33("div", {
         className: "fc2-act-row",
         children: [
-          eligible ? /* @__PURE__ */ jsx38("button", {
+          eligible ? /* @__PURE__ */ jsx39("button", {
             type: "button",
             className: "fc2-btn fc2-btn--sm fc2-btn--pri",
             "data-action": `confirm-${action.kind}`,
@@ -10109,7 +10383,7 @@ function ActionConfirm({ action, ws, onDone, onCancel = onDone, eligible = true 
             },
             children: action.busy ? copy.busy : copy.label
           }, "ok") : null,
-          /* @__PURE__ */ jsx38("button", {
+          /* @__PURE__ */ jsx39("button", {
             type: "button",
             className: "fc2-btn fc2-btn--sm",
             "data-action": `cancel-${action.kind}`,
@@ -10121,7 +10395,7 @@ function ActionConfirm({ action, ws, onDone, onCancel = onDone, eligible = true 
           }, "no")
         ]
       }, "row"),
-      action.error ? /* @__PURE__ */ jsx38("p", {
+      action.error ? /* @__PURE__ */ jsx39("p", {
         className: "fc2-err",
         role: "alert",
         children: action.error
@@ -10129,12 +10403,13 @@ function ActionConfirm({ action, ws, onDone, onCancel = onDone, eligible = true 
     ]
   });
 }
-var WorkstreamMenu = (p) => /* @__PURE__ */ jsx38(Menu, {
+var WorkstreamMenu = (p) => /* @__PURE__ */ jsx39(Menu, {
   ...p
 }, p.ws.workstream);
+var LABELS2 = { ...COPY, ...PAUSE_COPY };
 function ActionItem({ action, onPick }) {
-  const copy = COPY[action.kind];
-  return /* @__PURE__ */ jsx38("button", {
+  const copy = LABELS2[action.kind];
+  return /* @__PURE__ */ jsx39("button", {
     type: "button",
     role: "menuitem",
     className: "fc2-rws-menu-item",
@@ -10150,7 +10425,7 @@ function ActionItem({ action, onPick }) {
   });
 }
 function MenuList({ ws, inWorkstreams, actions, onOpen, onPick }) {
-  const link = (key, action, label) => /* @__PURE__ */ jsxs32("button", {
+  const link = (key, action, label) => /* @__PURE__ */ jsxs33("button", {
     type: "button",
     role: "menuitem",
     className: "fc2-rws-menu-item",
@@ -10158,43 +10433,78 @@ function MenuList({ ws, inWorkstreams, actions, onOpen, onPick }) {
     onClick: onOpen,
     children: [
       label,
-      /* @__PURE__ */ jsx38("span", {
+      /* @__PURE__ */ jsx39("span", {
         className: "fc2-nav-arrow",
         "aria-hidden": "true",
         children: "↗"
       }, "a")
     ]
   }, key);
-  return /* @__PURE__ */ jsxs32("div", {
+  return /* @__PURE__ */ jsxs33("div", {
     className: "fc2-rws-menu",
     role: "menu",
     "aria-label": `Actions for ${ws.title}`,
     children: [
       inWorkstreams ? null : link("o", "ws-open", "Open in page"),
       inWorkstreams || ws.mode !== "investigate" ? null : link("r", "ws-report", "Open report"),
-      actions.map((a) => /* @__PURE__ */ jsx38(ActionItem, {
+      actions.map((a) => /* @__PURE__ */ jsx39(ActionItem, {
         action: a,
         onPick: () => onPick(a.kind)
       }, a.kind))
     ]
   });
 }
-function Menu({ ctx, ws, inWorkstreams = false }) {
-  const [menu, setMenu] = useState("closed");
+var isPause = (a) => a.kind === "pause" || a.kind === "resume";
+function useMenuActions(ctx, ws, dashboard) {
   const archive = useWsAction(ctx, ws.workstream, "archive");
   const done = useWsAction(ctx, ws.workstream, "done");
+  const pause = usePauseAction(ctx, ws.workstream, "pause");
+  const resume = usePauseAction(ctx, ws.workstream, "resume");
   const status = useStatusQuery(ctx).status.data;
-  const actions = ws.status !== "done" && hasCapability(status, "workstream_done") ? [done, archive] : [archive];
+  const kind = pauseOffered(ws.paused, status);
+  const offered = [
+    ...ws.status !== "done" && hasCapability(status, "workstream_done") ? [done] : [],
+    ...kind === null ? [] : [kind === "pause" ? pause : resume],
+    archive
+  ];
+  const inline = dashboard ? [done, archive] : [done, pause, resume, archive];
+  return { offered, inline };
+}
+var Outcome = ({ answer, workstream, onClose }) => answer === null ? null : /* @__PURE__ */ jsx39(PauseOutcome, {
+  answer,
+  workstream,
+  onClose
+});
+var Confirm = ({ action, ws, eligible, onAnswer, onDone, onCancel }) => isPause(action) ? /* @__PURE__ */ jsx39(PauseConfirm, {
+  action,
+  title: ws.title,
+  eligible,
+  onDone: onAnswer,
+  onCancel
+}) : /* @__PURE__ */ jsx39(ActionConfirm, {
+  action,
+  ws,
+  onDone,
+  onCancel,
+  eligible
+});
+function Menu({ ctx, ws, inWorkstreams = false, onPause }) {
+  const [menu, setMenu] = useState("closed");
+  const [outcome, setOutcome] = useState(null);
+  const { offered, inline } = useMenuActions(ctx, ws, onPause !== undefined);
   const button = useRef(null);
   const menuRef = useRef(menu);
   useEffect(() => {
     menuRef.current = menu;
   });
-  const close = () => {
-    setMenu("closed");
+  const refocus = () => {
     try {
       button.current?.focus();
     } catch {}
+  };
+  const close = () => {
+    setMenu("closed");
+    refocus();
   };
   const closeFrom = (kind) => () => {
     if (menuRef.current === kind)
@@ -10210,13 +10520,37 @@ function Menu({ ctx, ws, inWorkstreams = false }) {
     setMenu("closed");
     host.navigate(inspectorHref(ws.workstream));
   };
-  const shown = (a) => actions.includes(a) || a.error !== null;
-  const confirming = [done, archive].find((a) => a.kind === menu && shown(a)) ?? (menu === "closed" ? [done, archive].find((a) => a.error !== null) ?? null : null);
-  return /* @__PURE__ */ jsxs32("div", {
+  const pick = (kind) => {
+    setOutcome(null);
+    if (onPause !== undefined && (kind === "pause" || kind === "resume")) {
+      setMenu("closed");
+      onPause(kind, refocus);
+    } else
+      setMenu(kind);
+  };
+  const onAnswer = (answer) => {
+    closeFrom(answer.kind)();
+    setOutcome(answer);
+  };
+  const shown = (a) => offered.includes(a) || a.error !== null;
+  const confirming = inline.find((a) => a.kind === menu && shown(a)) ?? (menu === "closed" ? inline.find((a) => a.error !== null) ?? null : null);
+  const below = confirming === null ? /* @__PURE__ */ jsx39(Outcome, {
+    answer: outcome,
+    workstream: ws.workstream,
+    onClose: () => setOutcome(null)
+  }, "o") : /* @__PURE__ */ jsx39(Confirm, {
+    action: confirming,
+    ws,
+    eligible: offered.includes(confirming),
+    onAnswer,
+    onDone: closeFrom(confirming.kind),
+    onCancel: close
+  }, `c-${confirming.kind}`);
+  return /* @__PURE__ */ jsxs33("div", {
     className: "fc2-rws-menu-wrap",
     onKeyDown,
     children: [
-      /* @__PURE__ */ jsx38("button", {
+      /* @__PURE__ */ jsx39("button", {
         ref: button,
         type: "button",
         className: "fc2-btn fc2-btn--sm fc2-btn--ghost fc2-rws-menu-btn",
@@ -10227,36 +10561,30 @@ function Menu({ ctx, ws, inWorkstreams = false }) {
         onClick: () => setMenu((m) => m === "open" ? "closed" : "open"),
         children: MENU_ICON
       }, "b"),
-      menu === "open" ? /* @__PURE__ */ jsx38(MenuList, {
+      menu === "open" ? /* @__PURE__ */ jsx39(MenuList, {
         ws,
         inWorkstreams,
-        actions,
+        actions: offered,
         onOpen: open,
-        onPick: setMenu
+        onPick: pick
       }, "m") : null,
-      confirming === null ? null : /* @__PURE__ */ jsx38(ActionConfirm, {
-        action: confirming,
-        ws,
-        onDone: closeFrom(confirming.kind),
-        onCancel: close,
-        eligible: actions.includes(confirming)
-      }, `c-${confirming.kind}`)
+      below
     ]
   });
 }
-var ArchiveWorkstream = (p) => /* @__PURE__ */ jsx38(ArchiveLink, {
+var ArchiveWorkstream = (p) => /* @__PURE__ */ jsx39(ArchiveLink, {
   ...p
 }, p.ws.workstream);
 function ArchiveLink({ ctx, ws }) {
   const [confirming, setConfirming] = useState(false);
   const archive = useWsAction(ctx, ws.workstream, "archive");
   if (confirming || archive.error !== null)
-    return /* @__PURE__ */ jsx38(ActionConfirm, {
+    return /* @__PURE__ */ jsx39(ActionConfirm, {
       action: archive,
       ws,
       onDone: () => setConfirming(false)
     });
-  return /* @__PURE__ */ jsx38("button", {
+  return /* @__PURE__ */ jsx39("button", {
     type: "button",
     className: "fc2-link",
     "data-action": "ws-archive",
@@ -10278,17 +10606,17 @@ function FramingLine({ ws }) {
   const units = ws.planned_units ?? ws.units.length;
   if (units > 0)
     steps.push(plural(units, "unit", "units"));
-  return /* @__PURE__ */ jsx38("ol", {
+  return /* @__PURE__ */ jsx39("ol", {
     className: "fc2-frame",
     "aria-label": "Stages, oldest to newest",
-    children: steps.map((s) => /* @__PURE__ */ jsx38("li", {
+    children: steps.map((s) => /* @__PURE__ */ jsx39("li", {
       children: s
     }, s))
   });
 }
 
 // src/desktop/views/inbox/InboxItem.tsx
-import { jsx as jsx39, jsxs as jsxs33, Fragment as Fragment4 } from "react/jsx-runtime";
+import { jsx as jsx40, jsxs as jsxs34, Fragment as Fragment5 } from "react/jsx-runtime";
 function itemLinks(item) {
   const links = [];
   const href = inboxItemHref(item);
@@ -10302,19 +10630,19 @@ function itemLinks(item) {
 }
 function Chips({ item, taxonomy }) {
   const when = createdAgo(item.created_ms);
-  return /* @__PURE__ */ jsxs33("div", {
+  return /* @__PURE__ */ jsxs34("div", {
     className: "fc2-item-meta",
     children: [
-      /* @__PURE__ */ jsx39("span", {
+      /* @__PURE__ */ jsx40("span", {
         className: "fc2-chip",
         children: taxonomyLabel(taxonomy, "inbox_kinds", item.kind)
       }, "k"),
-      item.repo ? /* @__PURE__ */ jsx39("span", {
+      item.repo ? /* @__PURE__ */ jsx40("span", {
         className: "fc2-chip",
         "data-chip": "repo",
         children: item.repo
       }, "r") : null,
-      when ? /* @__PURE__ */ jsx39("span", {
+      when ? /* @__PURE__ */ jsx40("span", {
         className: "fc2-chip-time",
         "data-chip": "time",
         children: when
@@ -10323,10 +10651,10 @@ function Chips({ item, taxonomy }) {
   });
 }
 function ItemLinks({ ctx, item }) {
-  return /* @__PURE__ */ jsxs33("div", {
+  return /* @__PURE__ */ jsxs34("div", {
     className: "fc2-links",
     children: [
-      itemLinks(item).map((l) => /* @__PURE__ */ jsx39("button", {
+      itemLinks(item).map((l) => /* @__PURE__ */ jsx40("button", {
         type: "button",
         className: "fc2-link",
         "data-action": "open-link",
@@ -10334,7 +10662,7 @@ function ItemLinks({ ctx, item }) {
         onClick: () => host.navigate(l.href),
         children: l.label
       }, l.label)),
-      item.workstream ? /* @__PURE__ */ jsx39(ArchiveWorkstream, {
+      item.workstream ? /* @__PURE__ */ jsx40(ArchiveWorkstream, {
         ctx,
         ws: { workstream: item.workstream, title: item.workstream }
       }, "archive") : null
@@ -10349,10 +10677,10 @@ var LANE_GLYPH = {
 };
 function LaneGlyph({ item }) {
   const g = LANE_GLYPH[laneOf(item)];
-  return /* @__PURE__ */ jsx39("span", {
+  return /* @__PURE__ */ jsx40("span", {
     className: "fc2-tone",
     "data-tone": g.tone,
-    children: /* @__PURE__ */ jsx39(Glyph, {
+    children: /* @__PURE__ */ jsx40(Glyph, {
       kind: g.kind,
       label: g.label
     })
@@ -10375,7 +10703,7 @@ var servedReason = (item) => {
 };
 function Reason({ item }) {
   const reason = servedReason(item);
-  return reason === null ? null : /* @__PURE__ */ jsx39("p", {
+  return reason === null ? null : /* @__PURE__ */ jsx40("p", {
     className: "fc2-item-reason",
     "data-part": "reason",
     children: reason
@@ -10417,7 +10745,7 @@ function ItemHead({ item, open, bodyId, onToggle, rail, focus, headRef, taxonomy
   };
   const sub = headSub(item, rail, open, taxonomy);
   const ctx = headCtx(item, open, rail);
-  return /* @__PURE__ */ jsxs33("button", {
+  return /* @__PURE__ */ jsxs34("button", {
     ref: attach,
     type: "button",
     className: "fc2-item-head",
@@ -10426,21 +10754,21 @@ function ItemHead({ item, open, bodyId, onToggle, rail, focus, headRef, taxonomy
     "aria-controls": open ? bodyId : undefined,
     onClick: onToggle,
     children: [
-      /* @__PURE__ */ jsx39(LaneGlyph, {
+      /* @__PURE__ */ jsx40(LaneGlyph, {
         item
       }, "g"),
-      /* @__PURE__ */ jsxs33("span", {
+      /* @__PURE__ */ jsxs34("span", {
         className: "fc2-item-text",
         children: [
-          /* @__PURE__ */ jsx39("span", {
+          /* @__PURE__ */ jsx40("span", {
             className: "fc2-item-title",
             children: rail ? marked(railTitle(item)) : item.title
           }, "title"),
-          sub ? /* @__PURE__ */ jsx39("span", {
+          sub ? /* @__PURE__ */ jsx40("span", {
             className: "fc2-item-sub",
             children: rail ? marked(sub) : sub
           }, "s") : null,
-          ctx ? /* @__PURE__ */ jsx39("span", {
+          ctx ? /* @__PURE__ */ jsx40("span", {
             className: "fc2-item-ctx",
             children: ctx
           }, "c") : null
@@ -10455,26 +10783,26 @@ var railActions = (item) => laneOf(item) === "needs_you" ? item.actions : [];
 function RailDetail({ ctx, item, onShowUnit, focus }) {
   const { workstream, unit_key: unitKey } = item;
   const lane = laneOf(item);
-  return /* @__PURE__ */ jsxs33(Fragment4, {
+  return /* @__PURE__ */ jsxs34(Fragment5, {
     children: [
-      /* @__PURE__ */ jsx39(InterventionCard, {
+      /* @__PURE__ */ jsx40(InterventionCard, {
         ctx,
         item,
         variant: "rail",
         actions: railActions,
         focus
       }, "card"),
-      /* @__PURE__ */ jsxs33("div", {
+      /* @__PURE__ */ jsxs34("div", {
         className: "fc2-links",
         children: [
-          onShowUnit && workstream && unitKey && lane !== "maintenance" ? /* @__PURE__ */ jsx39("button", {
+          onShowUnit && workstream && unitKey && lane !== "maintenance" ? /* @__PURE__ */ jsx40("button", {
             type: "button",
             className: "fc2-link",
             "data-action": "show-unit",
             onClick: () => onShowUnit(workstream, unitKey),
             children: "Show unit"
           }, "unit") : null,
-          /* @__PURE__ */ jsx39(NavLink, {
+          /* @__PURE__ */ jsx40(NavLink, {
             href: itemHref(item),
             children: lane === "handled" ? "Open in Inspector" : "Action in dashboard"
           }, "open")
@@ -10495,9 +10823,9 @@ function ItemActions({ ctx, item, rail, focus }) {
     return null;
   const density = rail ? "compact" : "regular";
   const target = rail ? item.title : undefined;
-  return /* @__PURE__ */ jsx39("div", {
+  return /* @__PURE__ */ jsx40("div", {
     className: "fc2-item-act",
-    children: item.actions.map((a, i) => /* @__PURE__ */ jsx39(ActionControl, {
+    children: item.actions.map((a, i) => /* @__PURE__ */ jsx40(ActionControl, {
       ctx,
       action: a,
       density,
@@ -10509,7 +10837,7 @@ function ItemActions({ ctx, item, rail, focus }) {
 function InboxItem({ ctx, item, open, onToggle, taxonomy, variant = "page", focus, rowRef, headRef, onShowUnit }) {
   const bodyId = `fc2-ib-${domSafe(item.id)}`;
   const rail = variant === "rail";
-  return /* @__PURE__ */ jsxs33("li", {
+  return /* @__PURE__ */ jsxs34("li", {
     ref: rowRef,
     className: "fc2-item",
     "data-variant": variant,
@@ -10519,13 +10847,13 @@ function InboxItem({ ctx, item, open, onToggle, taxonomy, variant = "page", focu
     "data-lane": laneOf(item),
     "data-open": open ? "true" : "false",
     children: [
-      /* @__PURE__ */ jsxs33("div", {
+      /* @__PURE__ */ jsxs34("div", {
         className: "fc2-item-main",
         children: [
-          /* @__PURE__ */ jsxs33("div", {
+          /* @__PURE__ */ jsxs34("div", {
             className: "fc2-item-lead",
             children: [
-              /* @__PURE__ */ jsx39(ItemHead, {
+              /* @__PURE__ */ jsx40(ItemHead, {
                 item,
                 open,
                 bodyId,
@@ -10535,16 +10863,16 @@ function InboxItem({ ctx, item, open, onToggle, taxonomy, variant = "page", focu
                 headRef,
                 taxonomy
               }, "head"),
-              rail ? null : /* @__PURE__ */ jsx39(Chips, {
+              rail ? null : /* @__PURE__ */ jsx40(Chips, {
                 item,
                 taxonomy
               }, "chips")
             ]
           }, "lead"),
-          rail ? /* @__PURE__ */ jsx39(Reason, {
+          rail ? /* @__PURE__ */ jsx40(Reason, {
             item
           }, "reason") : null,
-          showsActions(item, rail, open) ? /* @__PURE__ */ jsx39(ItemActions, {
+          showsActions(item, rail, open) ? /* @__PURE__ */ jsx40(ItemActions, {
             ctx,
             item,
             rail,
@@ -10552,22 +10880,22 @@ function InboxItem({ ctx, item, open, onToggle, taxonomy, variant = "page", focu
           }, "act") : null
         ]
       }, "main"),
-      open ? /* @__PURE__ */ jsx39("div", {
+      open ? /* @__PURE__ */ jsx40("div", {
         className: "fc2-item-body",
         id: bodyId,
-        children: rail ? /* @__PURE__ */ jsx39(RailDetail, {
+        children: rail ? /* @__PURE__ */ jsx40(RailDetail, {
           ctx,
           item,
           onShowUnit,
           focus
-        }) : /* @__PURE__ */ jsxs33(Fragment4, {
+        }) : /* @__PURE__ */ jsxs34(Fragment5, {
           children: [
-            /* @__PURE__ */ jsx39(InterventionCard, {
+            /* @__PURE__ */ jsx40(InterventionCard, {
               ctx,
               item,
               actions: onRow
             }, "card"),
-            /* @__PURE__ */ jsx39(ItemLinks, {
+            /* @__PURE__ */ jsx40(ItemLinks, {
               ctx,
               item
             }, "links")
@@ -10579,17 +10907,17 @@ function InboxItem({ ctx, item, open, onToggle, taxonomy, variant = "page", focu
 }
 
 // src/desktop/views/inbox/InboxView.tsx
-import { jsx as jsx40, jsxs as jsxs34, Fragment as Fragment5 } from "react/jsx-runtime";
+import { jsx as jsx41, jsxs as jsxs35, Fragment as Fragment6 } from "react/jsx-runtime";
 function NothingNeedsYou({ running }) {
-  return /* @__PURE__ */ jsxs34("div", {
+  return /* @__PURE__ */ jsxs35("div", {
     className: "fc2-calm",
     "data-empty": "inbox",
     children: [
-      /* @__PURE__ */ jsx40("h3", {
+      /* @__PURE__ */ jsx41("h3", {
         className: "fc2-calm-title",
         children: "Nothing needs you"
       }, "h"),
-      /* @__PURE__ */ jsx40("p", {
+      /* @__PURE__ */ jsx41("p", {
         className: "fc2-help",
         children: `${running > 0 ? `${plural(running, "unit is", "units are")} moving without you.` : "The factory is idle."} New gates appear here and on the Beacon.`
       }, "p")
@@ -10603,11 +10931,11 @@ function pickSub(item, taxonomy) {
   return lane === "maintenance" ? item.lane_reason || item.sentence : item.sentence;
 }
 function Picks({ items, current, onPick, taxonomy, needs }) {
-  return /* @__PURE__ */ jsx40("ul", {
+  return /* @__PURE__ */ jsx41("ul", {
     className: "fc2-picks",
     "data-needs": needs ? "true" : "false",
-    children: items.map((item) => /* @__PURE__ */ jsx40("li", {
-      children: /* @__PURE__ */ jsxs34("button", {
+    children: items.map((item) => /* @__PURE__ */ jsx41("li", {
+      children: /* @__PURE__ */ jsxs35("button", {
         type: "button",
         className: "fc2-pick",
         "data-action": "pick-item",
@@ -10615,17 +10943,17 @@ function Picks({ items, current, onPick, taxonomy, needs }) {
         "aria-current": current === item.id ? "true" : undefined,
         onClick: () => onPick(item.id),
         children: [
-          /* @__PURE__ */ jsx40(LaneGlyph, {
+          /* @__PURE__ */ jsx41(LaneGlyph, {
             item
           }, "g"),
-          /* @__PURE__ */ jsxs34("span", {
+          /* @__PURE__ */ jsxs35("span", {
             className: "fc2-pick-text",
             children: [
-              /* @__PURE__ */ jsx40("span", {
+              /* @__PURE__ */ jsx41("span", {
                 className: "fc2-pick-title",
                 children: item.title
               }, "t"),
-              /* @__PURE__ */ jsx40("span", {
+              /* @__PURE__ */ jsx41("span", {
                 className: "fc2-pick-sub",
                 children: pickSub(item, taxonomy)
               }, "s")
@@ -10639,23 +10967,23 @@ function Picks({ items, current, onPick, taxonomy, needs }) {
 function LaneSection({ id, section, label, note, open, items, ...rest }) {
   if (items.length === 0)
     return null;
-  return /* @__PURE__ */ jsx40("section", {
+  return /* @__PURE__ */ jsx41("section", {
     className: "fc2-sec",
     "data-section": section,
-    children: /* @__PURE__ */ jsx40(Disclosure, {
+    children: /* @__PURE__ */ jsx41(Disclosure, {
       id,
       defaultOpen: open,
-      summary: /* @__PURE__ */ jsxs34("span", {
+      summary: /* @__PURE__ */ jsxs35("span", {
         className: "fc2-sec-head",
         children: [
           `${label} · ${items.length} `,
-          /* @__PURE__ */ jsx40("span", {
+          /* @__PURE__ */ jsx41("span", {
             className: "fc2-sec-note",
             children: note
           }, "m")
         ]
       }),
-      children: /* @__PURE__ */ jsx40(Picks, {
+      children: /* @__PURE__ */ jsx41(Picks, {
         ...rest,
         items,
         needs: false
@@ -10668,28 +10996,28 @@ function GateSections({ data, ...rest }) {
   const handled = inLane(data.items, "handled");
   const maintenance = inLane(data.items, "maintenance");
   const picked = maintenance.some((i) => i.id === rest.current);
-  return /* @__PURE__ */ jsxs34(Fragment5, {
+  return /* @__PURE__ */ jsxs35(Fragment6, {
     children: [
-      need.length > 0 ? /* @__PURE__ */ jsxs34("section", {
+      need.length > 0 ? /* @__PURE__ */ jsxs35("section", {
         className: "fc2-sec",
         "aria-labelledby": "fc2-wk-need",
         "data-section": "needs-you",
         children: [
-          /* @__PURE__ */ jsx40("h3", {
+          /* @__PURE__ */ jsx41("h3", {
             id: "fc2-wk-need",
             className: "fc2-sec-head",
             children: `Needs you · ${need.length}`
           }, "h"),
-          /* @__PURE__ */ jsx40(Picks, {
+          /* @__PURE__ */ jsx41(Picks, {
             ...rest,
             items: need,
             needs: true
           }, "l")
         ]
-      }, "need") : /* @__PURE__ */ jsx40(NothingNeedsYou, {
+      }, "need") : /* @__PURE__ */ jsx41(NothingNeedsYou, {
         running: data.summary.running_count
       }, "calm"),
-      /* @__PURE__ */ jsx40(LaneSection, {
+      /* @__PURE__ */ jsx41(LaneSection, {
         ...rest,
         id: "fc2-wk-handled",
         section: "being-handled",
@@ -10698,7 +11026,7 @@ function GateSections({ data, ...rest }) {
         open: true,
         items: handled
       }, "handled"),
-      /* @__PURE__ */ jsx40(LaneSection, {
+      /* @__PURE__ */ jsx41(LaneSection, {
         ...rest,
         id: "fc2-wk-maintenance",
         section: "maintenance",
@@ -10713,23 +11041,23 @@ function GateSections({ data, ...rest }) {
 function GateList({ ctx, current, onPick }) {
   const { inbox, paused } = useGlobalInbox(ctx);
   const taxonomy = useTaxonomy(ctx);
-  return /* @__PURE__ */ jsxs34(Fragment5, {
+  return /* @__PURE__ */ jsxs35(Fragment6, {
     children: [
-      /* @__PURE__ */ jsx40(ScreenState, {
+      /* @__PURE__ */ jsx41(ScreenState, {
         query: inbox,
         paused,
         isEmpty: (d) => d.items.length === 0,
-        empty: /* @__PURE__ */ jsx40(NothingNeedsYou, {
+        empty: /* @__PURE__ */ jsx41(NothingNeedsYou, {
           running: inbox.data?.summary.running_count ?? 0
         }),
-        children: (data) => /* @__PURE__ */ jsx40(GateSections, {
+        children: (data) => /* @__PURE__ */ jsx41(GateSections, {
           data,
           current,
           onPick,
           taxonomy
         })
       }, "s"),
-      /* @__PURE__ */ jsx40(AuditLink, {
+      /* @__PURE__ */ jsx41(AuditLink, {
         count: inbox.data?.summary.audit_count
       }, "audit")
     ]
@@ -10737,7 +11065,7 @@ function GateList({ ctx, current, onPick }) {
 }
 function InboxCount({ ctx }) {
   const n = useGlobalInbox(ctx).inbox.data?.summary.need_you_count ?? 0;
-  return n > 0 ? /* @__PURE__ */ jsx40("span", {
+  return n > 0 ? /* @__PURE__ */ jsx41("span", {
     className: "fc2-tab-n",
     "data-badge": "need-you",
     "aria-label": `${n} ${n === 1 ? "needs" : "need"} you`,
@@ -10746,34 +11074,34 @@ function InboxCount({ ctx }) {
 }
 
 // src/desktop/views/rail/Decisions.tsx
-import { jsx as jsx41, jsxs as jsxs35, Fragment as Fragment6 } from "react/jsx-runtime";
+import { jsx as jsx42, jsxs as jsxs36, Fragment as Fragment7 } from "react/jsx-runtime";
 var DECISIONS_PAGE = 5;
 var trailQuery2 = (workstream, unit, before, limit = DECISIONS_PAGE) => ({ workstream, ...unit === undefined ? {} : { unit }, preset: "human", limit, ...before === undefined ? {} : { before } });
-var Row2 = ({ d }) => /* @__PURE__ */ jsxs35("li", {
+var Row2 = ({ d }) => /* @__PURE__ */ jsxs36("li", {
   className: "fc2-decision",
   "data-id": d.id,
   children: [
-    /* @__PURE__ */ jsx41("span", {
+    /* @__PURE__ */ jsx42("span", {
       className: "fc2-decision-label",
       children: d.label
     }, "l"),
-    /* @__PURE__ */ jsx41(Badge, {
+    /* @__PURE__ */ jsx42(Badge, {
       tone: d.result_tone,
       children: d.result_label
     }, "r"),
-    /* @__PURE__ */ jsx41("span", {
+    /* @__PURE__ */ jsx42("span", {
       className: "fc2-help",
       children: `${d.actor} · ${fmtAgo(d.ts)}`
     }, "m"),
-    d.why ? /* @__PURE__ */ jsx41("span", {
+    d.why ? /* @__PURE__ */ jsx42("span", {
       className: "fc2-decision-why",
       children: d.why
     }, "y") : null
   ]
 });
-var List = ({ rows }) => /* @__PURE__ */ jsx41("ul", {
+var List = ({ rows }) => /* @__PURE__ */ jsx42("ul", {
   className: "fc2-decisions",
-  children: rows.map((d) => /* @__PURE__ */ jsx41(Row2, {
+  children: rows.map((d) => /* @__PURE__ */ jsx42(Row2, {
     d
   }, d.id))
 });
@@ -10783,17 +11111,17 @@ function UnitDecisionPages({ ctx, workstream, unitKey, limit = DECISIONS_PAGE })
     queryFn: () => getTrail(ctx, trailQuery2(workstream, unitKey, undefined, limit))
   });
   const more = useOlderPages(`${workstream}\x00${unitKey}`, query.data, (before) => getTrail(ctx, trailQuery2(workstream, unitKey, before, limit)));
-  return /* @__PURE__ */ jsx41(ScreenState, {
+  return /* @__PURE__ */ jsx42(ScreenState, {
     query,
     paused,
     isEmpty: (d) => d.items.length === 0,
     empty: "No one has had to decide anything on this unit.",
-    children: () => /* @__PURE__ */ jsxs35(Fragment6, {
+    children: () => /* @__PURE__ */ jsxs36(Fragment7, {
       children: [
-        /* @__PURE__ */ jsx41(List, {
+        /* @__PURE__ */ jsx42(List, {
           rows: more.pages.flatMap((p) => p.items)
         }, "l"),
-        more.canLoad ? /* @__PURE__ */ jsx41("button", {
+        more.canLoad ? /* @__PURE__ */ jsx42("button", {
           type: "button",
           className: "fc2-link",
           "data-action": "more-decisions",
@@ -10804,7 +11132,7 @@ function UnitDecisionPages({ ctx, workstream, unitKey, limit = DECISIONS_PAGE })
           },
           children: "Show more"
         }, "more") : null,
-        more.error ? /* @__PURE__ */ jsx41("p", {
+        more.error ? /* @__PURE__ */ jsx42("p", {
           className: "fc2-err",
           role: "alert",
           children: more.error
@@ -10819,16 +11147,16 @@ function NewestFive({ ctx, workstream }) {
     queryFn: () => getTrail(ctx, trailQuery2(workstream))
   });
   return [
-    /* @__PURE__ */ jsx41(ScreenState, {
+    /* @__PURE__ */ jsx42(ScreenState, {
       query,
       paused,
       isEmpty: (d) => d.items.length === 0,
       empty: "No one has had to decide anything in this workstream yet.",
-      children: (d) => /* @__PURE__ */ jsx41(List, {
+      children: (d) => /* @__PURE__ */ jsx42(List, {
         rows: d.items.slice(0, DECISIONS_PAGE)
       })
     }, "s"),
-    /* @__PURE__ */ jsx41(NavLink, {
+    /* @__PURE__ */ jsx42(NavLink, {
       href: pageHref({ tab: "ledger", workstream }),
       children: "All in Ledger"
     }, "l")
@@ -10836,7 +11164,7 @@ function NewestFive({ ctx, workstream }) {
 }
 function Gated({ ctx, surface, children }) {
   const { status } = useStatusQuery(ctx);
-  return /* @__PURE__ */ jsx41(CapabilityGate, {
+  return /* @__PURE__ */ jsx42(CapabilityGate, {
     status,
     requires: ["v2_trail"],
     surface,
@@ -10847,16 +11175,16 @@ var decisionsSummary = (count) => typeof count === "number" && Number.isFinite(c
 function WorkstreamDecisions({ id, count, ...p }) {
   if (count === 0)
     return null;
-  return /* @__PURE__ */ jsx41("div", {
+  return /* @__PURE__ */ jsx42("div", {
     className: "fc2-rws-dec",
     "data-note": "decisions",
-    children: /* @__PURE__ */ jsx41(Disclosure, {
+    children: /* @__PURE__ */ jsx42(Disclosure, {
       id,
       summary: decisionsSummary(count),
-      children: /* @__PURE__ */ jsx41(Gated, {
+      children: /* @__PURE__ */ jsx42(Gated, {
         ctx: p.ctx,
         surface: "Workstream decisions",
-        children: () => /* @__PURE__ */ jsx41(NewestFive, {
+        children: () => /* @__PURE__ */ jsx42(NewestFive, {
           ...p
         })
       })
@@ -10909,7 +11237,7 @@ function useCardClock(active) {
 }
 
 // src/desktop/views/workstreams/Rounds.tsx
-import { jsx as jsx42, jsxs as jsxs36 } from "react/jsx-runtime";
+import { jsx as jsx43, jsxs as jsxs37 } from "react/jsx-runtime";
 var liveAnchor = (running, anchor) => running ? anchor : null;
 function CardTime({ active, anchor, running }) {
   const ticking = liveAnchor(running, anchor);
@@ -10917,7 +11245,7 @@ function CardTime({ active, anchor, running }) {
   if (active === null && ticking === null)
     return null;
   const live = ticking === null ? 0 : Math.max(0, (now - ticking) / 1000);
-  return /* @__PURE__ */ jsx42("span", {
+  return /* @__PURE__ */ jsx43("span", {
     className: "fc2-timer",
     "data-live": ticking === null ? "false" : "true",
     children: fmtDur((active ?? 0) + live)
@@ -10928,41 +11256,41 @@ function VendorChip({ vendor, model }) {
   const text = [vendor, model].filter(named).join(" · ");
   if (text === "")
     return null;
-  return /* @__PURE__ */ jsx42("span", {
+  return /* @__PURE__ */ jsx43("span", {
     className: "fc2-chip",
     "data-chip": "vendor",
     title: text,
-    children: named(vendor) && named(model) ? [/* @__PURE__ */ jsx42("span", {
+    children: named(vendor) && named(model) ? [/* @__PURE__ */ jsx43("span", {
       className: "fc2-chip-vendor",
       children: `${vendor} · `
     }, "v"), model] : text
   });
 }
 function CardRow({ card }) {
-  return /* @__PURE__ */ jsxs36("li", {
+  return /* @__PURE__ */ jsxs37("li", {
     className: "fc2-card",
     "data-id": card.id,
     "data-status": card.status,
     "data-phase": card.phase ?? undefined,
     children: [
-      /* @__PURE__ */ jsx42("span", {
+      /* @__PURE__ */ jsx43("span", {
         className: "fc2-card-status",
         children: card.status
       }, "s"),
-      /* @__PURE__ */ jsx42("span", {
+      /* @__PURE__ */ jsx43("span", {
         className: "fc2-card-title",
         children: card.title
       }, "t"),
-      /* @__PURE__ */ jsx42(VendorChip, {
+      /* @__PURE__ */ jsx43(VendorChip, {
         vendor: card.vendor,
         model: card.model_short
       }, "v"),
-      card.verdict ? /* @__PURE__ */ jsx42("span", {
+      card.verdict ? /* @__PURE__ */ jsx43("span", {
         className: "fc2-chip",
         "data-chip": "verdict",
         children: card.verdict
       }, "vd") : null,
-      /* @__PURE__ */ jsx42(CardTime, {
+      /* @__PURE__ */ jsx43(CardTime, {
         active: card.active_seconds,
         anchor: card.anchor_epoch_ms,
         running: card.status === "running"
@@ -10971,18 +11299,18 @@ function CardRow({ card }) {
   });
 }
 function RoundHead({ round }) {
-  return /* @__PURE__ */ jsxs36("div", {
+  return /* @__PURE__ */ jsxs37("div", {
     className: "fc2-round-head",
     children: [
-      /* @__PURE__ */ jsx42("span", {
+      /* @__PURE__ */ jsx43("span", {
         className: "fc2-round-name",
         children: `Round ${round.index}`
       }, "n"),
-      round.duration_seconds === null ? null : /* @__PURE__ */ jsx42("span", {
+      round.duration_seconds === null ? null : /* @__PURE__ */ jsx43("span", {
         className: "fc2-help",
         children: fmtDur(round.duration_seconds)
       }, "d"),
-      Object.entries(round.verdicts).map(([phase, verdict]) => /* @__PURE__ */ jsx42(Badge, {
+      Object.entries(round.verdicts).map(([phase, verdict]) => /* @__PURE__ */ jsx43(Badge, {
         tone: "muted",
         children: `${phase}: ${verdict}`
       }, phase))
@@ -10990,18 +11318,18 @@ function RoundHead({ round }) {
   });
 }
 function RoundList({ rounds, keep = () => true }) {
-  return /* @__PURE__ */ jsx42("ol", {
+  return /* @__PURE__ */ jsx43("ol", {
     className: "fc2-rounds",
-    children: rounds.map((r) => /* @__PURE__ */ jsxs36("li", {
+    children: rounds.map((r) => /* @__PURE__ */ jsxs37("li", {
       className: "fc2-round",
       "data-round": String(r.index),
       children: [
-        /* @__PURE__ */ jsx42(RoundHead, {
+        /* @__PURE__ */ jsx43(RoundHead, {
           round: r
         }, "h"),
-        /* @__PURE__ */ jsx42("ul", {
+        /* @__PURE__ */ jsx43("ul", {
           className: "fc2-cards",
-          children: r.cards.filter(keep).map((c) => /* @__PURE__ */ jsx42(CardRow, {
+          children: r.cards.filter(keep).map((c) => /* @__PURE__ */ jsx43(CardRow, {
             card: c
           }, c.id))
         }, "c")
@@ -11010,27 +11338,27 @@ function RoundList({ rounds, keep = () => true }) {
   });
 }
 function RoundsHistory({ rounds }) {
-  return /* @__PURE__ */ jsxs36("section", {
+  return /* @__PURE__ */ jsxs37("section", {
     className: "fc2-sec",
     "aria-labelledby": "fc2-hist-h",
     "data-section": "history",
     children: [
-      /* @__PURE__ */ jsxs36("div", {
+      /* @__PURE__ */ jsxs37("div", {
         className: "fc2-sec-head",
         children: [
-          /* @__PURE__ */ jsx42("h3", {
+          /* @__PURE__ */ jsx43("h3", {
             id: "fc2-hist-h",
             children: "History"
           }, "t"),
-          /* @__PURE__ */ jsx42("span", {
+          /* @__PURE__ */ jsx43("span", {
             className: "fc2-sec-note",
             children: `${plural(rounds.length, "round", "rounds")}, oldest to newest`
           }, "m")
         ]
       }, "h"),
-      rounds.length > 0 ? /* @__PURE__ */ jsx42(RoundList, {
+      rounds.length > 0 ? /* @__PURE__ */ jsx43(RoundList, {
         rounds
-      }, "r") : /* @__PURE__ */ jsx42("p", {
+      }, "r") : /* @__PURE__ */ jsx43("p", {
         className: "fc2-help",
         children: "No cards yet. Cards appear when Build starts."
       }, "r")
@@ -11039,27 +11367,27 @@ function RoundsHistory({ rounds }) {
 }
 
 // src/desktop/components/Cell.tsx
-import { jsx as jsx43, jsxs as jsxs37 } from "react/jsx-runtime";
+import { jsx as jsx44, jsxs as jsxs38 } from "react/jsx-runtime";
 function ToneGlyph({ tone, label }) {
-  return /* @__PURE__ */ jsx43("span", {
+  return /* @__PURE__ */ jsx44("span", {
     className: "fc2-tone",
     "data-tone": tone,
-    children: /* @__PURE__ */ jsx43(Glyph, {
+    children: /* @__PURE__ */ jsx44(Glyph, {
       kind: TONE_GLYPH[tone] ?? "ring",
       label
     })
   });
 }
 function Cell({ glyph, label, value, tone }) {
-  return /* @__PURE__ */ jsxs37("span", {
+  return /* @__PURE__ */ jsxs38("span", {
     className: "fc2-cell",
     "data-tone": tone,
     children: [
       glyph,
-      /* @__PURE__ */ jsx43("span", {
+      /* @__PURE__ */ jsx44("span", {
         children: label
       }, "l"),
-      value ? /* @__PURE__ */ jsx43("span", {
+      value ? /* @__PURE__ */ jsx44("span", {
         className: "fc2-cell-v",
         children: value
       }, "v") : null
@@ -11068,7 +11396,7 @@ function Cell({ glyph, label, value, tone }) {
 }
 
 // src/desktop/views/rail/SpineLanes.tsx
-import { jsx as jsx44, jsxs as jsxs38 } from "react/jsx-runtime";
+import { jsx as jsx45, jsxs as jsxs39 } from "react/jsx-runtime";
 var isBuild = (c) => c.phase === "build";
 var isVerify = (c) => c.phase !== null && c.phase !== "build";
 var newestCards = (u) => u.rounds.at(-1)?.cards ?? [];
@@ -11110,32 +11438,32 @@ var phaseOrder = (phases) => {
 var byModel = (lanes) => [...lanes].sort((a, b) => a.model.localeCompare(b.model));
 function LaneGlyph2({ lane, taxonomy, check }) {
   if (lane.status === "running")
-    return /* @__PURE__ */ jsx44("span", {
+    return /* @__PURE__ */ jsx45("span", {
       className: "fc2-tone",
       "data-tone": "info",
-      children: /* @__PURE__ */ jsx44(Glyph, {
+      children: /* @__PURE__ */ jsx45(Glyph, {
         kind: "run",
         label: null
       })
     });
   if (lane.verdict)
-    return /* @__PURE__ */ jsx44(ToneGlyph, {
+    return /* @__PURE__ */ jsx45(ToneGlyph, {
       tone: verdictTone(taxonomy, lane.verdict)
     });
-  return /* @__PURE__ */ jsx44(ToneGlyph, {
+  return /* @__PURE__ */ jsx45(ToneGlyph, {
     tone: !check && lane.status === "done" ? "ok" : "muted"
   });
 }
 function LaneTime({ lane }) {
   const running = lane.status === "running";
   if (lane.active === null && liveAnchor(running, lane.anchor) === null)
-    return /* @__PURE__ */ jsx44("span", {
+    return /* @__PURE__ */ jsx45("span", {
       className: "fc2-timer",
       "data-live": "false",
       "aria-label": "Duration unavailable",
       children: "—"
     });
-  return /* @__PURE__ */ jsx44(CardTime, {
+  return /* @__PURE__ */ jsx45(CardTime, {
     active: lane.active,
     anchor: lane.anchor,
     running
@@ -11143,29 +11471,29 @@ function LaneTime({ lane }) {
 }
 function LaneRow({ lane, taxonomy, check, model = false }) {
   const tone = lane.verdict ? verdictTone(taxonomy, lane.verdict) : lane.status === "running" ? "info" : undefined;
-  return /* @__PURE__ */ jsxs38("li", {
+  return /* @__PURE__ */ jsxs39("li", {
     className: "fc2-ln",
     "data-id": lane.id,
     "data-status": lane.status,
     children: [
-      /* @__PURE__ */ jsx44(LaneGlyph2, {
+      /* @__PURE__ */ jsx45(LaneGlyph2, {
         lane,
         taxonomy,
         check
       }, "g"),
-      model ? /* @__PURE__ */ jsx44("code", {
+      model ? /* @__PURE__ */ jsx45("code", {
         className: "fc2-mono fc2-ln-model",
         children: lane.model
-      }, "m") : /* @__PURE__ */ jsx44("span", {
+      }, "m") : /* @__PURE__ */ jsx45("span", {
         className: "fc2-ln-name",
         children: phaseName(taxonomy, lane.phase ?? "")
       }, "m"),
-      /* @__PURE__ */ jsx44("span", {
+      /* @__PURE__ */ jsx45("span", {
         className: "fc2-ln-word",
         "data-tone": tone,
         children: laneWord(lane, taxonomy, check)
       }, "w"),
-      /* @__PURE__ */ jsx44(LaneTime, {
+      /* @__PURE__ */ jsx45(LaneTime, {
         lane
       }, "t")
     ]
@@ -11173,12 +11501,12 @@ function LaneRow({ lane, taxonomy, check, model = false }) {
 }
 function LaneGroups({ lanes, taxonomy, check }) {
   const groups = groupBy(lanes, (l) => l.phase ?? "");
-  return /* @__PURE__ */ jsx44("div", {
+  return /* @__PURE__ */ jsx45("div", {
     className: "fc2-lanes",
-    children: phaseOrder(groups.keys()).map((phase) => /* @__PURE__ */ jsx44("ul", {
+    children: phaseOrder(groups.keys()).map((phase) => /* @__PURE__ */ jsx45("ul", {
       className: "fc2-lanes-l",
       "aria-label": `${phaseName(taxonomy, phase)} lanes`,
-      children: byModel(groups.get(phase) ?? []).map((l) => /* @__PURE__ */ jsx44(LaneRow, {
+      children: byModel(groups.get(phase) ?? []).map((l) => /* @__PURE__ */ jsx45(LaneRow, {
         lane: l,
         taxonomy,
         check
@@ -11188,13 +11516,13 @@ function LaneGroups({ lanes, taxonomy, check }) {
 }
 
 // src/desktop/views/rail/UnitSpine.tsx
-import { jsx as jsx45, jsxs as jsxs39 } from "react/jsx-runtime";
-var CHEVRON2 = /* @__PURE__ */ jsx45("svg", {
+import { jsx as jsx46, jsxs as jsxs40 } from "react/jsx-runtime";
+var CHEVRON2 = /* @__PURE__ */ jsx46("svg", {
   className: "fc2-chev",
   viewBox: "0 0 16 16",
   "aria-hidden": "true",
   focusable: "false",
-  children: /* @__PURE__ */ jsx45("path", {
+  children: /* @__PURE__ */ jsx46("path", {
     d: "m6 3.5 4.5 4.5L6 12.5"
   })
 });
@@ -11207,7 +11535,7 @@ var notGreen = (rows) => rows.filter((c) => c.state !== "pass" && c.state !== "s
 var STAGE_ACTIONS = { recheck_panel: null, revoke_countersign: "ai_verification", refresh_gate: "merge_gate" };
 var idPart = (part) => part.replace(/[^A-Za-z0-9]/gu, (ch) => `_${(ch.codePointAt(0) ?? 0).toString(16)}_`);
 var domId2 = (...parts) => ["fc2", ...parts.map(idPart)].join("-");
-var Lane = ({ card, taxonomy }) => /* @__PURE__ */ jsx45(LaneRow, {
+var Lane = ({ card, taxonomy }) => /* @__PURE__ */ jsx46(LaneRow, {
   lane: cardLane(card),
   taxonomy,
   check: false,
@@ -11217,29 +11545,29 @@ var undecided = (lanes) => lanes.filter((l) => l.verdict === null);
 function CheckList({ ctx, checks }) {
   if (checks.length === 0)
     return null;
-  return /* @__PURE__ */ jsx45("ul", {
+  return /* @__PURE__ */ jsx46("ul", {
     className: "fc2-ck-list",
-    children: checks.map((c) => /* @__PURE__ */ jsxs39("li", {
+    children: checks.map((c) => /* @__PURE__ */ jsxs40("li", {
       className: "fc2-ck",
       "data-state": c.state,
       "data-name": c.name,
       children: [
-        /* @__PURE__ */ jsx45(StateGlyph, {
+        /* @__PURE__ */ jsx46(StateGlyph, {
           state: c.state,
           label: `${c.name} ${stageStateWord(c.state)}`,
           still: true
         }, "g"),
-        /* @__PURE__ */ jsx45("code", {
+        /* @__PURE__ */ jsx46("code", {
           className: "fc2-mono",
           children: c.name
         }, "n"),
-        /* @__PURE__ */ jsxs39("span", {
+        /* @__PURE__ */ jsxs40("span", {
           className: "fc2-ck-x",
           children: [
-            c.duration_seconds == null ? null : /* @__PURE__ */ jsx45("span", {
+            c.duration_seconds == null ? null : /* @__PURE__ */ jsx46("span", {
               children: fmtDur(c.duration_seconds)
             }, "d"),
-            c.url ? /* @__PURE__ */ jsx45("button", {
+            c.url ? /* @__PURE__ */ jsx46("button", {
               type: "button",
               className: "fc2-link",
               "data-action": "open-run",
@@ -11258,11 +11586,11 @@ function OpenChecks({ ctx, checks }) {
   if (open.length === 0)
     return null;
   return [
-    /* @__PURE__ */ jsx45(CheckList, {
+    /* @__PURE__ */ jsx46(CheckList, {
       ctx,
       checks: open.slice(0, LIVE_MAX)
     }, "l"),
-    open.length > LIVE_MAX ? /* @__PURE__ */ jsx45("p", {
+    open.length > LIVE_MAX ? /* @__PURE__ */ jsx46("p", {
       className: "fc2-sp-more",
       children: `and ${open.length - LIVE_MAX} more in the Inspector`
     }, "m") : null
@@ -11311,18 +11639,18 @@ function stateView(unit, s, taxonomy) {
   if (s.status === "pending") {
     const waiting = hasEvidence(unit, s.stage);
     const word = say(waiting ? "Waiting" : "Not started");
-    return { glyph: /* @__PURE__ */ jsx45("span", {
+    return { glyph: /* @__PURE__ */ jsx46("span", {
       className: "fc2-spine-step",
       "data-tone": "muted",
       "data-state": "pending",
-      children: /* @__PURE__ */ jsx45(Glyph, {
+      children: /* @__PURE__ */ jsx46(Glyph, {
         kind: waiting ? "half" : "ring",
         label: name(word)
       })
     }), word, tone: waiting ? "hold" : "idle" };
   }
   const word = say(WORDS[s.status] ?? stageStateWord(s.status));
-  return { glyph: /* @__PURE__ */ jsx45(StateGlyph, {
+  return { glyph: /* @__PURE__ */ jsx46(StateGlyph, {
     state: s.status,
     label: name(word),
     still: true
@@ -11334,8 +11662,8 @@ function MechCells({ unit }) {
   const harness = checksOf(unit, "harness");
   const state = harnessState(harness);
   return [
-    harness.length > 0 ? /* @__PURE__ */ jsx45(Cell, {
-      glyph: /* @__PURE__ */ jsx45(StateGlyph, {
+    harness.length > 0 ? /* @__PURE__ */ jsx46(Cell, {
+      glyph: /* @__PURE__ */ jsx46(StateGlyph, {
         state,
         label: `Harness ${stageStateWord(state)}`,
         still: true
@@ -11343,8 +11671,8 @@ function MechCells({ unit }) {
       label: "Harness",
       value: `${harness.filter(isPass).length}/${harness.length}`
     }, "h") : null,
-    ...checksOf(unit, "formal").map((c) => /* @__PURE__ */ jsx45(Cell, {
-      glyph: /* @__PURE__ */ jsx45(StateGlyph, {
+    ...checksOf(unit, "formal").map((c) => /* @__PURE__ */ jsx46(Cell, {
+      glyph: /* @__PURE__ */ jsx46(StateGlyph, {
         state: c.state,
         still: true
       }),
@@ -11360,8 +11688,8 @@ function CheckCells({ unit, taxonomy }) {
     const v = verdicts[phase];
     const last = lanes.filter((l) => l.phase === phase).at(-1);
     const word = v !== undefined ? verdictLabel(taxonomy, v) : last ? laneWord(last, taxonomy, true) : null;
-    return /* @__PURE__ */ jsx45(Cell, {
-      glyph: /* @__PURE__ */ jsx45(ToneGlyph, {
+    return /* @__PURE__ */ jsx46(Cell, {
+      glyph: /* @__PURE__ */ jsx46(ToneGlyph, {
         tone: v === undefined ? "muted" : verdictTone(taxonomy, v)
       }),
       label: phaseName(taxonomy, phase),
@@ -11376,29 +11704,29 @@ function PanelSummary({ unit, taxonomy }) {
   const counted = typeof p.expected_lanes === "number" && typeof p.decided_lanes === "number";
   const missing = counted ? (p.expected_lanes ?? 0) - p.lanes.length : 0;
   return [
-    /* @__PURE__ */ jsx45("span", {
+    /* @__PURE__ */ jsx46("span", {
       className: "fc2-sp-cons",
-      children: /* @__PURE__ */ jsx45("b", {
+      children: /* @__PURE__ */ jsx46("b", {
         children: verdictLabel(taxonomy, p.consensus)
       })
     }, "c"),
-    counted ? /* @__PURE__ */ jsx45("span", {
+    counted ? /* @__PURE__ */ jsx46("span", {
       className: "fc2-sp-count",
       children: `${p.decided_lanes} of ${p.expected_lanes} lanes decided`
     }, "n") : null,
-    missing > 0 ? /* @__PURE__ */ jsx45("span", {
+    missing > 0 ? /* @__PURE__ */ jsx46("span", {
       className: "fc2-sp-note",
       children: `${plural(missing, "lane", "lanes")} missing`
     }, "m") : null,
-    p.has_disagreement ? /* @__PURE__ */ jsx45("span", {
+    p.has_disagreement ? /* @__PURE__ */ jsx46("span", {
       className: "fc2-sp-note",
       children: p.dissent_lead ?? "A lane disagrees."
     }, "d") : null
   ];
 }
 function GateCells({ unit }) {
-  return (unit.merge_gate?.cells ?? []).map((c) => /* @__PURE__ */ jsx45(Cell, {
-    glyph: /* @__PURE__ */ jsx45(ToneGlyph, {
+  return (unit.merge_gate?.cells ?? []).map((c) => /* @__PURE__ */ jsx46(Cell, {
+    glyph: /* @__PURE__ */ jsx46(ToneGlyph, {
       tone: c.state
     }),
     label: c.label,
@@ -11408,18 +11736,18 @@ function GateCells({ unit }) {
 }
 function StageCells({ unit, stage, taxonomy }) {
   if (stage.stage === "mechanical_verification")
-    return /* @__PURE__ */ jsx45(MechCells, {
+    return /* @__PURE__ */ jsx46(MechCells, {
       unit
     });
   if (stage.stage === "merge_gate")
-    return /* @__PURE__ */ jsx45(GateCells, {
+    return /* @__PURE__ */ jsx46(GateCells, {
       unit
     });
   if (stage.stage === "ai_verification")
-    return unit.panel === null ? /* @__PURE__ */ jsx45(CheckCells, {
+    return unit.panel === null ? /* @__PURE__ */ jsx46(CheckCells, {
       unit,
       taxonomy
-    }) : /* @__PURE__ */ jsx45(PanelSummary, {
+    }) : /* @__PURE__ */ jsx46(PanelSummary, {
       unit,
       taxonomy
     });
@@ -11427,35 +11755,35 @@ function StageCells({ unit, stage, taxonomy }) {
 }
 function StageLive({ ctx, unit, stage, taxonomy }) {
   if (stage.stage === "build")
-    return /* @__PURE__ */ jsx45(LaneGroups, {
+    return /* @__PURE__ */ jsx46(LaneGroups, {
       lanes: newestCards(unit).filter(isBuild).map(cardLane),
       taxonomy,
       check: false
     });
   if (stage.stage === "ai_verification")
-    return /* @__PURE__ */ jsx45(LaneGroups, {
+    return /* @__PURE__ */ jsx46(LaneGroups, {
       lanes: unit.panel === null ? aiLanes(unit) : undecided(aiLanes(unit)),
       taxonomy,
       check: true
     });
-  return /* @__PURE__ */ jsx45(OpenChecks, {
+  return /* @__PURE__ */ jsx46(OpenChecks, {
     ctx,
     checks: stage.stage === "merge_gate" ? checksOf(unit, "ci") : mechChecks(unit)
   });
 }
 var showsLive = (unit, s) => LIVE2.has(s.status) || s.stage === "ai_verification" && unit.panel !== null && undecided(aiLanes(unit)).length > 0;
 var stageTime = (s) => s.status !== "running" && s.started_ms !== null && s.ended_ms !== null ? fmtDur((s.ended_ms - s.started_ms) / 1000) : "";
-var More2 = ({ children }) => /* @__PURE__ */ jsx45("p", {
+var More2 = ({ children }) => /* @__PURE__ */ jsx46("p", {
   className: "fc2-sp-more",
   children
 });
 function BuildDetail({ unit, live, taxonomy }) {
   const cards = newestCards(unit).filter(isBuild);
   if (cards.length === 0)
-    return /* @__PURE__ */ jsx45(More2, {
+    return /* @__PURE__ */ jsx46(More2, {
       children: "Not started. Build begins when the unit is planned."
     });
-  return live ? null : /* @__PURE__ */ jsx45(LaneGroups, {
+  return live ? null : /* @__PURE__ */ jsx46(LaneGroups, {
     lanes: cards.map(cardLane),
     taxonomy,
     check: false
@@ -11464,23 +11792,23 @@ function BuildDetail({ unit, live, taxonomy }) {
 function MechDetail({ ctx, unit, live }) {
   const rows = mechChecks(unit);
   if (rows.length === 0)
-    return /* @__PURE__ */ jsx45(More2, {
+    return /* @__PURE__ */ jsx46(More2, {
       children: "Not started. It runs the approved harness commands and the Formal Check when Build finishes."
     });
   const harness = checksOf(unit, "harness");
   const open = notGreen(rows);
   const fast = unit.fast_path ? ". Fast path earned: Code Check runs in fast-path mode" : "";
   return [
-    /* @__PURE__ */ jsx45(CheckList, {
+    /* @__PURE__ */ jsx46(CheckList, {
       ctx,
       checks: detailChecks(open, live)
     }, "l"),
-    ...open.filter((c) => c.repro_command).map((c) => /* @__PURE__ */ jsx45(CopyCommand, {
+    ...open.filter((c) => c.repro_command).map((c) => /* @__PURE__ */ jsx46(CopyCommand, {
       ctx,
       command: c.repro_command ?? "",
       what: "repro command"
     }, `r/${c.name}`)),
-    harness.length > 0 ? /* @__PURE__ */ jsx45(More2, {
+    harness.length > 0 ? /* @__PURE__ */ jsx46(More2, {
       children: `${harness.filter(isPass).length} of ${plural(harness.length, "harness command", "harness commands")} passed${fast}.`
     }, "n") : null
   ];
@@ -11489,9 +11817,9 @@ function StageActions({ ctx, unit, stage }) {
   const mine = (unit.actions ?? []).filter((a) => STAGE_ACTIONS[a.kind] === stage);
   if (mine.length === 0)
     return null;
-  return /* @__PURE__ */ jsx45("div", {
+  return /* @__PURE__ */ jsx46("div", {
     className: "fc2-item-act",
-    children: mine.map((a) => /* @__PURE__ */ jsx45(ActionControl, {
+    children: mine.map((a) => /* @__PURE__ */ jsx46(ActionControl, {
       ctx,
       action: a,
       density: "compact",
@@ -11503,14 +11831,14 @@ function AiDetail({ ctx, unit, taxonomy }) {
   const lanes = aiLanes(unit);
   const idle = unit.rounds.length > 1 ? "Not started in this round yet." : "Not started. Code Check and Behavior Check run after Mechanical Verification.";
   return [
-    lanes.length > 0 ? /* @__PURE__ */ jsx45(LaneGroups, {
+    lanes.length > 0 ? /* @__PURE__ */ jsx46(LaneGroups, {
       lanes,
       taxonomy,
       check: true
-    }, "l") : /* @__PURE__ */ jsx45(More2, {
+    }, "l") : /* @__PURE__ */ jsx46(More2, {
       children: idle
     }, "n"),
-    /* @__PURE__ */ jsx45(StageActions, {
+    /* @__PURE__ */ jsx46(StageActions, {
       ctx,
       unit,
       stage: "ai_verification"
@@ -11521,9 +11849,9 @@ var msAgo = (ms) => ms === null ? "—" : fmtAgo(new Date(ms).toISOString());
 function GateDetail({ ctx, unit, live }) {
   const g = unit.merge_gate;
   if (g === null)
-    return [/* @__PURE__ */ jsx45(More2, {
+    return [/* @__PURE__ */ jsx46(More2, {
       children: gateIdle(unit)
-    }, "n"), /* @__PURE__ */ jsx45(StageActions, {
+    }, "n"), /* @__PURE__ */ jsx46(StageActions, {
       ctx,
       unit,
       stage: "merge_gate"
@@ -11531,43 +11859,43 @@ function GateDetail({ ctx, unit, live }) {
   const ci = checksOf(unit, "ci");
   const open = notGreen(ci);
   return [
-    g.stale ? /* @__PURE__ */ jsx45("p", {
+    g.stale ? /* @__PURE__ */ jsx46("p", {
       className: "fc2-note",
       "data-tone": "warn",
       role: "status",
       children: "This Merge Gate snapshot is stale; a refresh is under way."
     }, "s") : null,
-    /* @__PURE__ */ jsx45(CheckList, {
+    /* @__PURE__ */ jsx46(CheckList, {
       ctx,
       checks: detailChecks(open, live)
     }, "l"),
-    ci.length > 0 ? /* @__PURE__ */ jsx45(More2, {
+    ci.length > 0 ? /* @__PURE__ */ jsx46(More2, {
       children: `${ci.filter(isPass).length} of ${plural(ci.length, "CI check", "CI checks")} passed.`
     }, "n") : null,
-    unit.state === "merged" && g.cells.length === 0 ? /* @__PURE__ */ jsx45(More2, {
+    unit.state === "merged" && g.cells.length === 0 ? /* @__PURE__ */ jsx46(More2, {
       children: GATE_SETTLED
     }, "m") : null,
-    /* @__PURE__ */ jsxs39("p", {
+    /* @__PURE__ */ jsxs40("p", {
       className: "fc2-facts",
       children: [
-        /* @__PURE__ */ jsx45("span", {
+        /* @__PURE__ */ jsx46("span", {
           children: g.method ?? "No method"
         }, "m"),
-        g.head_sha ? /* @__PURE__ */ jsxs39("span", {
+        g.head_sha ? /* @__PURE__ */ jsxs40("span", {
           children: [
             "Head ",
-            /* @__PURE__ */ jsx45("code", {
+            /* @__PURE__ */ jsx46("code", {
               className: "fc2-mono",
               children: shortSha(g.head_sha)
             })
           ]
         }, "h") : null,
-        g.snapshot_ms === null ? null : /* @__PURE__ */ jsx45("span", {
+        g.snapshot_ms === null ? null : /* @__PURE__ */ jsx46("span", {
           children: `Checked ${msAgo(g.snapshot_ms)}`
         }, "c")
       ]
     }, "f"),
-    /* @__PURE__ */ jsx45(StageActions, {
+    /* @__PURE__ */ jsx46(StageActions, {
       ctx,
       unit,
       stage: "merge_gate"
@@ -11577,22 +11905,22 @@ function GateDetail({ ctx, unit, live }) {
 function DetailBody(p) {
   const live = LIVE2.has(p.stage.status);
   if (p.stage.stage === "build")
-    return /* @__PURE__ */ jsx45(BuildDetail, {
+    return /* @__PURE__ */ jsx46(BuildDetail, {
       unit: p.unit,
       taxonomy: p.taxonomy,
       live
     });
   if (p.stage.stage === "mechanical_verification")
-    return /* @__PURE__ */ jsx45(MechDetail, {
+    return /* @__PURE__ */ jsx46(MechDetail, {
       ctx: p.ctx,
       unit: p.unit,
       live
     });
   if (p.stage.stage === "ai_verification")
-    return /* @__PURE__ */ jsx45(AiDetail, {
+    return /* @__PURE__ */ jsx46(AiDetail, {
       ...p
     });
-  return /* @__PURE__ */ jsx45(GateDetail, {
+  return /* @__PURE__ */ jsx46(GateDetail, {
     ctx: p.ctx,
     unit: p.unit,
     live
@@ -11606,7 +11934,7 @@ var closeOnEscape2 = (onClose) => (e) => {
   onClose();
 };
 function StageDetail({ id, workstream, onClose, ...p }) {
-  return /* @__PURE__ */ jsxs39("div", {
+  return /* @__PURE__ */ jsxs40("div", {
     className: "fc2-sp-peek",
     id,
     role: "group",
@@ -11614,10 +11942,10 @@ function StageDetail({ id, workstream, onClose, ...p }) {
     "data-stage": p.stage.stage,
     onKeyDown: closeOnEscape2(onClose),
     children: [
-      /* @__PURE__ */ jsx45(DetailBody, {
+      /* @__PURE__ */ jsx46(DetailBody, {
         ...p
       }, "b"),
-      /* @__PURE__ */ jsx45(NavLink, {
+      /* @__PURE__ */ jsx46(NavLink, {
         href: inspectorHref(workstream, p.unit.key, p.stage.stage),
         children: `${p.stage.label} in dashboard`
       }, "i")
@@ -11628,13 +11956,13 @@ var describedBy = (s, controls, unit) => s.stage === "merge_gate" && (unit.merge
 function StageRow({ open, controls, detail, rowRef, onToggle, onClose, ...p }) {
   const s = p.stage;
   const view = stateView(p.unit, s, p.taxonomy);
-  return /* @__PURE__ */ jsxs39("li", {
+  return /* @__PURE__ */ jsxs40("li", {
     className: "fc2-sp-stage",
     "data-stage": s.stage,
     "data-status": s.status,
     "data-tone": view.tone,
     children: [
-      /* @__PURE__ */ jsxs39("button", {
+      /* @__PURE__ */ jsxs40("button", {
         ref: rowRef,
         type: "button",
         className: "fc2-sp-row",
@@ -11648,34 +11976,34 @@ function StageRow({ open, controls, detail, rowRef, onToggle, onClose, ...p }) {
         onKeyDown: open ? closeOnEscape2(onClose) : undefined,
         children: [
           view.glyph,
-          /* @__PURE__ */ jsxs39("span", {
+          /* @__PURE__ */ jsxs40("span", {
             className: "fc2-sp-name",
             children: [
-              /* @__PURE__ */ jsx45("span", {
+              /* @__PURE__ */ jsx46("span", {
                 children: s.label
               }, "l"),
-              chips(p.unit, s).map((c) => /* @__PURE__ */ jsx45("span", {
+              chips(p.unit, s).map((c) => /* @__PURE__ */ jsx46("span", {
                 className: "fc2-chip",
                 children: c
               }, c)),
-              /* @__PURE__ */ jsx45("span", {
+              /* @__PURE__ */ jsx46("span", {
                 className: "fc2-sp-state",
                 children: view.word
               }, "w")
             ]
           }, "n"),
           CHEVRON2,
-          /* @__PURE__ */ jsxs39("span", {
+          /* @__PURE__ */ jsxs40("span", {
             className: "fc2-sp-cells",
             id: `${controls}-cells`,
             "data-stage": s.stage,
             children: [
-              /* @__PURE__ */ jsx45(StageCells, {
+              /* @__PURE__ */ jsx46(StageCells, {
                 unit: p.unit,
                 stage: s,
                 taxonomy: p.taxonomy
               }),
-              stageTime(s) ? /* @__PURE__ */ jsx45("span", {
+              stageTime(s) ? /* @__PURE__ */ jsx46("span", {
                 className: "fc2-sp-time",
                 children: stageTime(s)
               }, "t") : null
@@ -11683,9 +12011,9 @@ function StageRow({ open, controls, detail, rowRef, onToggle, onClose, ...p }) {
           }, "c")
         ]
       }, "r"),
-      showsLive(p.unit, s) && !(open && s.stage === "ai_verification") ? /* @__PURE__ */ jsx45("div", {
+      showsLive(p.unit, s) && !(open && s.stage === "ai_verification") ? /* @__PURE__ */ jsx46("div", {
         className: "fc2-sp-live",
-        children: /* @__PURE__ */ jsx45(StageLive, {
+        children: /* @__PURE__ */ jsx46(StageLive, {
           ...p
         })
       }, "live") : null,
@@ -11701,10 +12029,10 @@ var stackItem = (item) => item !== undefined && laneOf(item) === "needs_you" ? i
 function NeedLine({ unit, item }) {
   if (stackItem(item) !== undefined || !unit.need)
     return null;
-  return /* @__PURE__ */ jsx45("p", {
+  return /* @__PURE__ */ jsx46("p", {
     className: "fc2-u-pointer",
     "data-id": unit.need.item_id,
-    children: /* @__PURE__ */ jsx45(NavLink, {
+    children: /* @__PURE__ */ jsx46(NavLink, {
       href: gateHref(unit.need.item_id),
       children: "Action in dashboard"
     })
@@ -11714,12 +12042,12 @@ function NeedStrip({ ctx, unit, item }) {
   const stray = strayActions(unit, stackItem(item));
   if (stray.length === 0)
     return null;
-  return /* @__PURE__ */ jsx45("div", {
+  return /* @__PURE__ */ jsx46("div", {
     className: "fc2-u-need",
     "data-needs": "true",
-    children: /* @__PURE__ */ jsx45("div", {
+    children: /* @__PURE__ */ jsx46("div", {
       className: "fc2-item-act",
-      children: stray.map((a) => /* @__PURE__ */ jsx45(ActionControl, {
+      children: stray.map((a) => /* @__PURE__ */ jsx46(ActionControl, {
         ctx,
         action: a,
         density: "compact",
@@ -11741,19 +12069,19 @@ function UnitSpine(p) {
     p.stages.set(s, false);
   };
   const common = { ctx: p.ctx, unit: p.unit, taxonomy: p.taxonomy };
-  const detail = (s) => /* @__PURE__ */ jsx45(StageDetail, {
+  const detail = (s) => /* @__PURE__ */ jsx46(StageDetail, {
     ...common,
     stage: s,
     id: peekId(s),
     workstream: p.workstream,
     onClose: () => close(s)
   }, "d");
-  const stages = /* @__PURE__ */ jsx45("ol", {
+  const stages = /* @__PURE__ */ jsx46("ol", {
     className: "fc2-sp",
     "aria-label": "Stages, oldest to newest",
     children: p.unit.stage_flow.map((s) => {
       const open = p.stages.isOpen(s);
-      return /* @__PURE__ */ jsx45(StageRow, {
+      return /* @__PURE__ */ jsx46(StageRow, {
         ...common,
         stage: s,
         open,
@@ -11767,23 +12095,23 @@ function UnitSpine(p) {
       }, s.stage);
     })
   }, "sp");
-  return /* @__PURE__ */ jsxs39("div", {
+  return /* @__PURE__ */ jsxs40("div", {
     className: "fc2-u-body",
     id: p.bodyId,
     children: [
-      /* @__PURE__ */ jsx45(NeedLine, {
+      /* @__PURE__ */ jsx46(NeedLine, {
         unit: p.unit,
         item: p.item
       }, "p"),
-      /* @__PURE__ */ jsx45(NeedStrip, {
+      /* @__PURE__ */ jsx46(NeedStrip, {
         ctx: p.ctx,
         unit: p.unit,
         item: p.item
       }, "n"),
       stages,
-      /* @__PURE__ */ jsx45("div", {
+      /* @__PURE__ */ jsx46("div", {
         className: "fc2-u-foot",
-        children: /* @__PURE__ */ jsx45(NavLink, {
+        children: /* @__PURE__ */ jsx46(NavLink, {
           href: inspectorHref(p.workstream, p.unit.key, null),
           label: `Unit in dashboard: ${p.unit.title}`,
           current: p.current,
@@ -11795,13 +12123,13 @@ function UnitSpine(p) {
 }
 
 // src/desktop/views/rail/FramingRows.tsx
-import { jsx as jsx46, jsxs as jsxs40 } from "react/jsx-runtime";
-var CHEVRON3 = /* @__PURE__ */ jsx46("svg", {
+import { jsx as jsx47, jsxs as jsxs41 } from "react/jsx-runtime";
+var CHEVRON3 = /* @__PURE__ */ jsx47("svg", {
   className: "fc2-chev",
   viewBox: "0 0 16 16",
   "aria-hidden": "true",
   focusable: "false",
-  children: /* @__PURE__ */ jsx46("path", {
+  children: /* @__PURE__ */ jsx47("path", {
     d: "m6 3.5 4.5 4.5L6 12.5"
   })
 });
@@ -11825,12 +12153,12 @@ var framingSettled = (steps) => steps.length === 2 && steps.every((s) => s.statu
 function StepTime({ step }) {
   const latest = step.latest;
   if (step.status === "running" && latest?.status === "running" && latest.anchor_epoch_ms !== null)
-    return /* @__PURE__ */ jsx46(CardTime, {
+    return /* @__PURE__ */ jsx47(CardTime, {
       active: latest.active_seconds,
       anchor: latest.anchor_epoch_ms,
       running: true
     });
-  return step.wall_seconds === null ? null : /* @__PURE__ */ jsx46("span", {
+  return step.wall_seconds === null ? null : /* @__PURE__ */ jsx47("span", {
     className: "fc2-timer",
     "data-live": "false",
     children: fmtDur(step.wall_seconds)
@@ -11853,40 +12181,40 @@ function PeekBody({ ws, step, detail, taxonomy }) {
   const arenas = (detail?.arenas ?? []).filter((a) => a.target === step.phase);
   const idle = framingIdle(step);
   return [
-    cards.length > 0 ? /* @__PURE__ */ jsx46("ul", {
+    cards.length > 0 ? /* @__PURE__ */ jsx47("ul", {
       className: "fc2-lanes-l",
       "aria-label": `${step.label} cards`,
-      children: cards.map((c) => /* @__PURE__ */ jsx46(Lane, {
+      children: cards.map((c) => /* @__PURE__ */ jsx47(Lane, {
         card: c,
         taxonomy
       }, c.id))
     }, "c") : null,
-    ...arenas.map((a) => /* @__PURE__ */ jsxs40("p", {
+    ...arenas.map((a) => /* @__PURE__ */ jsxs41("p", {
       className: "fc2-facts",
       "data-arena": a.arena_id,
       children: [
-        /* @__PURE__ */ jsx46("span", {
+        /* @__PURE__ */ jsx47("span", {
           children: a.title ?? a.arena_id
         }, "t"),
-        /* @__PURE__ */ jsx46("span", {
+        /* @__PURE__ */ jsx47("span", {
           children: a.status
         }, "s"),
-        /* @__PURE__ */ jsx46("span", {
+        /* @__PURE__ */ jsx47("span", {
           children: plural(a.candidate_count, "candidate", "candidates")
         }, "n")
       ]
     }, `a/${a.arena_id}`)),
-    detail === undefined && step.arena_count > 0 ? /* @__PURE__ */ jsx46("p", {
+    detail === undefined && step.arena_count > 0 ? /* @__PURE__ */ jsx47("p", {
       className: "fc2-facts",
-      children: /* @__PURE__ */ jsx46("span", {
+      children: /* @__PURE__ */ jsx47("span", {
         children: plural(step.arena_count, "Arena", "Arenas")
       })
     }, "an") : null,
-    step.card_count === 0 && idle !== null ? /* @__PURE__ */ jsx46("p", {
+    step.card_count === 0 && idle !== null ? /* @__PURE__ */ jsx47("p", {
       className: "fc2-sp-more",
       children: idle
     }, "i") : null,
-    /* @__PURE__ */ jsx46(NavLink, {
+    /* @__PURE__ */ jsx47(NavLink, {
       href: inspectorHref(ws, null, step.phase),
       children: `${step.label} in dashboard`
     }, "o")
@@ -11902,14 +12230,14 @@ function closeOnEscape3(e, row, onToggle) {
     row.current?.focus();
   } catch {}
 }
-var Peek = ({ id, onKeyDown, ...p }) => /* @__PURE__ */ jsx46("div", {
+var Peek = ({ id, onKeyDown, ...p }) => /* @__PURE__ */ jsx47("div", {
   className: "fc2-sp-peek",
   id,
   role: "group",
   "aria-label": `${p.step.label} detail`,
   "data-stage": p.step.phase,
   onKeyDown,
-  children: /* @__PURE__ */ jsx46(PeekBody, {
+  children: /* @__PURE__ */ jsx47(PeekBody, {
     ...p
   })
 });
@@ -11917,12 +12245,12 @@ function StepRow({ open, id, onToggle, ...p }) {
   const row = useRef(null);
   const s = p.step;
   const onKeyDown = (e) => closeOnEscape3(e, row, onToggle);
-  return /* @__PURE__ */ jsxs40("li", {
+  return /* @__PURE__ */ jsxs41("li", {
     className: "fc2-sp-stage",
     "data-stage": s.phase,
     "data-status": s.status,
     children: [
-      /* @__PURE__ */ jsxs40("button", {
+      /* @__PURE__ */ jsxs41("button", {
         ref: row,
         type: "button",
         className: "fc2-sp-row",
@@ -11933,32 +12261,32 @@ function StepRow({ open, id, onToggle, ...p }) {
         onClick: onToggle,
         onKeyDown: open ? onKeyDown : undefined,
         children: [
-          /* @__PURE__ */ jsx46(FramingGlyph, {
+          /* @__PURE__ */ jsx47(FramingGlyph, {
             status: s.status,
             label: s.label
           }, "g"),
-          /* @__PURE__ */ jsxs40("span", {
+          /* @__PURE__ */ jsxs41("span", {
             className: "fc2-sp-name",
             children: [
-              /* @__PURE__ */ jsx46("span", {
+              /* @__PURE__ */ jsx47("span", {
                 children: s.label
               }, "l"),
-              /* @__PURE__ */ jsx46("span", {
+              /* @__PURE__ */ jsx47("span", {
                 className: "fc2-sp-word",
                 children: stepWord(s.status)
               }, "w")
             ]
           }, "n"),
-          /* @__PURE__ */ jsx46("span", {
+          /* @__PURE__ */ jsx47("span", {
             className: "fc2-sp-time",
-            children: /* @__PURE__ */ jsx46(StepTime, {
+            children: /* @__PURE__ */ jsx47(StepTime, {
               step: s
             })
           }, "t"),
           CHEVRON3
         ]
       }, "r"),
-      open ? /* @__PURE__ */ jsx46(Peek, {
+      open ? /* @__PURE__ */ jsx47(Peek, {
         ...p,
         id,
         onKeyDown
@@ -11971,17 +12299,17 @@ function SettledPair({ ws, steps, detail, taxonomy, open, onOpen }) {
   const opened = steps.find((s) => s.phase === open);
   const toggle = (phase) => () => onOpen(open === phase ? null : phase);
   const onKeyDown = opened === undefined ? undefined : (e) => closeOnEscape3(e, rows[opened.phase], toggle(opened.phase));
-  return /* @__PURE__ */ jsxs40("div", {
+  return /* @__PURE__ */ jsxs41("div", {
     className: "fc2-sp-settled",
     children: [
-      /* @__PURE__ */ jsx46("ol", {
+      /* @__PURE__ */ jsx47("ol", {
         className: "fc2-sp fc2-sp--framing fc2-sp--pair",
         "aria-label": "Define and Design, oldest to newest",
-        children: steps.map((s) => /* @__PURE__ */ jsx46("li", {
+        children: steps.map((s) => /* @__PURE__ */ jsx47("li", {
           className: "fc2-sp-stage",
           "data-stage": s.phase,
           "data-status": s.status,
-          children: /* @__PURE__ */ jsxs40("button", {
+          children: /* @__PURE__ */ jsxs41("button", {
             ref: rows[s.phase],
             type: "button",
             className: "fc2-sp-row",
@@ -11992,15 +12320,15 @@ function SettledPair({ ws, steps, detail, taxonomy, open, onOpen }) {
             onClick: toggle(s.phase),
             onKeyDown: open === s.phase ? onKeyDown : undefined,
             children: [
-              /* @__PURE__ */ jsx46(FramingGlyph, {
+              /* @__PURE__ */ jsx47(FramingGlyph, {
                 status: s.status,
                 label: s.label
               }, "g"),
-              /* @__PURE__ */ jsx46("span", {
+              /* @__PURE__ */ jsx47("span", {
                 className: "fc2-sp-name",
                 children: s.label
               }, "n"),
-              s.status === "skipped" ? /* @__PURE__ */ jsx46("span", {
+              s.status === "skipped" ? /* @__PURE__ */ jsx47("span", {
                 className: "fc2-sp-word",
                 children: stepWord(s.status)
               }, "w") : null
@@ -12008,7 +12336,7 @@ function SettledPair({ ws, steps, detail, taxonomy, open, onOpen }) {
           })
         }, s.phase))
       }, "l"),
-      opened === undefined || onKeyDown === undefined ? null : /* @__PURE__ */ jsx46(Peek, {
+      opened === undefined || onKeyDown === undefined ? null : /* @__PURE__ */ jsx47(Peek, {
         ws,
         step: opened,
         detail,
@@ -12020,30 +12348,30 @@ function SettledPair({ ws, steps, detail, taxonomy, open, onOpen }) {
   });
 }
 function ActiveRow({ active }) {
-  return /* @__PURE__ */ jsx46("ul", {
+  return /* @__PURE__ */ jsx47("ul", {
     className: "fc2-lanes-l fc2-rws-live",
     "aria-label": "Framing in progress",
-    children: /* @__PURE__ */ jsxs40("li", {
+    children: /* @__PURE__ */ jsxs41("li", {
       className: "fc2-ln",
       "data-phase": active.phase,
       children: [
-        /* @__PURE__ */ jsx46("span", {
+        /* @__PURE__ */ jsx47("span", {
           className: "fc2-tone",
           "data-tone": "info",
-          children: /* @__PURE__ */ jsx46(Glyph, {
+          children: /* @__PURE__ */ jsx47(Glyph, {
             kind: "spin",
             label: "Running"
           })
         }, "g"),
-        /* @__PURE__ */ jsx46("span", {
+        /* @__PURE__ */ jsx47("span", {
           className: "fc2-ln-model",
           children: active.label
         }, "t"),
-        /* @__PURE__ */ jsx46(VendorChip, {
+        /* @__PURE__ */ jsx47(VendorChip, {
           vendor: active.vendor,
           model: active.model_short
         }, "v"),
-        /* @__PURE__ */ jsx46(CardTime, {
+        /* @__PURE__ */ jsx47(CardTime, {
           active: active.active_seconds,
           anchor: active.anchor_epoch_ms,
           running: true
@@ -12055,14 +12383,14 @@ function ActiveRow({ active }) {
 function NeedRow2({ need, item, taxonomy }) {
   if (item?.needs_you === true)
     return null;
-  return /* @__PURE__ */ jsxs40("p", {
+  return /* @__PURE__ */ jsxs41("p", {
     className: "fc2-rws-need",
     children: [
-      /* @__PURE__ */ jsx46(Badge, {
+      /* @__PURE__ */ jsx47(Badge, {
         tone: "warn",
         children: kindLabel(taxonomy, need.kind)
       }, "b"),
-      /* @__PURE__ */ jsx46(NavLink, {
+      /* @__PURE__ */ jsx47(NavLink, {
         href: gateHref(need.item_id),
         children: "Action in dashboard"
       }, "l")
@@ -12080,20 +12408,20 @@ function needsOf(ws, steps) {
 function FramingRows({ ws, items, taxonomy, detail, open, onOpen }) {
   const steps = framingStepsOf(ws);
   const active = ws.framing_active ?? null;
-  const needs = needsOf(ws, steps ?? []).map((n) => /* @__PURE__ */ jsx46(NeedRow2, {
+  const needs = needsOf(ws, steps ?? []).map((n) => /* @__PURE__ */ jsx47(NeedRow2, {
     need: n,
     item: items.find((i) => i.id === n.item_id),
     taxonomy
   }, `n/${n.item_id}`));
   if (steps === null)
-    return [/* @__PURE__ */ jsx46(FramingLine, {
+    return [/* @__PURE__ */ jsx47(FramingLine, {
       ws
-    }, "f"), active === null ? null : /* @__PURE__ */ jsx46(ActiveRow, {
+    }, "f"), active === null ? null : /* @__PURE__ */ jsx47(ActiveRow, {
       active
     }, "c"), ...needs];
   if (framingSettled(steps)) {
     const quick = ws.mode === "quick" && steps.every((s) => s.status === "skipped");
-    return [quick ? null : /* @__PURE__ */ jsx46(SettledPair, {
+    return [quick ? null : /* @__PURE__ */ jsx47(SettledPair, {
       ws: ws.workstream,
       steps,
       detail,
@@ -12103,10 +12431,10 @@ function FramingRows({ ws, items, taxonomy, detail, open, onOpen }) {
     }, "sp"), ...needs];
   }
   return [
-    /* @__PURE__ */ jsx46("ol", {
+    /* @__PURE__ */ jsx47("ol", {
       className: "fc2-sp fc2-sp--framing",
       "aria-label": "Define and Design, oldest to newest",
-      children: steps.map((s) => /* @__PURE__ */ jsx46(StepRow, {
+      children: steps.map((s) => /* @__PURE__ */ jsx47(StepRow, {
         ws: ws.workstream,
         step: s,
         detail,
@@ -12120,12 +12448,476 @@ function FramingRows({ ws, items, taxonomy, detail, open, onOpen }) {
   ];
 }
 
+// src/desktop/views/workstreams/PauseSummary.tsx
+import { jsx as jsx48, jsxs as jsxs42, Fragment as Fragment8 } from "react/jsx-runtime";
+var focusOn = (el) => {
+  try {
+    el?.focus?.();
+  } catch {}
+};
+function usePausePanel() {
+  const [confirm, setConfirm] = useState(null);
+  const [answer, setAnswer] = useState(null);
+  const [focusHead, setFocusHead] = useState(false);
+  const openerRef = useRef(null);
+  const [back, setBack] = useState(0);
+  useEffect(() => {
+    if (back > 0)
+      openerRef.current?.();
+  }, [back]);
+  return {
+    confirm,
+    answer,
+    focusHead,
+    open: (kind, refocus) => {
+      openerRef.current = refocus;
+      setAnswer(null);
+      setConfirm(kind);
+    },
+    cancel: () => {
+      setConfirm(null);
+      setBack((n) => n + 1);
+    },
+    done: (a) => {
+      setConfirm(null);
+      if (a.kind === "resume")
+        setAnswer(a.result);
+      else
+        setFocusHead(true);
+    },
+    headFocused: () => setFocusHead(false),
+    closeResult: () => setAnswer(null)
+  };
+}
+function cardTitles(detail) {
+  const cards = [...detail.framing_cards ?? [], ...detail.units.flatMap((u) => (u.rounds ?? []).flatMap((r) => r.cards))];
+  return new Map(cards.map((c) => [c.id, c.title]));
+}
+function TitledRows({ ids, titles }) {
+  const known = ids.filter((id) => titles.has(id));
+  const rest = ids.length - known.length;
+  return /* @__PURE__ */ jsxs42("ul", {
+    className: "fc2-cards",
+    children: [
+      known.map((id) => /* @__PURE__ */ jsx48("li", {
+        className: "fc2-card",
+        "data-id": id,
+        children: /* @__PURE__ */ jsx48("span", {
+          className: "fc2-card-title",
+          children: titles.get(id)
+        })
+      }, id)),
+      rest > 0 ? /* @__PURE__ */ jsx48("li", {
+        className: "fc2-card",
+        children: /* @__PURE__ */ jsx48("span", {
+          className: "fc2-card-title",
+          children: known.length > 0 ? `and ${plural(rest, "other card", "other cards")}` : plural(rest, "card", "cards")
+        })
+      }, "rest") : null
+    ]
+  });
+}
+var Group = ({ title, note, children }) => /* @__PURE__ */ jsxs42("div", {
+  className: "fc2-stage-group",
+  children: [
+    /* @__PURE__ */ jsx48("h4", {
+      className: "fc2-stage-sub",
+      children: title
+    }, "h"),
+    children,
+    note === undefined ? null : /* @__PURE__ */ jsx48("p", {
+      className: "fc2-help",
+      children: note
+    }, "n")
+  ]
+});
+var Empty = ({ children }) => /* @__PURE__ */ jsx48("p", {
+  className: "fc2-help",
+  "data-empty": "pause",
+  children
+});
+function RunningRow({ card }) {
+  const ref = [card.branch, card.head_sha === null ? null : shortSha(card.head_sha)].filter(Boolean).join(" @ ");
+  return /* @__PURE__ */ jsxs42("li", {
+    className: "fc2-card",
+    "data-id": card.card_id,
+    children: [
+      /* @__PURE__ */ jsx48("span", {
+        className: "fc2-card-title",
+        children: card.title
+      }, "t"),
+      ref === "" ? null : /* @__PURE__ */ jsx48("code", {
+        className: "fc2-mono fc2-pause-ref",
+        children: ref
+      }, "r")
+    ]
+  });
+}
+function SentRow({ ctx, op, titles, taxonomy }) {
+  const title = op.card_id === null ? undefined : titles.get(op.card_id);
+  const url = op.url;
+  return /* @__PURE__ */ jsxs42("li", {
+    className: "fc2-card",
+    children: [
+      /* @__PURE__ */ jsx48("span", {
+        className: "fc2-card-status",
+        children: taxonomyLabel(taxonomy, "decision_types", op.kind)
+      }, "k"),
+      title === undefined ? null : /* @__PURE__ */ jsx48("span", {
+        className: "fc2-card-title",
+        children: title
+      }, "t"),
+      op.head_sha === null ? null : /* @__PURE__ */ jsx48("code", {
+        className: "fc2-mono",
+        children: shortSha(op.head_sha)
+      }, "s"),
+      url === null ? null : /* @__PURE__ */ jsx48("span", {
+        className: "fc2-pause-ref",
+        children: /* @__PURE__ */ jsx48("button", {
+          type: "button",
+          className: "fc2-link",
+          "data-action": "open-forge",
+          onClick: () => openExternalUrl(ctx, url),
+          children: "Open on the forge"
+        })
+      }, "f")
+    ]
+  });
+}
+function PauseGroup({ label, count, note, empty, children }) {
+  return /* @__PURE__ */ jsx48(Group, {
+    title: `${label} · ${count}`,
+    note: count > 0 ? note : undefined,
+    children: count > 0 ? children : /* @__PURE__ */ jsx48(Empty, {
+      children: empty
+    })
+  });
+}
+function Waiting({ pending }) {
+  if (pending === 0)
+    return /* @__PURE__ */ jsx48(PauseGroup, {
+      label: "Waiting for your decision",
+      count: 0,
+      note: "",
+      empty: "Nothing is waiting for you.",
+      children: null
+    });
+  return /* @__PURE__ */ jsx48(Group, {
+    title: pending === null ? "Waiting for your decision" : `Waiting for your decision · ${pending}`,
+    note: "You can still approve a design, countersign or add a note; that starts nothing. Publishing and landing are refused while paused.",
+    children: /* @__PURE__ */ jsx48("p", {
+      children: pending === 1 ? "It is listed in Needs you." : "They are listed in Needs you."
+    })
+  });
+}
+function PauseGroups({ ctx, pause, titles, taxonomy }) {
+  return /* @__PURE__ */ jsxs42("div", {
+    className: "fc2-pause-groups",
+    children: [
+      /* @__PURE__ */ jsx48(PauseGroup, {
+        label: "Still running",
+        count: pause.running.length,
+        note: "Not stopped. Each one finishes on its own and keeps its commit.",
+        empty: "Nothing is running.",
+        children: /* @__PURE__ */ jsx48("ul", {
+          className: "fc2-cards",
+          children: pause.running.map((c) => /* @__PURE__ */ jsx48(RunningRow, {
+            card: c
+          }, c.card_id))
+        })
+      }, "r"),
+      /* @__PURE__ */ jsx48(PauseGroup, {
+        label: "Held",
+        count: pause.held.length,
+        note: "Starts when you resume, if it still applies.",
+        empty: "Nothing is held.",
+        children: /* @__PURE__ */ jsx48(TitledRows, {
+          ids: pause.held,
+          titles
+        })
+      }, "h"),
+      /* @__PURE__ */ jsx48(Waiting, {
+        pending: pause.pending_decisions
+      }, "w"),
+      /* @__PURE__ */ jsx48(PauseGroup, {
+        label: "Already sent to the forge",
+        count: pause.forge_operations.length,
+        note: RECALL,
+        empty: "Nothing was sent to the forge before the pause.",
+        children: /* @__PURE__ */ jsx48("ul", {
+          className: "fc2-cards",
+          children: pause.forge_operations.map((op, i) => /* @__PURE__ */ jsx48(SentRow, {
+            ctx,
+            op,
+            titles,
+            taxonomy
+          }, String(i)))
+        })
+      }, "f")
+    ]
+  });
+}
+function Summary({ ctx, detail, pause, panel, offered, taxonomy }) {
+  const resume = usePauseAction(ctx, detail.workstream, "resume");
+  const head = useRef(null);
+  const button = useRef(null);
+  useEffect(() => {
+    if (panel.focusHead) {
+      focusOn(head.current);
+      panel.headFocused();
+    }
+  });
+  const who = [pause.actor, fmtAgo(new Date(pause.paused_at_ms).toISOString())].filter(Boolean).join(" · ");
+  return /* @__PURE__ */ jsxs42("section", {
+    className: "fc2-pause",
+    "data-state": "paused",
+    "aria-labelledby": "fc2-pause-h",
+    children: [
+      /* @__PURE__ */ jsxs42("div", {
+        className: "fc2-pause-head",
+        children: [
+          /* @__PURE__ */ jsx48("h3", {
+            id: "fc2-pause-h",
+            ref: head,
+            tabIndex: -1,
+            className: "fc2-stage-title",
+            children: "Paused"
+          }, "t"),
+          who === "" ? null : /* @__PURE__ */ jsx48("span", {
+            className: "fc2-help",
+            children: who
+          }, "w"),
+          offered === "resume" && panel.confirm !== "resume" ? /* @__PURE__ */ jsx48("button", {
+            ref: button,
+            type: "button",
+            className: "fc2-btn fc2-btn--sm",
+            "data-action": "resume",
+            onClick: () => panel.open("resume", () => focusOn(button.current)),
+            children: "Resume"
+          }, "r") : null
+        ]
+      }, "h"),
+      panel.confirm === "resume" ? /* @__PURE__ */ jsx48(PauseConfirm, {
+        action: resume,
+        title: detail.title,
+        eligible: offered === "resume",
+        onDone: panel.done,
+        onCancel: panel.cancel
+      }, "c") : null,
+      /* @__PURE__ */ jsx48("p", {
+        children: "No new card starts, and Factonio publishes and lands nothing, until you resume."
+      }, "s"),
+      /* @__PURE__ */ jsx48(PauseGroups, {
+        ctx,
+        pause,
+        titles: cardTitles(detail),
+        taxonomy
+      }, "g"),
+      /* @__PURE__ */ jsx48("div", {
+        className: "fc2-pause-foot",
+        children: /* @__PURE__ */ jsx48(NavLink, {
+          href: pause.review_href,
+          children: "Open the full review"
+        })
+      }, "f")
+    ]
+  });
+}
+function ResumeGroups({ detail, r, taxonomy }) {
+  const titles = cardTitles(detail);
+  const groups = [
+    r.released.length > 0 ? /* @__PURE__ */ jsx48(Group, {
+      title: `Released · ${r.released.length}`,
+      note: "Held during the pause; starting now.",
+      children: /* @__PURE__ */ jsx48(TitledRows, {
+        ids: r.released,
+        titles
+      })
+    }, "r") : null,
+    r.unblocked.length > 0 ? /* @__PURE__ */ jsx48(Group, {
+      title: `Unblocked · ${r.unblocked.length}`,
+      note: "Stopped by the pause; ready to run again.",
+      children: /* @__PURE__ */ jsx48(TitledRows, {
+        ids: r.unblocked,
+        titles
+      })
+    }, "u") : null,
+    r.invalidated.length > 0 ? /* @__PURE__ */ jsx48(Group, {
+      title: `Out of date · ${r.invalidated.length}`,
+      children: /* @__PURE__ */ jsx48("ul", {
+        className: "fc2-cards",
+        children: r.invalidated.map((i) => /* @__PURE__ */ jsxs42("li", {
+          className: "fc2-card",
+          "data-id": i.card_id,
+          children: [
+            titles.has(i.card_id) ? /* @__PURE__ */ jsx48("span", {
+              className: "fc2-card-title",
+              children: titles.get(i.card_id)
+            }, "t") : null,
+            /* @__PURE__ */ jsx48("span", {
+              className: "fc2-pause-reason",
+              children: i.reason
+            }, "r")
+          ]
+        }, i.card_id))
+      })
+    }, "o") : null,
+    r.started.length > 0 ? /* @__PURE__ */ jsx48(Group, {
+      title: `Started · ${r.started.length}`,
+      note: "Verification for the current branch head.",
+      children: /* @__PURE__ */ jsx48("ul", {
+        className: "fc2-cards",
+        children: r.started.map((s) => /* @__PURE__ */ jsx48("li", {
+          className: "fc2-card",
+          "data-id": s.card_id,
+          children: /* @__PURE__ */ jsx48("span", {
+            className: "fc2-card-title",
+            children: phaseName(taxonomy ?? null, s.phase)
+          })
+        }, s.card_id))
+      })
+    }, "s") : null
+  ].filter((g) => g !== null);
+  return groups.length > 0 ? /* @__PURE__ */ jsx48("div", {
+    className: "fc2-pause-groups",
+    children: groups
+  }) : /* @__PURE__ */ jsx48("p", {
+    children: "Nothing was held, so nothing was released."
+  });
+}
+function ResumeResult({ detail, r, taxonomy, onClose }) {
+  return /* @__PURE__ */ jsxs42("section", {
+    className: "fc2-pause",
+    "data-state": "resumed",
+    role: "status",
+    "aria-labelledby": "fc2-resumed-h",
+    children: [
+      /* @__PURE__ */ jsxs42("div", {
+        className: "fc2-pause-head",
+        children: [
+          /* @__PURE__ */ jsx48("h3", {
+            id: "fc2-resumed-h",
+            className: "fc2-stage-title",
+            children: "Resumed"
+          }, "t"),
+          /* @__PURE__ */ jsx48("button", {
+            type: "button",
+            className: "fc2-btn fc2-btn--sm",
+            "data-action": "close-result",
+            onClick: onClose,
+            children: "Close"
+          }, "x")
+        ]
+      }, "h"),
+      r.already_resumed ? /* @__PURE__ */ jsx48("p", {
+        children: "This workstream was already resumed. Nothing else was started."
+      }, "l") : [
+        /* @__PURE__ */ jsx48("p", {
+          children: ["No approval was given.", waitingSentence(r.pending_decisions)].filter(Boolean).join(" ")
+        }, "l"),
+        /* @__PURE__ */ jsx48(ResumeGroups, {
+          detail,
+          r,
+          taxonomy
+        }, "g"),
+        /* @__PURE__ */ jsx48(ServedList, {
+          label: "Next steps",
+          items: r.next_steps
+        }, "n"),
+        /* @__PURE__ */ jsx48(ServedList, {
+          label: "Warnings",
+          items: r.warnings
+        }, "w")
+      ],
+      /* @__PURE__ */ jsx48("div", {
+        className: "fc2-pause-foot",
+        children: /* @__PURE__ */ jsx48(NavLink, {
+          href: pageHref({ tab: "ledger", workstream: detail.workstream }),
+          children: "All in Ledger"
+        })
+      }, "f")
+    ]
+  });
+}
+function PauseButton({ ctx, detail, panel }) {
+  const button = useRef(null);
+  if (pauseOffered(detail.paused, useStatusQuery(ctx).status.data) !== "pause" || panel.confirm !== null)
+    return null;
+  return /* @__PURE__ */ jsx48("button", {
+    ref: button,
+    type: "button",
+    className: "fc2-btn fc2-btn--sm",
+    "data-action": "pause",
+    onClick: () => panel.open("pause", () => focusOn(button.current)),
+    children: "Pause"
+  });
+}
+function PauseConfirmBox({ ctx, detail, panel, offered }) {
+  const pause = usePauseAction(ctx, detail.workstream, "pause");
+  return /* @__PURE__ */ jsx48("div", {
+    className: "fc2-pause",
+    "data-state": "confirm",
+    children: /* @__PURE__ */ jsx48(PauseConfirm, {
+      action: pause,
+      title: detail.title,
+      eligible: offered === "pause",
+      onDone: panel.done,
+      onCancel: panel.cancel
+    })
+  });
+}
+function PauseBlock({ ctx, detail, panel, taxonomy }) {
+  const offered = pauseOffered(detail.paused, useStatusQuery(ctx).status.data);
+  const pause = detail.paused === true ? detail.pause : null;
+  return /* @__PURE__ */ jsxs42(Fragment8, {
+    children: [
+      panel.confirm === "pause" ? /* @__PURE__ */ jsx48(PauseConfirmBox, {
+        ctx,
+        detail,
+        panel,
+        offered
+      }, "c") : null,
+      pause === null ? null : /* @__PURE__ */ jsx48(Summary, {
+        ctx,
+        detail,
+        pause,
+        panel,
+        offered,
+        taxonomy
+      }, "s"),
+      panel.answer === null ? null : /* @__PURE__ */ jsx48(ResumeResult, {
+        detail,
+        r: panel.answer,
+        taxonomy,
+        onClose: panel.closeResult
+      }, "r")
+    ]
+  });
+}
+function PausedNote({ onOpen }) {
+  return /* @__PURE__ */ jsxs42("p", {
+    className: "fc2-note",
+    "data-note": "paused",
+    role: "status",
+    children: [
+      "This workstream is paused. Factonio publishes and lands nothing until you resume it.",
+      /* @__PURE__ */ jsx48("button", {
+        type: "button",
+        className: "fc2-link",
+        "data-action": "open-pause",
+        onClick: onOpen,
+        children: "Open the pause summary"
+      }, "l")
+    ]
+  });
+}
+
 // src/desktop/views/workstreams/StagePanels.tsx
-import { jsx as jsx47, jsxs as jsxs41, Fragment as Fragment7 } from "react/jsx-runtime";
-var Actions = ({ ctx, actions, emphasis = false }) => /* @__PURE__ */ jsx47("div", {
+import { jsx as jsx49, jsxs as jsxs43, Fragment as Fragment9 } from "react/jsx-runtime";
+var Actions = ({ ctx, actions, emphasis = false }) => /* @__PURE__ */ jsx49("div", {
   className: "fc2-acts",
   "data-emphasis": emphasis ? "primary" : undefined,
-  children: actions.map((a) => /* @__PURE__ */ jsx47(ActionControl, {
+  children: actions.map((a) => /* @__PURE__ */ jsx49(ActionControl, {
     ctx,
     action: a
   }, actionId(a)))
@@ -12134,12 +12926,12 @@ var STAGE_ACTIONS2 = { recheck_panel: "ai_verification", refresh_gate: "merge_ga
 var STAGE_ACTION_KINDS = Object.keys(STAGE_ACTIONS2);
 function StageActions2({ ctx, unit, stage }) {
   const actions = unit.actions.filter((a) => Object.hasOwn(STAGE_ACTIONS2, a.kind) && STAGE_ACTIONS2[a.kind] === stage);
-  return actions.length > 0 ? /* @__PURE__ */ jsx47(Actions, {
+  return actions.length > 0 ? /* @__PURE__ */ jsx49(Actions, {
     ctx,
     actions
   }) : null;
 }
-var NotStarted = ({ children }) => /* @__PURE__ */ jsx47("p", {
+var NotStarted = ({ children }) => /* @__PURE__ */ jsx49("p", {
   className: "fc2-help",
   "data-empty": "stage",
   children
@@ -12149,10 +12941,10 @@ function stageSub(stage) {
   const word = stageStateWord(stage.status);
   return stage.started_ms !== null && stage.ended_ms !== null ? `${word} · ${fmtDur((stage.ended_ms - stage.started_ms) / 1000)}` : word;
 }
-var Group = ({ title, children }) => /* @__PURE__ */ jsxs41("div", {
+var Group2 = ({ title, children }) => /* @__PURE__ */ jsxs43("div", {
   className: "fc2-stage-group",
   children: [
-    /* @__PURE__ */ jsx47("h4", {
+    /* @__PURE__ */ jsx49("h4", {
       className: "fc2-stage-sub",
       children: title
     }, "h"),
@@ -12164,14 +12956,14 @@ function DesignDecision({ ctx, actions, item }) {
   const acts = actions.length > 0 ? actions : item?.actions ?? [];
   if (!needs && acts.length === 0)
     return null;
-  return /* @__PURE__ */ jsxs41("div", {
+  return /* @__PURE__ */ jsxs43("div", {
     className: "fc2-stage-group",
     "data-lane": needs ? "needs_you" : undefined,
     children: [
-      needs ? /* @__PURE__ */ jsx47("p", {
+      needs ? /* @__PURE__ */ jsx49("p", {
         children: item.sentence
       }, "s") : null,
-      acts.length > 0 ? /* @__PURE__ */ jsx47(Actions, {
+      acts.length > 0 ? /* @__PURE__ */ jsx49(Actions, {
         ctx,
         actions: acts,
         emphasis: needs
@@ -12183,44 +12975,44 @@ function FramingPanel({ ctx, detail, step, item }) {
   const cards = (detail.framing_cards ?? []).filter((c) => c.phase === step.phase);
   const arenas = (detail.arenas ?? []).filter((a) => a.target === step.phase);
   const idle = framingIdle(step);
-  return /* @__PURE__ */ jsxs41(Fragment7, {
+  return /* @__PURE__ */ jsxs43(Fragment9, {
     children: [
-      step.phase === "define" && detail.mode ? /* @__PURE__ */ jsx47("p", {
+      step.phase === "define" && detail.mode ? /* @__PURE__ */ jsx49("p", {
         className: "fc2-facts",
-        children: /* @__PURE__ */ jsx47("span", {
+        children: /* @__PURE__ */ jsx49("span", {
           children: `Mode: ${detail.mode}`
         })
       }, "m") : null,
-      cards.length > 0 ? /* @__PURE__ */ jsx47(Group, {
+      cards.length > 0 ? /* @__PURE__ */ jsx49(Group2, {
         title: "Cards",
-        children: /* @__PURE__ */ jsx47("ul", {
+        children: /* @__PURE__ */ jsx49("ul", {
           className: "fc2-cards",
-          children: cards.map((c) => /* @__PURE__ */ jsx47(CardRow, {
+          children: cards.map((c) => /* @__PURE__ */ jsx49(CardRow, {
             card: c
           }, c.id))
         })
-      }, "c") : idle === null ? null : /* @__PURE__ */ jsx47(NotStarted, {
+      }, "c") : idle === null ? null : /* @__PURE__ */ jsx49(NotStarted, {
         children: idle
       }, "i"),
-      arenas.length > 0 ? /* @__PURE__ */ jsx47(Group, {
+      arenas.length > 0 ? /* @__PURE__ */ jsx49(Group2, {
         title: "Arenas",
-        children: /* @__PURE__ */ jsx47("ul", {
+        children: /* @__PURE__ */ jsx49("ul", {
           className: "fc2-cards",
           "aria-label": "Arenas",
-          children: arenas.map((a) => /* @__PURE__ */ jsxs41("li", {
+          children: arenas.map((a) => /* @__PURE__ */ jsxs43("li", {
             className: "fc2-card",
             "data-arena": a.arena_id,
             "data-status": a.status,
             children: [
-              /* @__PURE__ */ jsx47("span", {
+              /* @__PURE__ */ jsx49("span", {
                 className: "fc2-card-status",
                 children: a.status
               }, "s"),
-              /* @__PURE__ */ jsx47("span", {
+              /* @__PURE__ */ jsx49("span", {
                 className: "fc2-card-title",
                 children: a.title ?? a.arena_id
               }, "t"),
-              /* @__PURE__ */ jsx47("span", {
+              /* @__PURE__ */ jsx49("span", {
                 className: "fc2-help",
                 children: plural(a.candidate_count, "candidate", "candidates")
               }, "n")
@@ -12228,7 +13020,7 @@ function FramingPanel({ ctx, detail, step, item }) {
           }, a.arena_id))
         })
       }, "a") : null,
-      step.phase === "design" ? /* @__PURE__ */ jsx47(DesignDecision, {
+      step.phase === "design" ? /* @__PURE__ */ jsx49(DesignDecision, {
         ctx,
         actions: detail.actions,
         item
@@ -12239,44 +13031,44 @@ function FramingPanel({ ctx, detail, step, item }) {
 function BuildPanel({ unit }) {
   const isBuild = (c) => c.phase === "build";
   const rounds = unit.rounds.filter((r) => r.cards.some(isBuild));
-  return rounds.length > 0 ? /* @__PURE__ */ jsx47(RoundList, {
+  return rounds.length > 0 ? /* @__PURE__ */ jsx49(RoundList, {
     rounds,
     keep: isBuild
-  }) : /* @__PURE__ */ jsx47(NotStarted, {
+  }) : /* @__PURE__ */ jsx49(NotStarted, {
     children: "Not started. Build begins when the unit is planned."
   });
 }
 function CheckRow({ ctx, check }) {
-  return /* @__PURE__ */ jsxs41("li", {
+  return /* @__PURE__ */ jsxs43("li", {
     className: "fc2-check",
     "data-state": check.state,
     "data-name": check.name,
     children: [
-      /* @__PURE__ */ jsx47(Spine, {
+      /* @__PURE__ */ jsx49(Spine, {
         states: [check.state],
         labels: [check.name]
       }, "g"),
-      /* @__PURE__ */ jsxs41("span", {
+      /* @__PURE__ */ jsxs43("span", {
         className: "fc2-check-name",
         children: [
-          /* @__PURE__ */ jsx47("span", {
+          /* @__PURE__ */ jsx49("span", {
             className: "fc2-help",
             children: check.group
           }, "g"),
-          /* @__PURE__ */ jsx47("code", {
+          /* @__PURE__ */ jsx49("code", {
             className: "fc2-mono",
             children: check.name
           }, "c")
         ]
       }, "n"),
-      check.url ? /* @__PURE__ */ jsx47("button", {
+      check.url ? /* @__PURE__ */ jsx49("button", {
         type: "button",
         className: "fc2-link",
         "data-action": "open-run",
         onClick: () => openExternalUrl(ctx, check.url ?? ""),
         children: "Open the run"
       }, "u") : null,
-      check.repro_command ? /* @__PURE__ */ jsx47(CopyCommand, {
+      check.repro_command ? /* @__PURE__ */ jsx49(CopyCommand, {
         ctx,
         command: check.repro_command,
         what: "repro command"
@@ -12286,12 +13078,12 @@ function CheckRow({ ctx, check }) {
 }
 function MechanicalPanel({ ctx, unit }) {
   if (unit.checks.length === 0)
-    return /* @__PURE__ */ jsx47(NotStarted, {
+    return /* @__PURE__ */ jsx49(NotStarted, {
       children: "Not started. It runs the approved harness commands and the Formal Check when Build finishes."
     });
-  return /* @__PURE__ */ jsx47("ul", {
+  return /* @__PURE__ */ jsx49("ul", {
     className: "fc2-checks",
-    children: unit.checks.map((c) => /* @__PURE__ */ jsx47(CheckRow, {
+    children: unit.checks.map((c) => /* @__PURE__ */ jsx49(CheckRow, {
       ctx,
       check: c
     }, `${c.group}/${c.name}`))
@@ -12301,28 +13093,28 @@ function PanelLanes({ panel }) {
   const rows = [["Consensus", panel.consensus]];
   if (panel.has_disagreement)
     rows.push(["Dissent", panel.dissent_lead ?? "A lane disagrees."]);
-  return /* @__PURE__ */ jsxs41(Fragment7, {
+  return /* @__PURE__ */ jsxs43(Fragment9, {
     children: [
-      /* @__PURE__ */ jsx47(KeyValue, {
+      /* @__PURE__ */ jsx49(KeyValue, {
         rows
       }, "kv"),
-      /* @__PURE__ */ jsx47("ul", {
+      /* @__PURE__ */ jsx49("ul", {
         className: "fc2-cards",
         "aria-label": "Verification Panel lanes",
-        children: panel.lanes.map((l) => /* @__PURE__ */ jsxs41("li", {
+        children: panel.lanes.map((l) => /* @__PURE__ */ jsxs43("li", {
           className: "fc2-card",
           "data-id": l.card_id,
           "data-status": l.status,
           children: [
-            /* @__PURE__ */ jsx47("span", {
+            /* @__PURE__ */ jsx49("span", {
               className: "fc2-card-status",
               children: l.phase ?? l.status
             }, "p"),
-            /* @__PURE__ */ jsx47(VendorChip, {
+            /* @__PURE__ */ jsx49(VendorChip, {
               vendor: l.vendor,
               model: l.model_short
             }, "v"),
-            /* @__PURE__ */ jsx47("span", {
+            /* @__PURE__ */ jsx49("span", {
               className: "fc2-card-title",
               children: l.verdict ?? l.status
             }, "vd")
@@ -12335,23 +13127,23 @@ function PanelLanes({ panel }) {
 function AiPanel({ ctx, unit }) {
   const isVerify = (c) => c.phase !== null && c.phase !== "build";
   const rounds = unit.rounds.filter((r) => r.cards.some(isVerify));
-  const body = unit.panel !== null ? /* @__PURE__ */ jsx47(PanelLanes, {
+  const body = unit.panel !== null ? /* @__PURE__ */ jsx49(PanelLanes, {
     panel: unit.panel
-  }, "p") : rounds.length > 0 ? /* @__PURE__ */ jsx47(RoundList, {
+  }, "p") : rounds.length > 0 ? /* @__PURE__ */ jsx49(RoundList, {
     rounds,
     keep: isVerify
-  }, "r") : /* @__PURE__ */ jsx47(NotStarted, {
+  }, "r") : /* @__PURE__ */ jsx49(NotStarted, {
     children: "Not started. Code Check and Behavior Check run after Mechanical Verification."
   }, "n");
-  return /* @__PURE__ */ jsxs41(Fragment7, {
+  return /* @__PURE__ */ jsxs43(Fragment9, {
     children: [
       body,
-      unit.countersign ? /* @__PURE__ */ jsx47("p", {
+      unit.countersign ? /* @__PURE__ */ jsx49("p", {
         className: "fc2-note",
         "data-countersign": unit.countersign.id,
         children: `Countersigned by the owner · record ${unit.countersign.id}${unit.countersign.panel_id ? ` · panel ${unit.countersign.panel_id}` : ""}`
       }, "cs") : null,
-      /* @__PURE__ */ jsx47(StageActions2, {
+      /* @__PURE__ */ jsx49(StageActions2, {
         ctx,
         unit,
         stage: "ai_verification"
@@ -12361,50 +13153,50 @@ function AiPanel({ ctx, unit }) {
 }
 function GateFacts({ gate }) {
   const rows = [["State", stageStateWord(gate.state)], ["Method", gate.method ?? "—"]];
-  rows.push(["Head", gate.head_sha ? /* @__PURE__ */ jsx47("code", {
+  rows.push(["Head", gate.head_sha ? /* @__PURE__ */ jsx49("code", {
     className: "fc2-mono",
     children: shortSha(gate.head_sha)
   }, "sha") : "—"]);
   rows.push(["Checked", msAgo2(gate.snapshot_ms)]);
-  return /* @__PURE__ */ jsx47(KeyValue, {
+  return /* @__PURE__ */ jsx49(KeyValue, {
     rows
   });
 }
 function GatePanel({ ctx, unit }) {
   const gate = unit.merge_gate;
-  const acts = /* @__PURE__ */ jsx47(StageActions2, {
+  const acts = /* @__PURE__ */ jsx49(StageActions2, {
     ctx,
     unit,
     stage: "merge_gate"
   }, "acts");
   if (gate === null)
-    return /* @__PURE__ */ jsxs41(Fragment7, {
+    return /* @__PURE__ */ jsxs43(Fragment9, {
       children: [
         acts,
-        /* @__PURE__ */ jsx47(NotStarted, {
+        /* @__PURE__ */ jsx49(NotStarted, {
           children: gateIdle(unit)
         }, "n")
       ]
     });
-  return /* @__PURE__ */ jsxs41(Fragment7, {
+  return /* @__PURE__ */ jsxs43(Fragment9, {
     children: [
       acts,
-      gate.stale ? /* @__PURE__ */ jsx47("p", {
+      gate.stale ? /* @__PURE__ */ jsx49("p", {
         className: "fc2-note",
         "data-tone": "warn",
         role: "status",
         children: "This Merge Gate snapshot is stale; a refresh is under way."
       }, "stale") : null,
-      /* @__PURE__ */ jsx47(GateFacts, {
+      /* @__PURE__ */ jsx49(GateFacts, {
         gate
       }, "f"),
-      unit.state === "merged" && gate.cells.length === 0 ? /* @__PURE__ */ jsx47(NotStarted, {
+      unit.state === "merged" && gate.cells.length === 0 ? /* @__PURE__ */ jsx49(NotStarted, {
         children: GATE_SETTLED
       }, "m") : null,
-      /* @__PURE__ */ jsx47("div", {
+      /* @__PURE__ */ jsx49("div", {
         className: "fc2-cells",
-        children: gate.cells.map((c) => /* @__PURE__ */ jsx47(Cell, {
-          glyph: /* @__PURE__ */ jsx47(ToneGlyph, {
+        children: gate.cells.map((c) => /* @__PURE__ */ jsx49(Cell, {
+          glyph: /* @__PURE__ */ jsx49(ToneGlyph, {
             tone: c.state
           }),
           label: c.label,
@@ -12423,23 +13215,23 @@ var PANELS = {
 function StagePanel({ stage, title, framing, designItem, ...p }) {
   const step = framing.find((s) => s.phase === stage);
   const Panel = p.unit === null || !Object.hasOwn(PANELS, stage) ? undefined : PANELS[stage];
-  return /* @__PURE__ */ jsxs41("section", {
+  return /* @__PURE__ */ jsxs43("section", {
     className: "fc2-stage-panel",
     id: "fc2-stage-panel",
     role: "tabpanel",
     "aria-labelledby": `fc2-step-${stage}`,
     "data-stage": stage,
     children: [
-      /* @__PURE__ */ jsx47("h3", {
+      /* @__PURE__ */ jsx49("h3", {
         className: "fc2-stage-title",
         children: title
       }, "h"),
-      step !== undefined ? /* @__PURE__ */ jsx47(FramingPanel, {
+      step !== undefined ? /* @__PURE__ */ jsx49(FramingPanel, {
         ctx: p.ctx,
         detail: p.detail,
         step,
         item: designItem
-      }, "b") : Panel !== undefined && p.unit !== null ? /* @__PURE__ */ jsx47(Panel, {
+      }, "b") : Panel !== undefined && p.unit !== null ? /* @__PURE__ */ jsx49(Panel, {
         ...p,
         unit: p.unit
       }, "b") : null
@@ -12448,45 +13240,45 @@ function StagePanel({ stage, title, framing, designItem, ...p }) {
 }
 
 // src/desktop/views/workstreams/SpecialistReviews.tsx
-import { jsx as jsx48, jsxs as jsxs42 } from "react/jsx-runtime";
+import { jsx as jsx50, jsxs as jsxs44 } from "react/jsx-runtime";
 var SECTION_ID = "fc2-sr";
 var NOTE = "separate from Code Check, Behavior Check and the Verification Panel";
-var mono = (v) => v === null ? "None" : /* @__PURE__ */ jsx48("code", {
+var mono = (v) => v === null ? "None" : /* @__PURE__ */ jsx50("code", {
   className: "fc2-mono",
   title: v,
   children: shortSha(v)
 });
 function Status({ r }) {
-  return /* @__PURE__ */ jsxs42("span", {
+  return /* @__PURE__ */ jsxs44("span", {
     className: "fc2-card-status fc2-tone",
     "data-tone": r.tone,
     children: [
-      r.state === "pending" ? /* @__PURE__ */ jsx48(Glyph, {
+      r.state === "pending" ? /* @__PURE__ */ jsx50(Glyph, {
         kind: "spin",
         label: null
-      }, "g") : /* @__PURE__ */ jsx48(ToneGlyph, {
+      }, "g") : /* @__PURE__ */ jsx50(ToneGlyph, {
         tone: r.tone
       }, "g"),
-      /* @__PURE__ */ jsx48("span", {
+      /* @__PURE__ */ jsx50("span", {
         children: r.label
       }, "t")
     ]
   });
 }
 function Details({ idBase, r }) {
-  return /* @__PURE__ */ jsx48(Disclosure, {
+  return /* @__PURE__ */ jsx50(Disclosure, {
     id: `${idBase}-details`,
-    summary: /* @__PURE__ */ jsx48("span", {
+    summary: /* @__PURE__ */ jsx50("span", {
       className: "fc2-help",
       children: "Details"
     }),
-    children: /* @__PURE__ */ jsx48(KeyValue, {
+    children: /* @__PURE__ */ jsx50(KeyValue, {
       rows: [
-        ["ID", /* @__PURE__ */ jsx48("code", {
+        ["ID", /* @__PURE__ */ jsx50("code", {
           className: "fc2-mono",
           children: r.id
         }, "id")],
-        ["Card", r.card_id === null ? "None" : /* @__PURE__ */ jsx48("code", {
+        ["Card", r.card_id === null ? "None" : /* @__PURE__ */ jsx50("code", {
           className: "fc2-mono",
           children: r.card_id
         }, "c")],
@@ -12497,56 +13289,56 @@ function Details({ idBase, r }) {
   });
 }
 function ReviewerResult({ idBase, r }) {
-  return /* @__PURE__ */ jsxs42("li", {
+  return /* @__PURE__ */ jsxs44("li", {
     className: "fc2-sr",
     "data-reviewer": r.id,
     "data-state": r.state,
     "data-role": r.role,
     children: [
-      /* @__PURE__ */ jsxs42("div", {
+      /* @__PURE__ */ jsxs44("div", {
         className: "fc2-card",
         children: [
-          /* @__PURE__ */ jsx48(Status, {
+          /* @__PURE__ */ jsx50(Status, {
             r
           }, "s"),
-          /* @__PURE__ */ jsx48("span", {
+          /* @__PURE__ */ jsx50("span", {
             className: "fc2-card-title",
             children: r.name
           }, "n"),
-          /* @__PURE__ */ jsx48("span", {
+          /* @__PURE__ */ jsx50("span", {
             className: "fc2-help",
             children: r.role
           }, "r"),
-          r.verdict !== null && r.verdict !== r.state ? /* @__PURE__ */ jsx48("span", {
+          r.verdict !== null && r.verdict !== r.state ? /* @__PURE__ */ jsx50("span", {
             className: "fc2-chip",
             "data-chip": "verdict",
             children: r.verdict
           }, "v") : null,
-          /* @__PURE__ */ jsx48(VendorChip, {
+          /* @__PURE__ */ jsx50(VendorChip, {
             vendor: r.model?.provider ?? null,
             model: r.model?.model ?? null
           }, "m")
         ]
       }, "h"),
-      /* @__PURE__ */ jsxs42("div", {
+      /* @__PURE__ */ jsxs44("div", {
         className: "fc2-sr-body",
         children: [
-          r.reason === null ? null : /* @__PURE__ */ jsx48("p", {
+          r.reason === null ? null : /* @__PURE__ */ jsx50("p", {
             className: "fc2-sr-reason",
             children: r.reason
           }, "r"),
-          r.findings.length === 0 ? null : /* @__PURE__ */ jsx48("ul", {
+          r.findings.length === 0 ? null : /* @__PURE__ */ jsx50("ul", {
             className: "fc2-sr-findings",
             "aria-label": `Findings of ${r.name}`,
-            children: r.findings.map((f, i) => /* @__PURE__ */ jsx48("li", {
+            children: r.findings.map((f, i) => /* @__PURE__ */ jsx50("li", {
               children: f
             }, String(i)))
           }, "f"),
-          r.action === null ? null : /* @__PURE__ */ jsx48("p", {
+          r.action === null ? null : /* @__PURE__ */ jsx50("p", {
             className: "fc2-sr-next",
             children: r.action
           }, "a"),
-          /* @__PURE__ */ jsx48(Details, {
+          /* @__PURE__ */ jsx50(Details, {
             idBase: `${idBase}-${r.id}`,
             r
           }, "d")
@@ -12555,9 +13347,9 @@ function ReviewerResult({ idBase, r }) {
     ]
   });
 }
-var ReviewerResults = ({ idBase, rows }) => /* @__PURE__ */ jsx48("ul", {
+var ReviewerResults = ({ idBase, rows }) => /* @__PURE__ */ jsx50("ul", {
   className: "fc2-sr-list",
-  children: rows.map((r) => /* @__PURE__ */ jsx48(ReviewerResult, {
+  children: rows.map((r) => /* @__PURE__ */ jsx50(ReviewerResult, {
     idBase,
     r
   }, r.id))
@@ -12567,9 +13359,9 @@ function Facts({ review }) {
   const facts = round === null ? ["No round"] : [round.index === null ? "Round" : `Round ${round.index}`, ...round.head_sha === null ? [] : [`head ${shortSha(round.head_sha)}`]];
   if (review.policy_revision !== null)
     facts.push(`required revision ${shortSha(review.policy_revision)}`);
-  return /* @__PURE__ */ jsx48("p", {
+  return /* @__PURE__ */ jsx50("p", {
     className: "fc2-facts",
-    children: facts.map((f) => /* @__PURE__ */ jsx48("span", {
+    children: facts.map((f) => /* @__PURE__ */ jsx50("span", {
       children: f
     }, f))
   });
@@ -12577,15 +13369,15 @@ function Facts({ review }) {
 function EarlierRound({ past, current }) {
   const head = past.head_sha === null ? "unknown head" : `head ${shortSha(past.head_sha)}`;
   const moved = past.head_sha !== current ? " · not the current head" : "";
-  return /* @__PURE__ */ jsxs42("div", {
+  return /* @__PURE__ */ jsxs44("div", {
     className: "fc2-sr-round",
     "data-round": past.id,
     children: [
-      /* @__PURE__ */ jsx48("h4", {
+      /* @__PURE__ */ jsx50("h4", {
         className: "fc2-stage-sub",
         children: `Earlier round${past.index === null ? "" : ` ${past.index}`} · ${head}${moved}`
       }, "h"),
-      /* @__PURE__ */ jsx48(ReviewerResults, {
+      /* @__PURE__ */ jsx50(ReviewerResults, {
         idBase: `fc2-sr-${past.id}`,
         rows: past.reviewers
       }, "l")
@@ -12594,7 +13386,7 @@ function EarlierRound({ past, current }) {
 }
 function SpecialistReviews({ ctx, review, focus }) {
   const ref = useFocusWhen(focus);
-  return /* @__PURE__ */ jsxs42("section", {
+  return /* @__PURE__ */ jsxs44("section", {
     ref,
     id: SECTION_ID,
     className: "fc2-sec",
@@ -12603,54 +13395,54 @@ function SpecialistReviews({ ctx, review, focus }) {
     "data-state": review.state,
     tabIndex: -1,
     children: [
-      /* @__PURE__ */ jsxs42("div", {
+      /* @__PURE__ */ jsxs44("div", {
         className: "fc2-sec-head",
         children: [
-          /* @__PURE__ */ jsx48("h3", {
+          /* @__PURE__ */ jsx50("h3", {
             id: "fc2-sr-h",
             children: "Specialist reviews"
           }, "t"),
-          /* @__PURE__ */ jsx48("span", {
+          /* @__PURE__ */ jsx50("span", {
             className: "fc2-sec-note",
             children: NOTE
           }, "n")
         ]
       }, "h"),
-      /* @__PURE__ */ jsxs42("p", {
+      /* @__PURE__ */ jsxs44("p", {
         className: "fc2-sr-state",
         children: [
-          /* @__PURE__ */ jsx48(Badge, {
+          /* @__PURE__ */ jsx50(Badge, {
             tone: review.tone,
             size: "md",
             children: review.label
           }, "b"),
-          /* @__PURE__ */ jsx48("span", {
+          /* @__PURE__ */ jsx50("span", {
             className: "fc2-sr-why",
             children: review.reason
           }, "r")
         ]
       }, "s"),
-      /* @__PURE__ */ jsx48(Facts, {
+      /* @__PURE__ */ jsx50(Facts, {
         review
       }, "f"),
-      review.reviewers.length === 0 ? null : /* @__PURE__ */ jsx48(ReviewerResults, {
+      review.reviewers.length === 0 ? null : /* @__PURE__ */ jsx50(ReviewerResults, {
         idBase: "fc2-sr-current",
         rows: review.reviewers
       }, "l"),
-      review.countersign_id === null ? null : /* @__PURE__ */ jsx48("p", {
+      review.countersign_id === null ? null : /* @__PURE__ */ jsx50("p", {
         className: "fc2-note",
         "data-countersign": review.countersign_id,
         children: `Countersigned by the owner · record ${review.countersign_id}`
       }, "cs"),
-      review.actions.length === 0 ? null : /* @__PURE__ */ jsx48("div", {
+      review.actions.length === 0 ? null : /* @__PURE__ */ jsx50("div", {
         className: "fc2-sr-acts",
-        children: /* @__PURE__ */ jsx48(Actions, {
+        children: /* @__PURE__ */ jsx50(Actions, {
           ctx,
           actions: review.actions,
           emphasis: review.countersignable
         })
       }, "a"),
-      review.history.map((h) => /* @__PURE__ */ jsx48(EarlierRound, {
+      review.history.map((h) => /* @__PURE__ */ jsx50(EarlierRound, {
         past: h,
         current: review.round?.head_sha ?? review.head_sha
       }, h.id))
@@ -12659,7 +13451,7 @@ function SpecialistReviews({ ctx, review, focus }) {
 }
 
 // src/desktop/views/workstreams/Inspector.tsx
-import { jsx as jsx49, jsxs as jsxs43, Fragment as Fragment8 } from "react/jsx-runtime";
+import { jsx as jsx51, jsxs as jsxs45, Fragment as Fragment10 } from "react/jsx-runtime";
 var QUIET = new Set(["pending", "skipped"]);
 var PHASES = [["define", "Define"], ["design", "Design"]];
 function framingOf(detail) {
@@ -12682,7 +13474,7 @@ function framingOf(detail) {
 function FramingSub({ step }) {
   const word = framingStepView(step.status).word;
   const timed = step.status === "running" && step.latest !== null || step.wall_seconds !== null;
-  return timed ? [`${word} · `, /* @__PURE__ */ jsx49(StepTime, {
+  return timed ? [`${word} · `, /* @__PURE__ */ jsx51(StepTime, {
     step
   }, "t")] : word;
 }
@@ -12692,12 +13484,12 @@ function stepsOf(framing, unit) {
       stage: s.phase,
       label: s.label,
       reached: !QUIET.has(s.status),
-      sub: /* @__PURE__ */ jsx49(FramingSub, {
+      sub: /* @__PURE__ */ jsx51(FramingSub, {
         step: s
       }),
-      glyph: /* @__PURE__ */ jsx49("span", {
+      glyph: /* @__PURE__ */ jsx51("span", {
         className: "fc2-spine",
-        children: /* @__PURE__ */ jsx49(FramingGlyph, {
+        children: /* @__PURE__ */ jsx51(FramingGlyph, {
           status: s.status,
           label: s.label
         })
@@ -12708,7 +13500,7 @@ function stepsOf(framing, unit) {
       label: s.label,
       reached: !QUIET.has(s.status),
       sub: stageSub(s),
-      glyph: /* @__PURE__ */ jsx49(Spine, {
+      glyph: /* @__PURE__ */ jsx51(Spine, {
         states: [s.status],
         labels: [s.label]
       })
@@ -12734,12 +13526,12 @@ function Stepper({ steps, stage, go }) {
       globalThis.document?.getElementById?.(`fc2-step-${next.stage}`)?.focus?.();
     } catch {}
   };
-  return /* @__PURE__ */ jsx49("div", {
+  return /* @__PURE__ */ jsx51("div", {
     className: "fc2-stepper",
     role: "tablist",
     "aria-label": "Stages, oldest to newest",
     onKeyDown,
-    children: steps.map((s) => /* @__PURE__ */ jsxs43("button", {
+    children: steps.map((s) => /* @__PURE__ */ jsxs45("button", {
       type: "button",
       role: "tab",
       id: `fc2-step-${s.stage}`,
@@ -12751,11 +13543,11 @@ function Stepper({ steps, stage, go }) {
       onClick: () => go({ stage: s.stage }),
       children: [
         s.glyph,
-        /* @__PURE__ */ jsx49("span", {
+        /* @__PURE__ */ jsx51("span", {
           className: "fc2-step-name",
           children: s.label
         }, "n"),
-        /* @__PURE__ */ jsx49("span", {
+        /* @__PURE__ */ jsx51("span", {
           className: "fc2-step-sub",
           children: s.sub
         }, "s")
@@ -12768,39 +13560,39 @@ function ChangeLink({ ctx, unit }) {
   if (change === null)
     return null;
   const label = `#${String(change.change_id)}`;
-  return change.url ? /* @__PURE__ */ jsx49("button", {
+  return change.url ? /* @__PURE__ */ jsx51("button", {
     type: "button",
     className: "fc2-link",
     "data-action": "open-change",
     onClick: () => openExternalUrl(ctx, change.url ?? ""),
     children: label
-  }) : /* @__PURE__ */ jsx49("code", {
+  }) : /* @__PURE__ */ jsx51("code", {
     className: "fc2-mono",
     children: label
   });
 }
 function Recap({ ctx, unit }) {
   const sha = unit.merge_gate?.head_sha ?? unit.change?.head_sha ?? null;
-  return /* @__PURE__ */ jsxs43("section", {
+  return /* @__PURE__ */ jsxs45("section", {
     className: "fc2-recap",
     "aria-label": "Merge recap",
     children: [
-      /* @__PURE__ */ jsx49(Badge, {
+      /* @__PURE__ */ jsx51(Badge, {
         tone: "ok",
         size: "md",
         children: unit.badge
       }, "b"),
-      /* @__PURE__ */ jsxs43("span", {
+      /* @__PURE__ */ jsxs45("span", {
         className: "fc2-recap-text",
         children: [
-          /* @__PURE__ */ jsx49(ChangeLink, {
+          /* @__PURE__ */ jsx51(ChangeLink, {
             ctx,
             unit
           }, "c"),
-          unit.merge_gate?.method ? /* @__PURE__ */ jsx49("span", {
+          unit.merge_gate?.method ? /* @__PURE__ */ jsx51("span", {
             children: ` · ${unit.merge_gate.method}`
           }, "m") : null,
-          sha ? /* @__PURE__ */ jsx49("code", {
+          sha ? /* @__PURE__ */ jsx51("code", {
             className: "fc2-mono",
             children: ` ${shortSha(sha)}`
           }, "s") : null
@@ -12812,29 +13604,29 @@ function Recap({ ctx, unit }) {
 var UNIT_DECISIONS_PAGE = 20;
 function UnitDecisions({ ctx, ws, unit }) {
   const { status } = useStatusQuery(ctx);
-  return /* @__PURE__ */ jsxs43("section", {
+  return /* @__PURE__ */ jsxs45("section", {
     className: "fc2-sec",
     "aria-labelledby": "fc2-dec-h",
     "data-section": "decisions",
     children: [
-      /* @__PURE__ */ jsxs43("div", {
+      /* @__PURE__ */ jsxs45("div", {
         className: "fc2-sec-head",
         children: [
-          /* @__PURE__ */ jsx49("h3", {
+          /* @__PURE__ */ jsx51("h3", {
             id: "fc2-dec-h",
             children: "Decisions on this unit"
           }, "t"),
-          /* @__PURE__ */ jsx49("span", {
+          /* @__PURE__ */ jsx51("span", {
             className: "fc2-sec-note",
             children: "by people, newest first"
           }, "m")
         ]
       }, "h"),
-      /* @__PURE__ */ jsx49(CapabilityGate, {
+      /* @__PURE__ */ jsx51(CapabilityGate, {
         status,
         requires: ["v2_trail"],
         surface: "Unit decisions",
-        children: () => /* @__PURE__ */ jsx49(UnitDecisionPages, {
+        children: () => /* @__PURE__ */ jsx51(UnitDecisionPages, {
           ctx,
           workstream: ws,
           unitKey: unit.key,
@@ -12848,41 +13640,41 @@ var NO_REPORT = "The investigation has not written its report yet. It appears he
 function Report({ ctx, ws }) {
   const { query, paused } = useV2Query(ctx, { queryKey: v2Key("workstream", ws, "report"), queryFn: () => getReport(ctx, ws) });
   const missing = (r) => r.exists !== true || typeof r.content !== "string";
-  return /* @__PURE__ */ jsxs43("section", {
+  return /* @__PURE__ */ jsxs45("section", {
     className: "fc2-sec",
     "aria-labelledby": "fc2-rep-h",
     "data-section": "report",
     children: [
-      /* @__PURE__ */ jsxs43("div", {
+      /* @__PURE__ */ jsxs45("div", {
         className: "fc2-sec-head",
         children: [
-          /* @__PURE__ */ jsx49("h3", {
+          /* @__PURE__ */ jsx51("h3", {
             id: "fc2-rep-h",
             children: "Report"
           }, "t"),
-          /* @__PURE__ */ jsx49("span", {
+          /* @__PURE__ */ jsx51("span", {
             className: "fc2-sec-note",
             children: "read-only investigation"
           }, "m")
         ]
       }, "h"),
-      /* @__PURE__ */ jsx49(ScreenState, {
+      /* @__PURE__ */ jsx51(ScreenState, {
         query,
         paused,
         isEmpty: missing,
         empty: NO_REPORT,
-        children: (r) => /* @__PURE__ */ jsxs43(Fragment8, {
+        children: (r) => /* @__PURE__ */ jsxs45(Fragment10, {
           children: [
-            r.truncated ? /* @__PURE__ */ jsx49("p", {
+            r.truncated ? /* @__PURE__ */ jsx51("p", {
               className: "fc2-note",
               "data-tone": "warn",
               children: "Truncated at 256 KiB; the end of the report is not shown."
             }, "t") : null,
-            r.redacted ? /* @__PURE__ */ jsx49("p", {
+            r.redacted ? /* @__PURE__ */ jsx51("p", {
               className: "fc2-note",
               children: "Lines the information barrier restricts were withheld."
             }, "r") : null,
-            /* @__PURE__ */ jsx49("pre", {
+            /* @__PURE__ */ jsx51("pre", {
               className: "fc2-report",
               tabIndex: 0,
               "aria-label": "Investigation report",
@@ -12906,32 +13698,32 @@ var laneReason = (item) => {
 };
 function QuietAct({ ctx, item, acts }) {
   const reason = laneReason(item);
-  return /* @__PURE__ */ jsxs43("div", {
+  return /* @__PURE__ */ jsxs45("div", {
     className: "fc2-insp-act",
     "data-lane": laneOf2(item),
     role: "region",
     "aria-label": "Owner action",
     children: [
-      reason === null ? null : /* @__PURE__ */ jsxs43("p", {
+      reason === null ? null : /* @__PURE__ */ jsxs45("p", {
         className: "fc2-lane-reason",
         children: [
-          /* @__PURE__ */ jsx49("span", {
+          /* @__PURE__ */ jsx51("span", {
             className: "fc2-tone",
             "data-tone": "muted",
-            children: /* @__PURE__ */ jsx49(Glyph, {
+            children: /* @__PURE__ */ jsx51(Glyph, {
               kind: "dash",
               label: "Maintenance"
             })
           }, "g"),
-          /* @__PURE__ */ jsx49("span", {
+          /* @__PURE__ */ jsx51("span", {
             children: reason
           }, "t")
         ]
       }, "r"),
-      acts.length === 0 && item !== undefined ? /* @__PURE__ */ jsx49("p", {
+      acts.length === 0 && item !== undefined ? /* @__PURE__ */ jsx51("p", {
         children: item.sentence
       }, "s") : null,
-      acts.length > 0 ? /* @__PURE__ */ jsx49(Actions, {
+      acts.length > 0 ? /* @__PURE__ */ jsx51(Actions, {
         ctx,
         actions: acts
       }, "a") : null
@@ -12941,7 +13733,7 @@ function QuietAct({ ctx, item, acts }) {
 function ActionBlock({ ctx, actions, item, tone, onReviews }) {
   const acts = actions.filter((a) => !IN_STAGE_PANEL.has(a.kind));
   if (item?.needs_you === true && item.kind === SPECIALIST_KIND)
-    return /* @__PURE__ */ jsx49(ReviewsPointer, {
+    return /* @__PURE__ */ jsx51(ReviewsPointer, {
       ctx,
       item,
       acts,
@@ -12949,12 +13741,12 @@ function ActionBlock({ ctx, actions, item, tone, onReviews }) {
     });
   if (item?.needs_you === true) {
     const own = (it) => it.kind === "reply_blocked" ? it.actions.filter((a) => !acts.some((b) => actionId(b) === actionId(a))) : [];
-    return /* @__PURE__ */ jsx49("div", {
+    return /* @__PURE__ */ jsx51("div", {
       className: "fc2-insp-act",
       "data-lane": "needs_you",
       role: "region",
       "aria-label": "Owner action",
-      children: /* @__PURE__ */ jsx49(InterventionCard, {
+      children: /* @__PURE__ */ jsx51(InterventionCard, {
         ctx,
         item,
         variant: "insp",
@@ -12963,42 +13755,42 @@ function ActionBlock({ ctx, actions, item, tone, onReviews }) {
     });
   }
   if (item !== undefined || acts.length > 0)
-    return /* @__PURE__ */ jsx49(QuietAct, {
+    return /* @__PURE__ */ jsx51(QuietAct, {
       ctx,
       item,
       acts
     });
-  return UNSETTLED.has(tone) ? null : /* @__PURE__ */ jsx49("p", {
+  return UNSETTLED.has(tone) ? null : /* @__PURE__ */ jsx51("p", {
     className: "fc2-insp-calm",
     children: "Nothing needed from you"
   });
 }
 var SPECIALIST_KIND = "specialist_rejection";
 function ReviewsPointer({ ctx, item, acts, onReviews }) {
-  return /* @__PURE__ */ jsxs43("div", {
+  return /* @__PURE__ */ jsxs45("div", {
     className: "fc2-insp-act",
     "data-lane": "needs_you",
     role: "region",
     "aria-label": "Owner action",
     children: [
-      /* @__PURE__ */ jsx49("p", {
+      /* @__PURE__ */ jsx51("p", {
         children: item.sentence
       }, "t"),
-      /* @__PURE__ */ jsx49("button", {
+      /* @__PURE__ */ jsx51("button", {
         type: "button",
         className: "fc2-link",
         "data-action": "open-specialist-reviews",
         onClick: onReviews,
         children: "Go to Specialist reviews"
       }, "g"),
-      acts.length > 0 ? /* @__PURE__ */ jsx49(Actions, {
+      acts.length > 0 ? /* @__PURE__ */ jsx51(Actions, {
         ctx,
         actions: acts
       }, "a") : null
     ]
   });
 }
-var UnitAction = ({ ctx, detail, unit, item, onReviews }) => /* @__PURE__ */ jsx49(ActionBlock, {
+var UnitAction = ({ ctx, detail, unit, item, onReviews }) => /* @__PURE__ */ jsx51(ActionBlock, {
   ctx,
   actions: unit === null ? [] : unit.actions,
   item,
@@ -13008,16 +13800,16 @@ var UnitAction = ({ ctx, detail, unit, item, onReviews }) => /* @__PURE__ */ jsx
 function DesignPointer({ item, stage, go }) {
   if (stage === "design")
     return null;
-  return /* @__PURE__ */ jsxs43("div", {
+  return /* @__PURE__ */ jsxs45("div", {
     className: "fc2-insp-act",
     "data-lane": "needs_you",
     role: "region",
     "aria-label": "Owner action",
     children: [
-      item === undefined ? null : /* @__PURE__ */ jsx49("p", {
+      item === undefined ? null : /* @__PURE__ */ jsx51("p", {
         children: item.sentence
       }, "t"),
-      /* @__PURE__ */ jsx49("button", {
+      /* @__PURE__ */ jsx51("button", {
         type: "button",
         className: "fc2-link",
         "data-action": "open-design",
@@ -13028,16 +13820,16 @@ function DesignPointer({ item, stage, go }) {
   });
 }
 function NotHere({ title, go }) {
-  return /* @__PURE__ */ jsxs43("div", {
+  return /* @__PURE__ */ jsxs45("div", {
     className: "fc2-calm",
     "data-empty": "not-found",
     role: "status",
     children: [
-      /* @__PURE__ */ jsx49("h3", {
+      /* @__PURE__ */ jsx51("h3", {
         className: "fc2-calm-title",
         children: title
       }, "h"),
-      /* @__PURE__ */ jsx49("button", {
+      /* @__PURE__ */ jsx51("button", {
         type: "button",
         className: "fc2-link",
         "data-action": "back-to-work",
@@ -13048,37 +13840,37 @@ function NotHere({ title, go }) {
   });
 }
 function Breadcrumb({ detail, unit, go }) {
-  return /* @__PURE__ */ jsxs43("nav", {
+  return /* @__PURE__ */ jsxs45("nav", {
     className: "fc2-bc",
     "aria-label": "Breadcrumb",
     children: [
-      /* @__PURE__ */ jsx49("button", {
+      /* @__PURE__ */ jsx51("button", {
         type: "button",
         className: "fc2-link",
         "data-action": "crumb-work",
         onClick: () => go({ ws: null, unit: null, stage: null }),
         children: "Work"
       }, "w"),
-      /* @__PURE__ */ jsx49("span", {
+      /* @__PURE__ */ jsx51("span", {
         "aria-hidden": "true",
         children: "/"
       }, "s1"),
-      unit === null ? /* @__PURE__ */ jsx49("span", {
+      unit === null ? /* @__PURE__ */ jsx51("span", {
         "aria-current": "page",
         children: detail.title
       }, "t") : [
-        /* @__PURE__ */ jsx49("button", {
+        /* @__PURE__ */ jsx51("button", {
           type: "button",
           className: "fc2-link",
           "data-action": "crumb-ws",
           onClick: () => go({ unit: null, stage: null }),
           children: detail.title
         }, "t"),
-        /* @__PURE__ */ jsx49("span", {
+        /* @__PURE__ */ jsx51("span", {
           "aria-hidden": "true",
           children: "/"
         }, "s2"),
-        /* @__PURE__ */ jsx49("span", {
+        /* @__PURE__ */ jsx51("span", {
           "aria-current": "page",
           children: unit.title
         }, "u")
@@ -13089,74 +13881,106 @@ function Breadcrumb({ detail, unit, go }) {
 var CLOSED_STATES = new Set(["merged", "closed"]);
 function ChangeState({ unit }) {
   const state = unit.change?.state;
-  return CLOSED_STATES.has(state) ? /* @__PURE__ */ jsx49("span", {
+  return CLOSED_STATES.has(state) ? /* @__PURE__ */ jsx51("span", {
     className: "fc2-change-state",
     children: String(state)
   }) : null;
 }
-function Header({ ctx, detail, unit }) {
-  return /* @__PURE__ */ jsxs43("header", {
+function Header({ ctx, detail, unit, panel }) {
+  const repo = /* @__PURE__ */ jsx51("span", {
+    className: "fc2-help",
+    children: detail.repo ?? "No repository"
+  }, "r");
+  return /* @__PURE__ */ jsxs45("header", {
     className: "fc2-view-head fc2-insp-head",
     children: [
-      /* @__PURE__ */ jsx49("h2", {
+      /* @__PURE__ */ jsx51("h2", {
         className: "fc2-view-title",
         children: unit?.title ?? detail.title
       }, "t"),
-      /* @__PURE__ */ jsxs43("div", {
+      unit === null ? /* @__PURE__ */ jsxs45("div", {
         className: "fc2-insp-meta",
         children: [
-          unit === null ? /* @__PURE__ */ jsx49(Badge, {
+          /* @__PURE__ */ jsx51(Badge, {
             tone: detail.tone,
+            glyph: pausedGlyph(detail.paused),
             children: detail.status_label
-          }, "b") : /* @__PURE__ */ jsx49(Badge, {
+          }, "b"),
+          repo,
+          /* @__PURE__ */ jsx51(AuditLink, {
+            count: detail.audit_count,
+            workstream: detail.workstream
+          }, "a"),
+          /* @__PURE__ */ jsx51(PauseButton, {
+            ctx,
+            detail,
+            panel
+          }, "p"),
+          /* @__PURE__ */ jsx51(WorkstreamMenu, {
+            ctx,
+            ws: detail,
+            inWorkstreams: true,
+            onPause: panel.open
+          }, `menu:${detail.workstream}`)
+        ]
+      }, "m") : /* @__PURE__ */ jsxs45("div", {
+        className: "fc2-insp-meta",
+        children: [
+          /* @__PURE__ */ jsx51(Badge, {
             tone: unit.tone ?? "muted",
             children: unit.badge
           }, "b"),
-          unit === null ? null : /* @__PURE__ */ jsx49(ChangeLink, {
+          detail.paused === true ? /* @__PURE__ */ jsx51(Badge, {
+            tone: detail.tone,
+            glyph: "pause",
+            children: detail.status_label
+          }, "p") : null,
+          /* @__PURE__ */ jsx51(ChangeLink, {
             ctx,
             unit
           }, "c"),
-          unit === null ? null : /* @__PURE__ */ jsx49(ChangeState, {
+          /* @__PURE__ */ jsx51(ChangeState, {
             unit
           }, "cs"),
-          /* @__PURE__ */ jsx49("span", {
-            className: "fc2-help",
-            children: detail.repo ?? "No repository"
-          }, "r"),
-          unit === null ? /* @__PURE__ */ jsx49(AuditLink, {
-            count: detail.audit_count,
-            workstream: detail.workstream
-          }, "a") : null,
-          unit === null ? /* @__PURE__ */ jsx49(WorkstreamMenu, {
-            ctx,
-            ws: detail,
-            inWorkstreams: true
-          }, `menu:${detail.workstream}`) : null
+          repo
         ]
       }, "m")
     ]
   });
 }
+function PauseArea({ ctx, detail, unit, panel, go }) {
+  const taxonomy = useTaxonomy(ctx);
+  if (unit === null)
+    return /* @__PURE__ */ jsx51(PauseBlock, {
+      ctx,
+      detail,
+      panel,
+      taxonomy
+    });
+  return detail.paused === true ? /* @__PURE__ */ jsx51(PausedNote, {
+    onOpen: () => go({ unit: null, stage: null })
+  }) : null;
+}
 var INVESTIGATE = "investigate";
 function UnitsSection({ detail, go, labels }) {
   if (detail.units.length === 0)
-    return detail.mode === INVESTIGATE ? null : /* @__PURE__ */ jsx49("p", {
+    return detail.mode === INVESTIGATE ? null : /* @__PURE__ */ jsx51("p", {
       className: "fc2-help",
       children: noUnitsCopy(detail.framing)
     });
-  return /* @__PURE__ */ jsxs43("section", {
+  return /* @__PURE__ */ jsxs45("section", {
     className: "fc2-sec",
     "aria-labelledby": "fc2-units-h",
     "data-section": "units",
     children: [
-      /* @__PURE__ */ jsx49("h3", {
+      /* @__PURE__ */ jsx51("h3", {
         id: "fc2-units-h",
         className: "fc2-sec-head",
         children: "Units"
       }, "h"),
-      /* @__PURE__ */ jsx49("ul", {
+      /* @__PURE__ */ jsx51("ul", {
         className: "fc2-units",
-        children: detail.units.map((u) => /* @__PURE__ */ jsx49(UnitRow, {
+        children: detail.units.map((u) => /* @__PURE__ */ jsx51(UnitRow, {
           unit: u,
           labels,
           onOpen: () => go({ unit: u.key, stage: null })
@@ -13166,13 +13990,13 @@ function UnitsSection({ detail, go, labels }) {
   });
 }
 function WorkstreamSections({ ctx, detail, go, labels }) {
-  return /* @__PURE__ */ jsxs43(Fragment8, {
+  return /* @__PURE__ */ jsxs45(Fragment10, {
     children: [
-      detail.mode === INVESTIGATE ? /* @__PURE__ */ jsx49(Report, {
+      detail.mode === INVESTIGATE ? /* @__PURE__ */ jsx51(Report, {
         ctx,
         ws: detail.workstream
       }, "report") : null,
-      /* @__PURE__ */ jsx49(UnitsSection, {
+      /* @__PURE__ */ jsx51(UnitsSection, {
         detail,
         go,
         labels
@@ -13181,18 +14005,18 @@ function WorkstreamSections({ ctx, detail, go, labels }) {
   });
 }
 function Stages({ ctx, detail, unit, go, steps, stage, framing, designItem }) {
-  return /* @__PURE__ */ jsxs43(Fragment8, {
+  return /* @__PURE__ */ jsxs45(Fragment10, {
     children: [
-      unit !== null && unit.state === "merged" ? /* @__PURE__ */ jsx49(Recap, {
+      unit !== null && unit.state === "merged" ? /* @__PURE__ */ jsx51(Recap, {
         ctx,
         unit
       }, "recap") : null,
-      /* @__PURE__ */ jsx49(Stepper, {
+      /* @__PURE__ */ jsx51(Stepper, {
         steps,
         stage,
         go
       }, "steps"),
-      /* @__PURE__ */ jsx49(StagePanel, {
+      /* @__PURE__ */ jsx51(StagePanel, {
         ctx,
         detail,
         unit,
@@ -13207,17 +14031,17 @@ function Stages({ ctx, detail, unit, go, steps, stage, framing, designItem }) {
 function UnitSections({ ctx, detail, unit, jump }) {
   const served = hasCapability(useStatusQuery(ctx).status.data, "specialist_reviewers");
   const review = served ? unit.specialist_review ?? null : null;
-  return /* @__PURE__ */ jsxs43(Fragment8, {
+  return /* @__PURE__ */ jsxs45(Fragment10, {
     children: [
-      review === null ? null : /* @__PURE__ */ jsx49(SpecialistReviews, {
+      review === null ? null : /* @__PURE__ */ jsx51(SpecialistReviews, {
         ctx,
         review,
         focus: jump
       }, "sr"),
-      /* @__PURE__ */ jsx49(RoundsHistory, {
+      /* @__PURE__ */ jsx51(RoundsHistory, {
         rounds: unit.rounds
       }, "hist"),
-      /* @__PURE__ */ jsx49(UnitDecisions, {
+      /* @__PURE__ */ jsx51(UnitDecisions, {
         ctx,
         ws: detail.workstream,
         unit
@@ -13238,8 +14062,9 @@ function InspectorContent({ ctx, detail, route, go }) {
   const taxonomy = useTaxonomy(ctx);
   const [jump, setJump] = useState(0);
   const items = useGlobalInbox(ctx).inbox.data?.items ?? [];
+  const panel = usePausePanel();
   if (route.unit !== null && unit === null)
-    return /* @__PURE__ */ jsx49(NotHere, {
+    return /* @__PURE__ */ jsx51(NotHere, {
       title: "That unit is not in this workstream",
       go
     });
@@ -13248,30 +14073,38 @@ function InspectorContent({ ctx, detail, route, go }) {
   const steps = stepsOf(framing, unit);
   const stage = selectedStage(steps, route.stage, unit === null ? undefined : unit.featured_stage);
   const onReviews = () => setJump((n) => n + 1);
-  return /* @__PURE__ */ jsxs43(Fragment8, {
+  return /* @__PURE__ */ jsxs45(Fragment10, {
     children: [
-      /* @__PURE__ */ jsx49(Breadcrumb, {
+      /* @__PURE__ */ jsx51(Breadcrumb, {
         detail,
         unit,
         go
       }, "bc"),
-      /* @__PURE__ */ jsx49(Header, {
+      /* @__PURE__ */ jsx51(Header, {
         ctx,
         detail,
-        unit
+        unit,
+        panel
       }, "h"),
-      awaiting ? /* @__PURE__ */ jsx49(DesignPointer, {
+      /* @__PURE__ */ jsx51(PauseArea, {
+        ctx,
+        detail,
+        unit,
+        panel,
+        go
+      }, "pause"),
+      awaiting ? /* @__PURE__ */ jsx51(DesignPointer, {
         item: designItem,
         stage,
         go
-      }, "act") : /* @__PURE__ */ jsx49(UnitAction, {
+      }, "act") : /* @__PURE__ */ jsx51(UnitAction, {
         ctx,
         detail,
         unit,
         item,
         onReviews
       }, "act"),
-      /* @__PURE__ */ jsx49(Stages, {
+      /* @__PURE__ */ jsx51(Stages, {
         ctx,
         detail,
         unit,
@@ -13281,12 +14114,12 @@ function InspectorContent({ ctx, detail, route, go }) {
         framing,
         designItem
       }, "stages"),
-      unit === null ? /* @__PURE__ */ jsx49(WorkstreamSections, {
+      unit === null ? /* @__PURE__ */ jsx51(WorkstreamSections, {
         ctx,
         detail,
         go,
         labels: unitStageLabels(taxonomy)
-      }, "ws") : /* @__PURE__ */ jsx49(UnitSections, {
+      }, "ws") : /* @__PURE__ */ jsx51(UnitSections, {
         ctx,
         detail,
         unit,
@@ -13303,14 +14136,14 @@ function InspectorBody({ ctx, ws, route, go }) {
     refreshWorkstream(ctx, statusData, ws);
   }, [ctx, statusData, ws]);
   if (query.data === undefined && query.isError && parseV2Error(query.error).status === 404)
-    return /* @__PURE__ */ jsx49(NotHere, {
+    return /* @__PURE__ */ jsx51(NotHere, {
       title: "That workstream is not here",
       go
     });
-  return /* @__PURE__ */ jsx49(ScreenState, {
+  return /* @__PURE__ */ jsx51(ScreenState, {
     query,
     paused,
-    children: (detail) => /* @__PURE__ */ jsx49(InspectorContent, {
+    children: (detail) => /* @__PURE__ */ jsx51(InspectorContent, {
       ctx,
       detail,
       route,
@@ -13320,14 +14153,14 @@ function InspectorBody({ ctx, ws, route, go }) {
 }
 function Inspector({ ctx, ws, route, go }) {
   const { status } = useStatusQuery(ctx);
-  return /* @__PURE__ */ jsx49("div", {
+  return /* @__PURE__ */ jsx51("div", {
     className: "fc2-inspector",
     "data-ws": ws,
-    children: /* @__PURE__ */ jsx49(CapabilityGate, {
+    children: /* @__PURE__ */ jsx51(CapabilityGate, {
       status,
       requires: ["v2_workstreams"],
       surface: "The Unit Inspector",
-      children: () => /* @__PURE__ */ jsx49(InspectorBody, {
+      children: () => /* @__PURE__ */ jsx51(InspectorBody, {
         ctx,
         ws,
         route,
@@ -13346,23 +14179,23 @@ function useWorkstreamsRoute() {
 }
 
 // src/desktop/views/workstreams/WorkstreamsList.tsx
-import { jsx as jsx50, jsxs as jsxs44, Fragment as Fragment9 } from "react/jsx-runtime";
+import { jsx as jsx52, jsxs as jsxs46, Fragment as Fragment11 } from "react/jsx-runtime";
 var ALL2 = "all";
 var unitsLine = (w) => w.planned_units === null ? `${plural(w.done_units, "unit", "units")} done` : `${w.done_units} of ${plural(w.planned_units, "unit", "units")} done`;
 function WorkstreamCard({ ctx, w, labels, go, current }) {
   const here = current.ws === w.workstream;
-  return /* @__PURE__ */ jsxs44("article", {
+  return /* @__PURE__ */ jsxs46("article", {
     className: "fc2-ws",
     "data-ws": w.workstream,
     "data-status": w.status,
     "data-current": here && current.unit === null ? "true" : "false",
     children: [
-      /* @__PURE__ */ jsxs44("header", {
+      /* @__PURE__ */ jsxs46("header", {
         className: "fc2-ws-head",
         children: [
-          /* @__PURE__ */ jsx50("h3", {
+          /* @__PURE__ */ jsx52("h3", {
             className: "fc2-ws-title",
-            children: /* @__PURE__ */ jsx50("button", {
+            children: /* @__PURE__ */ jsx52("button", {
               type: "button",
               className: "fc2-link",
               "data-action": "open-ws",
@@ -13370,34 +14203,35 @@ function WorkstreamCard({ ctx, w, labels, go, current }) {
               children: w.title
             })
           }, "t"),
-          /* @__PURE__ */ jsx50(Badge, {
+          /* @__PURE__ */ jsx52(Badge, {
             tone: w.tone,
+            glyph: pausedGlyph(w.paused),
             children: w.status_label
           }, "b"),
-          /* @__PURE__ */ jsx50("span", {
+          /* @__PURE__ */ jsx52("span", {
             className: "fc2-ws-meta",
             children: [w.repo ?? "No repository", unitsLine(w)].join(" · ")
           }, "m"),
-          /* @__PURE__ */ jsx50(WorkstreamMenu, {
+          /* @__PURE__ */ jsx52(WorkstreamMenu, {
             ctx,
             ws: w,
             inWorkstreams: true
           }, "menu")
         ]
       }, "h"),
-      /* @__PURE__ */ jsx50(AuditLink, {
+      /* @__PURE__ */ jsx52(AuditLink, {
         count: w.audit_count,
         workstream: w.workstream
       }, "a"),
-      w.units.length > 0 ? /* @__PURE__ */ jsx50("ul", {
+      w.units.length > 0 ? /* @__PURE__ */ jsx52("ul", {
         className: "fc2-units",
-        children: w.units.map((u) => /* @__PURE__ */ jsx50(UnitRow, {
+        children: w.units.map((u) => /* @__PURE__ */ jsx52(UnitRow, {
           unit: u,
           labels,
           current: here && current.unit === u.key,
           onOpen: () => go({ ws: w.workstream, unit: u.key, stage: null })
         }, u.key))
-      }, "u") : /* @__PURE__ */ jsx50("p", {
+      }, "u") : /* @__PURE__ */ jsx52("p", {
         className: "fc2-help fc2-ws-pad",
         children: noUnitsCopy(w.framing)
       }, "u")
@@ -13422,7 +14256,7 @@ function StatusSeg({ taxonomy, counts, value, onChange }) {
     { value: ALL2, label: "All", count: counts?.total_count ?? null },
     ...codes.map((code) => ({ value: code, label: taxonomyLabel(taxonomy, "workstream_statuses", code), count: counts?.counts[code] ?? null }))
   ];
-  return /* @__PURE__ */ jsx50(Seg, {
+  return /* @__PURE__ */ jsx52(Seg, {
     label: "Status",
     options,
     value: value ?? ALL2,
@@ -13434,24 +14268,24 @@ function RepoSelect3({ ctx, value, onChange }) {
   const repos = useRepoOptions(ctx);
   if (repos.length === 0)
     return null;
-  return /* @__PURE__ */ jsxs44("label", {
+  return /* @__PURE__ */ jsxs46("label", {
     className: "fc2-field fc2-field--inline",
     children: [
-      /* @__PURE__ */ jsx50("span", {
+      /* @__PURE__ */ jsx52("span", {
         className: "fc2-label",
         children: "Repository"
       }, "l"),
-      /* @__PURE__ */ jsxs44("select", {
+      /* @__PURE__ */ jsxs46("select", {
         className: "fc2-in",
         "data-filter": "repo",
         value: value ?? "",
         onChange: (e) => onChange(e.target.value === "" ? null : String(e.target.value)),
         children: [
-          /* @__PURE__ */ jsx50("option", {
+          /* @__PURE__ */ jsx52("option", {
             value: "",
             children: "All repositories"
           }, ""),
-          repos.map((r) => /* @__PURE__ */ jsx50("option", {
+          repos.map((r) => /* @__PURE__ */ jsx52("option", {
             value: r.slug,
             children: r.repo ?? r.slug
           }, r.slug))
@@ -13461,21 +14295,21 @@ function RepoSelect3({ ctx, value, onChange }) {
   });
 }
 function NoMatch2({ filtered, go }) {
-  return /* @__PURE__ */ jsxs44("div", {
+  return /* @__PURE__ */ jsxs46("div", {
     className: "fc2-calm",
     "data-empty": "workstreams",
     children: [
-      /* @__PURE__ */ jsx50("h3", {
+      /* @__PURE__ */ jsx52("h3", {
         className: "fc2-calm-title",
         children: filtered ? "No workstreams match" : "No workstreams yet"
       }, "h"),
-      filtered ? /* @__PURE__ */ jsx50("button", {
+      filtered ? /* @__PURE__ */ jsx52("button", {
         type: "button",
         className: "fc2-link",
         "data-action": "clear-filters",
         onClick: () => go({ status: null, repo: null }),
         children: "Clear filters"
-      }, "b") : /* @__PURE__ */ jsx50("p", {
+      }, "b") : /* @__PURE__ */ jsx52("p", {
         className: "fc2-help",
         children: "Start one from a chat; it appears here at once."
       }, "p")
@@ -13489,47 +14323,47 @@ function ListBody({ ctx, route, go, current }) {
   const { page, counts } = useWorkstreamList(ctx, f);
   const more = useLoadMore(ctx, f, page.query.data);
   const labels = unitStageLabels(taxonomy);
-  return /* @__PURE__ */ jsxs44(Fragment9, {
+  return /* @__PURE__ */ jsxs46(Fragment11, {
     children: [
-      /* @__PURE__ */ jsxs44("div", {
+      /* @__PURE__ */ jsxs46("div", {
         className: "fc2-filters",
         children: [
-          /* @__PURE__ */ jsx50(StatusSeg, {
+          /* @__PURE__ */ jsx52(StatusSeg, {
             taxonomy,
             counts,
             value: f.status,
             onChange: (status) => go({ status })
           }, "seg"),
-          /* @__PURE__ */ jsx50(RepoSelect3, {
+          /* @__PURE__ */ jsx52(RepoSelect3, {
             ctx,
             value: f.repo,
             onChange: (repo) => go({ repo })
           }, "repo"),
-          page.query.data ? /* @__PURE__ */ jsx50("span", {
+          page.query.data ? /* @__PURE__ */ jsx52("span", {
             className: "fc2-help fc2-spacer",
             children: plural(page.query.data.total_count, "workstream", "workstreams")
           }, "n") : null
         ]
       }, "f"),
-      /* @__PURE__ */ jsx50(ScreenState, {
+      /* @__PURE__ */ jsx52(ScreenState, {
         query: page.query,
         paused: page.paused,
         isEmpty: (d) => d.workstreams.length === 0,
-        empty: /* @__PURE__ */ jsx50(NoMatch2, {
+        empty: /* @__PURE__ */ jsx52(NoMatch2, {
           filtered: f.status !== null || f.repo !== null,
           go
         }),
-        children: () => /* @__PURE__ */ jsxs44("div", {
+        children: () => /* @__PURE__ */ jsxs46("div", {
           className: "fc2-ws-list",
           children: [
-            more.rows.map((w) => /* @__PURE__ */ jsx50(WorkstreamCard, {
+            more.rows.map((w) => /* @__PURE__ */ jsx52(WorkstreamCard, {
               ctx,
               w,
               labels,
               go,
               current
             }, w.workstream)),
-            more.canLoad ? /* @__PURE__ */ jsx50("button", {
+            more.canLoad ? /* @__PURE__ */ jsx52("button", {
               type: "button",
               className: "fc2-btn fc2-more",
               "data-action": "load-more",
@@ -13540,7 +14374,7 @@ function ListBody({ ctx, route, go, current }) {
               },
               children: "Load more"
             }, "more") : null,
-            more.error ? /* @__PURE__ */ jsx50("p", {
+            more.error ? /* @__PURE__ */ jsx52("p", {
               className: "fc2-err",
               role: "alert",
               children: more.error
@@ -13553,21 +14387,21 @@ function ListBody({ ctx, route, go, current }) {
 }
 function WorkstreamsList(p) {
   const { status } = useStatusQuery(p.ctx);
-  return /* @__PURE__ */ jsxs44("section", {
+  return /* @__PURE__ */ jsxs46("section", {
     className: "fc2-sec fc2-workstreams",
     "aria-labelledby": "fc2-wk-ws",
     "data-section": "workstreams",
     children: [
-      /* @__PURE__ */ jsx50("h3", {
+      /* @__PURE__ */ jsx52("h3", {
         id: "fc2-wk-ws",
         className: "fc2-sec-head",
         children: "Workstreams"
       }, "h"),
-      /* @__PURE__ */ jsx50(CapabilityGate, {
+      /* @__PURE__ */ jsx52(CapabilityGate, {
         status,
         requires: ["v2_workstreams"],
         surface: "Workstreams",
-        children: () => /* @__PURE__ */ jsx50(ListBody, {
+        children: () => /* @__PURE__ */ jsx52(ListBody, {
           ...p
         })
       }, "g")
@@ -13576,8 +14410,8 @@ function WorkstreamsList(p) {
 }
 
 // src/desktop/views/work/WorkView.tsx
-import { jsx as jsx51, jsxs as jsxs45 } from "react/jsx-runtime";
-var BackToWork = ({ onBack }) => /* @__PURE__ */ jsx51("button", {
+import { jsx as jsx53, jsxs as jsxs47 } from "react/jsx-runtime";
+var BackToWork = ({ onBack }) => /* @__PURE__ */ jsx53("button", {
   type: "button",
   className: "fc2-link fc2-work-back",
   "data-action": "back-to-work",
@@ -13585,18 +14419,18 @@ var BackToWork = ({ onBack }) => /* @__PURE__ */ jsx51("button", {
   children: "Back to Work"
 });
 function GateDetail2({ ctx, item }) {
-  return /* @__PURE__ */ jsxs45("article", {
+  return /* @__PURE__ */ jsxs47("article", {
     className: "fc2-work-item",
     "data-needs": item.needs_you ? "true" : "false",
     "data-lane": laneOf(item),
     "data-id": item.id,
     "data-kind": item.kind,
     children: [
-      /* @__PURE__ */ jsx51(InterventionCard, {
+      /* @__PURE__ */ jsx53(InterventionCard, {
         ctx,
         item
       }, "card"),
-      /* @__PURE__ */ jsx51(ItemLinks, {
+      /* @__PURE__ */ jsx53(ItemLinks, {
         ctx,
         item
       }, "links")
@@ -13604,16 +14438,16 @@ function GateDetail2({ ctx, item }) {
   });
 }
 function Calm({ title, help }) {
-  return /* @__PURE__ */ jsxs45("div", {
+  return /* @__PURE__ */ jsxs47("div", {
     className: "fc2-calm",
     "data-empty": "not-found",
     role: "status",
     children: [
-      /* @__PURE__ */ jsx51("h3", {
+      /* @__PURE__ */ jsx53("h3", {
         className: "fc2-calm-title",
         children: title
       }, "h"),
-      /* @__PURE__ */ jsx51("p", {
+      /* @__PURE__ */ jsx53("p", {
         className: "fc2-help",
         children: help
       }, "p")
@@ -13623,31 +14457,31 @@ function Calm({ title, help }) {
 function SelectedGate({ ctx, id, onBack }) {
   const { status, inbox, paused } = useGlobalInbox(ctx);
   return [
-    /* @__PURE__ */ jsx51(BackToWork, {
+    /* @__PURE__ */ jsx53(BackToWork, {
       onBack
     }, "back"),
-    /* @__PURE__ */ jsx51(CapabilityGate, {
+    /* @__PURE__ */ jsx53(CapabilityGate, {
       status,
       requires: ["v2_inbox"],
       surface: "This gate",
-      children: () => /* @__PURE__ */ jsx51(ScreenState, {
+      children: () => /* @__PURE__ */ jsx53(ScreenState, {
         query: inbox,
         paused,
         children: (data) => {
           const item = data.items.find((i) => i.id === id);
           if (item === undefined)
-            return /* @__PURE__ */ jsx51(Calm, {
+            return /* @__PURE__ */ jsx53(Calm, {
               title: "That gate is closed",
               help: "It was handled since this link was made."
             });
           return [
-            inbox.isError ? /* @__PURE__ */ jsx51("p", {
+            inbox.isError ? /* @__PURE__ */ jsx53("p", {
               className: "fc2-err",
               role: "alert",
               "data-part": "list-error",
               children: `Could not refresh the list: ${parseV2Error(inbox.error).message}`
             }, "err") : null,
-            /* @__PURE__ */ jsx51(GateDetail2, {
+            /* @__PURE__ */ jsx53(GateDetail2, {
               ctx,
               item
             }, item.id)
@@ -13659,17 +14493,17 @@ function SelectedGate({ ctx, id, onBack }) {
 }
 function Detail({ ctx, sel, route, go, onBack }) {
   if (sel === null)
-    return /* @__PURE__ */ jsx51(Calm, {
+    return /* @__PURE__ */ jsx53(Calm, {
       title: "Nothing is selected",
       help: "Pick a gate or a workstream on the left."
     });
   if ("item" in sel)
-    return /* @__PURE__ */ jsx51(SelectedGate, {
+    return /* @__PURE__ */ jsx53(SelectedGate, {
       ctx,
       id: sel.item,
       onBack
     });
-  return /* @__PURE__ */ jsx51(Inspector, {
+  return /* @__PURE__ */ jsx53(Inspector, {
     ctx,
     ws: sel.ws,
     route,
@@ -13693,24 +14527,24 @@ function WorkView({ ctx }) {
   const pick = (item) => navigatePage({ tab: "work", ...filters, item });
   const back = () => navigatePage({ tab: "work", ...filters });
   const detail = useFocusWhen(picked ? JSON.stringify(sel) : null);
-  return /* @__PURE__ */ jsxs45("div", {
+  return /* @__PURE__ */ jsxs47("div", {
     className: "fc2-work",
     "data-picked": picked ? "true" : "false",
     children: [
-      /* @__PURE__ */ jsxs45("div", {
+      /* @__PURE__ */ jsxs47("div", {
         className: "fc2-work-list",
         children: [
-          /* @__PURE__ */ jsx51(CapabilityGate, {
+          /* @__PURE__ */ jsx53(CapabilityGate, {
             status,
             requires: ["v2_inbox"],
             surface: "Needs you",
-            children: () => /* @__PURE__ */ jsx51(GateList, {
+            children: () => /* @__PURE__ */ jsx53(GateList, {
               ctx,
               current: sel !== null && "item" in sel ? sel.item : null,
               onPick: pick
             })
           }, "gates"),
-          /* @__PURE__ */ jsx51(WorkstreamsList, {
+          /* @__PURE__ */ jsx53(WorkstreamsList, {
             ctx,
             route,
             go,
@@ -13718,13 +14552,13 @@ function WorkView({ ctx }) {
           }, "ws")
         ]
       }, "list"),
-      /* @__PURE__ */ jsx51("div", {
+      /* @__PURE__ */ jsx53("div", {
         ref: detail,
         className: "fc2-work-detail",
         tabIndex: -1,
         role: "region",
         "aria-label": "Selected work",
-        children: /* @__PURE__ */ jsx51(Detail, {
+        children: /* @__PURE__ */ jsx53(Detail, {
           ctx,
           sel,
           route,
@@ -13737,16 +14571,16 @@ function WorkView({ ctx }) {
 }
 
 // src/desktop/views/page/WorkTab.tsx
-import { jsx as jsx52 } from "react/jsx-runtime";
+import { jsx as jsx54 } from "react/jsx-runtime";
 function WorkTab({ ctx }) {
-  return /* @__PURE__ */ jsx52(WorkView, {
+  return /* @__PURE__ */ jsx54(WorkView, {
     ctx
   });
 }
 var WORK_TAB = { id: "work", label: "Work", shipped: true, Panel: WorkTab, Badge: InboxCount };
 
 // src/desktop/views/page/FactonioPage.tsx
-import { jsx as jsx53, jsxs as jsxs46 } from "react/jsx-runtime";
+import { jsx as jsx55, jsxs as jsxs48 } from "react/jsx-runtime";
 var TABS = [WORK_TAB, LEDGER_TAB, INSIGHTS_TAB, SETTINGS_TAB];
 var VISIBLE = TABS.filter((t) => t.shipped);
 var VISIBLE_IDS = VISIBLE.map((t) => t.id);
@@ -13769,12 +14603,12 @@ function PageTabs({ ctx, tab, onSelect }) {
       refs.current[next]?.focus();
     } catch {}
   };
-  return /* @__PURE__ */ jsx53("div", {
+  return /* @__PURE__ */ jsx55("div", {
     className: "fc2-tabs",
     role: "tablist",
     "aria-label": "Factonio",
     onKeyDown,
-    children: VISIBLE.map((t) => /* @__PURE__ */ jsxs46("button", {
+    children: VISIBLE.map((t) => /* @__PURE__ */ jsxs48("button", {
       type: "button",
       role: "tab",
       id: `fc2-tab-${t.id}`,
@@ -13789,7 +14623,7 @@ function PageTabs({ ctx, tab, onSelect }) {
       onClick: () => onSelect(t.id),
       children: [
         t.label,
-        t.Badge === undefined ? null : /* @__PURE__ */ jsx53(t.Badge, {
+        t.Badge === undefined ? null : /* @__PURE__ */ jsx55(t.Badge, {
           ctx
         }, "badge")
       ]
@@ -13801,37 +14635,37 @@ function FactonioPage({ ctx }) {
   const tab = resolveTab(route.tab, route.workstream, VISIBLE_IDS);
   const select = (next) => navigatePage({ tab: next });
   const active = VISIBLE.find((t) => t.id === tab);
-  return /* @__PURE__ */ jsx53("div", {
+  return /* @__PURE__ */ jsx55("div", {
     className: "fc2-page",
-    children: /* @__PURE__ */ jsxs46("div", {
+    children: /* @__PURE__ */ jsxs48("div", {
       className: "fc2-wrap",
       "data-tab": tab ?? undefined,
       children: [
-        /* @__PURE__ */ jsxs46("header", {
+        /* @__PURE__ */ jsxs48("header", {
           className: "fc2-page-head",
           children: [
-            /* @__PURE__ */ jsx53("h1", {
+            /* @__PURE__ */ jsx55("h1", {
               className: "fc2-title",
               children: "Factonio"
             }, "t"),
-            /* @__PURE__ */ jsx53("p", {
+            /* @__PURE__ */ jsx55("p", {
               className: "fc2-sub",
               children: "Every chat and repository: act, audit, measure, tune."
             }, "s"),
-            tab === null ? null : /* @__PURE__ */ jsx53(PageTabs, {
+            tab === null ? null : /* @__PURE__ */ jsx55(PageTabs, {
               ctx,
               tab,
               onSelect: select
             }, "tabs")
           ]
         }, "head"),
-        active === undefined ? null : /* @__PURE__ */ jsx53("section", {
+        active === undefined ? null : /* @__PURE__ */ jsx55("section", {
           className: "fc2-panel",
           role: "tabpanel",
           id: `fc2-panel-${active.id}`,
           "aria-labelledby": `fc2-tab-${active.id}`,
           "data-tab": active.id,
-          children: /* @__PURE__ */ jsx53(active.Panel, {
+          children: /* @__PURE__ */ jsx55(active.Panel, {
             ctx
           })
         }, `panel-${active.id}`)
@@ -13841,7 +14675,7 @@ function FactonioPage({ ctx }) {
 }
 
 // src/desktop/views/rail/NeedsStack.tsx
-import { jsx as jsx54, jsxs as jsxs47, Fragment as Fragment10 } from "react/jsx-runtime";
+import { jsx as jsx56, jsxs as jsxs49, Fragment as Fragment12 } from "react/jsx-runtime";
 var NEEDS_FOLD = 3;
 function groupsOf(items, grouped) {
   if (!grouped)
@@ -13862,14 +14696,14 @@ function GroupRows({ ctx, taxonomy, reveal, revealRefs, onShowUnit, group, open 
       setUnfolded(true);
   }, [revealAt]);
   const shown = showAll ? all : all.slice(0, NEEDS_FOLD);
-  return /* @__PURE__ */ jsxs47(Fragment10, {
+  return /* @__PURE__ */ jsxs49(Fragment12, {
     children: [
-      group.label === null ? null : /* @__PURE__ */ jsx54("li", {
+      group.label === null ? null : /* @__PURE__ */ jsx56("li", {
         className: "fc2-rail-group",
         role: "presentation",
         children: group.label
       }, "h"),
-      shown.map((i) => /* @__PURE__ */ jsx54(InboxItem, {
+      shown.map((i) => /* @__PURE__ */ jsx56(InboxItem, {
         ctx,
         item: i,
         variant: "rail",
@@ -13879,9 +14713,9 @@ function GroupRows({ ctx, taxonomy, reveal, revealRefs, onShowUnit, group, open 
         onShowUnit,
         ...i.id === reveal?.itemId ? { focus: reveal.at, rowRef: revealRefs.row, headRef: revealRefs.head } : {}
       }, i.id)),
-      all.length > NEEDS_FOLD ? /* @__PURE__ */ jsx54("li", {
+      all.length > NEEDS_FOLD ? /* @__PURE__ */ jsx56("li", {
         className: "fc2-needs-fold",
-        children: /* @__PURE__ */ jsx54("button", {
+        children: /* @__PURE__ */ jsx56("button", {
           type: "button",
           className: "fc2-link",
           "data-action": "fold-needs",
@@ -13894,7 +14728,7 @@ function GroupRows({ ctx, taxonomy, reveal, revealRefs, onShowUnit, group, open 
   });
 }
 function OtherChats({ text, onOtherChats }) {
-  return /* @__PURE__ */ jsx54("button", {
+  return /* @__PURE__ */ jsx56("button", {
     type: "button",
     className: "fc2-link",
     "data-action": "other-chats",
@@ -13952,38 +14786,38 @@ function NeedsStack({ items, scope, outside, onOtherChats, absent, onRevealed, .
   const pin = usePinnedHeight("--fc2-needs-h");
   const others = scope === "session" && outside !== null && outside > 0 ? outside : 0;
   if (items.length === 0) {
-    return others === 0 ? null : /* @__PURE__ */ jsx54("p", {
+    return others === 0 ? null : /* @__PURE__ */ jsx56("p", {
       className: "fc2-rail-calm",
       "data-note": "needs",
-      children: /* @__PURE__ */ jsx54(OtherChats, {
+      children: /* @__PURE__ */ jsx56(OtherChats, {
         text: `${others} need you in other chats`,
         onOtherChats
       })
     });
   }
-  return /* @__PURE__ */ jsxs47("section", {
+  return /* @__PURE__ */ jsxs49("section", {
     ref: pin,
     className: "fc2-needs",
     "aria-labelledby": "fc2-needs-h",
     "data-note": "needs",
     onFocus: keepFocusedInView,
     children: [
-      /* @__PURE__ */ jsx54("h3", {
+      /* @__PURE__ */ jsx56("h3", {
         id: "fc2-needs-h",
         className: "fc2-needs-h",
         children: "Needs you"
       }, "h"),
-      /* @__PURE__ */ jsx54("ul", {
+      /* @__PURE__ */ jsx56("ul", {
         className: "fc2-items",
-        children: groupsOf(items, scope === "global" && isMarked(items)).map((g) => /* @__PURE__ */ jsx54(GroupRows, {
+        children: groupsOf(items, scope === "global" && isMarked(items)).map((g) => /* @__PURE__ */ jsx56(GroupRows, {
           ...rest,
           revealRefs,
           group: g
         }, g.key))
       }, "l"),
-      others === 0 ? null : /* @__PURE__ */ jsx54("div", {
+      others === 0 ? null : /* @__PURE__ */ jsx56("div", {
         className: "fc2-needs-fold",
-        children: /* @__PURE__ */ jsx54(OtherChats, {
+        children: /* @__PURE__ */ jsx56(OtherChats, {
           text: `${others} more in other chats`,
           onOtherChats
         })
@@ -13992,14 +14826,14 @@ function NeedsStack({ items, scope, outside, onOtherChats, absent, onRevealed, .
   });
 }
 function BeingHandled(p) {
-  return /* @__PURE__ */ jsx54(QuietLane, {
+  return /* @__PURE__ */ jsx56(QuietLane, {
     ...p,
     lane: "handled",
     label: "Being handled"
   });
 }
 function Maintenance(p) {
-  return /* @__PURE__ */ jsx54(QuietLane, {
+  return /* @__PURE__ */ jsx56(QuietLane, {
     ...p,
     lane: "maintenance",
     label: "Maintenance"
@@ -14009,18 +14843,18 @@ var QUIET_ID = { handled: "fc2-handled-list", maintenance: "fc2-maintenance-list
 function QuietLane({ ctx, items, taxonomy, onShowUnit, open, lanes, lane, label }) {
   if (items.length === 0)
     return null;
-  return /* @__PURE__ */ jsx54("div", {
+  return /* @__PURE__ */ jsx56("div", {
     className: "fc2-handled",
     "data-note": lane,
     "data-lane": lane === "maintenance" ? lane : undefined,
-    children: /* @__PURE__ */ jsx54(Disclosure, {
+    children: /* @__PURE__ */ jsx56(Disclosure, {
       id: QUIET_ID[lane],
       summary: `${label} · ${items.length}`,
       open: lanes.has(lane),
       onToggle: () => lanes.toggle(lane),
-      children: /* @__PURE__ */ jsx54("ul", {
+      children: /* @__PURE__ */ jsx56("ul", {
         className: "fc2-items fc2-handled-list",
-        children: items.map((i) => /* @__PURE__ */ jsx54(InboxItem, {
+        children: items.map((i) => /* @__PURE__ */ jsx56(InboxItem, {
           ctx,
           item: i,
           variant: "rail",
@@ -14035,13 +14869,13 @@ function QuietLane({ ctx, items, taxonomy, onShowUnit, open, lanes, lane, label 
 }
 
 // src/desktop/views/rail/UnitRow.tsx
-import { jsx as jsx55, jsxs as jsxs48 } from "react/jsx-runtime";
-var CHEVRON4 = /* @__PURE__ */ jsx55("svg", {
+import { jsx as jsx57, jsxs as jsxs50 } from "react/jsx-runtime";
+var CHEVRON4 = /* @__PURE__ */ jsx57("svg", {
   className: "fc2-chev",
   viewBox: "0 0 16 16",
   "aria-hidden": "true",
   focusable: "false",
-  children: /* @__PURE__ */ jsx55("path", {
+  children: /* @__PURE__ */ jsx57("path", {
     d: "m6 3.5 4.5 4.5L6 12.5"
   })
 });
@@ -14050,7 +14884,7 @@ var text = (v) => typeof v === "string" ? v.trim() : "";
 var hasTimer = (u) => typeof u.active_seconds === "number" && Array.isArray(u.live_anchors_ms);
 function UnitTime({ unit }) {
   const text = fmtDur(liveSeconds(unit, useCardClock(unit.live_anchors_ms.length > 0)));
-  return /* @__PURE__ */ jsx55("span", {
+  return /* @__PURE__ */ jsx57("span", {
     className: "fc2-urow-time",
     title: "Active time",
     children: text
@@ -14058,28 +14892,28 @@ function UnitTime({ unit }) {
 }
 function RightSlot({ unit }) {
   if (unit.state === "running") {
-    return /* @__PURE__ */ jsxs48("span", {
+    return /* @__PURE__ */ jsxs50("span", {
       className: "fc2-urow-run",
       children: [
-        /* @__PURE__ */ jsx55("span", {
+        /* @__PURE__ */ jsx57("span", {
           className: "fc2-tone",
           "data-tone": "info",
-          children: /* @__PURE__ */ jsx55(Glyph, {
+          children: /* @__PURE__ */ jsx57(Glyph, {
             kind: "spin",
             label: "Running"
           })
         }, "g"),
-        hasTimer(unit) ? /* @__PURE__ */ jsx55(UnitTime, {
+        hasTimer(unit) ? /* @__PURE__ */ jsx57(UnitTime, {
           unit
         }, "t") : null
       ]
     });
   }
-  return unit.need ? /* @__PURE__ */ jsxs48("span", {
+  return unit.need ? /* @__PURE__ */ jsxs50("span", {
     className: "fc2-urow-need",
     "data-tone": "warn",
     children: [
-      /* @__PURE__ */ jsx55(Glyph, {
+      /* @__PURE__ */ jsx57(Glyph, {
         kind: "dia",
         label: null
       }, "g"),
@@ -14091,11 +14925,11 @@ function ChangeRef({ ctx, change, title }) {
   const name = typeof change.change_id === "number" ? `#${change.change_id}` : String(change.change_id);
   const url = text(change.url);
   if (url === "")
-    return /* @__PURE__ */ jsx55("code", {
+    return /* @__PURE__ */ jsx57("code", {
       className: "fc2-mono fc2-urow-pr",
       children: name
     });
-  return /* @__PURE__ */ jsx55("button", {
+  return /* @__PURE__ */ jsx57("button", {
     type: "button",
     className: "fc2-link fc2-mono fc2-urow-pr",
     "data-action": "open-change",
@@ -14112,7 +14946,7 @@ function MergedOn({ ms }) {
   const at = new Date(ms);
   if (Number.isNaN(at.getTime()))
     return null;
-  return /* @__PURE__ */ jsx55("time", {
+  return /* @__PURE__ */ jsx57("time", {
     className: "fc2-urow-date",
     dateTime: at.toISOString(),
     title: `Merged ${FULL.format(at)}`,
@@ -14122,26 +14956,26 @@ function MergedOn({ ms }) {
 function Line2({ ctx, unit, taxonomy }) {
   const badge = text(unit.badge);
   const line = text(unit.status_line);
-  return /* @__PURE__ */ jsxs48("div", {
+  return /* @__PURE__ */ jsxs50("div", {
     className: "fc2-urow-sub",
     children: [
-      /* @__PURE__ */ jsx55(Spine, {
+      /* @__PURE__ */ jsx57(Spine, {
         states: unit.spine,
         labels: stageLabels(taxonomy),
         still: unit.state === "running"
       }, "s"),
-      badge === "" ? null : /* @__PURE__ */ jsx55("span", {
+      badge === "" ? null : /* @__PURE__ */ jsx57("span", {
         className: "fc2-urow-badge",
         "data-tone": unit.tone ?? undefined,
         title: line || undefined,
         children: badge
       }, "b"),
-      unit.change ? /* @__PURE__ */ jsx55(ChangeRef, {
+      unit.change ? /* @__PURE__ */ jsx57(ChangeRef, {
         ctx,
         change: unit.change,
         title: unit.title
       }, "c") : null,
-      /* @__PURE__ */ jsx55(MergedOn, {
+      /* @__PURE__ */ jsx57(MergedOn, {
         ms: unit.change?.merged_ms
       }, "d")
     ]
@@ -14166,14 +15000,14 @@ function UnitRow2(p) {
   const bodyId = domId2("ub", p.workstream, key);
   const shown = inInspector(route, p.workstream, key);
   const live = p.open ? servedUnit(p.detail.data, key) : undefined;
-  return /* @__PURE__ */ jsxs48("li", {
+  return /* @__PURE__ */ jsxs50("li", {
     className: "fc2-u",
     "data-unit": key,
     "data-state": p.unit.state,
     "data-activity": p.unit.activity,
     "data-open": p.open ? "true" : "false",
     children: [
-      /* @__PURE__ */ jsxs48("button", {
+      /* @__PURE__ */ jsxs50("button", {
         ref,
         type: "button",
         className: "fc2-urow",
@@ -14185,33 +15019,33 @@ function UnitRow2(p) {
         onClick: () => p.onOpen(!p.open),
         children: [
           CHEVRON4,
-          /* @__PURE__ */ jsxs48("span", {
+          /* @__PURE__ */ jsxs50("span", {
             className: "fc2-urow-title",
             children: [
-              isComplete(p.unit) ? /* @__PURE__ */ jsx55(StateGlyph, {
+              isComplete(p.unit) ? /* @__PURE__ */ jsx57(StateGlyph, {
                 state: "pass",
                 label: "Completed"
               }, "d") : null,
               p.unit.title
             ]
           }, "t"),
-          /* @__PURE__ */ jsx55(RightSlot, {
+          /* @__PURE__ */ jsx57(RightSlot, {
             unit: p.unit
           }, "r")
         ]
       }, "row"),
-      /* @__PURE__ */ jsx55(Line2, {
+      /* @__PURE__ */ jsx57(Line2, {
         ctx: p.ctx,
         unit: p.unit,
         taxonomy: p.taxonomy
       }, "l2"),
-      p.open ? /* @__PURE__ */ jsx55(ScreenState, {
+      p.open ? /* @__PURE__ */ jsx57(ScreenState, {
         query: p.detail,
         paused: p.paused,
-        children: () => live === undefined ? /* @__PURE__ */ jsx55("p", {
+        children: () => live === undefined ? /* @__PURE__ */ jsx57("p", {
           className: "fc2-rail-calm",
           children: "That unit is not in this workstream."
-        }) : /* @__PURE__ */ jsx55(UnitSpine, {
+        }) : /* @__PURE__ */ jsx57(UnitSpine, {
           ctx: p.ctx,
           workstream: p.workstream,
           unit: live,
@@ -14227,40 +15061,41 @@ function UnitRow2(p) {
 }
 
 // src/desktop/views/rail/RailWorkstream.tsx
-import { jsx as jsx56, jsxs as jsxs49 } from "react/jsx-runtime";
-var CHEVRON5 = /* @__PURE__ */ jsx56("svg", {
+import { jsx as jsx58, jsxs as jsxs51 } from "react/jsx-runtime";
+var CHEVRON5 = /* @__PURE__ */ jsx58("svg", {
   className: "fc2-chev",
   viewBox: "0 0 16 16",
   "aria-hidden": "true",
   focusable: "false",
-  children: /* @__PURE__ */ jsx56("path", {
+  children: /* @__PURE__ */ jsx58("path", {
     d: "m6 3.5 4.5 4.5L6 12.5"
   })
 });
 var unitOpen = (open, workstream, u) => open.isOpen(unitId(workstream, u.key), ...unitOpenRule(u));
 var isRunning = (ws) => ws.running_count > 0 || ws.units.some((u) => u.state === "running") || framingRunning(ws);
+var statusGlyph = (ws, open) => pausedGlyph(ws.paused) ?? TONE_GLYPH[ws.tone] ?? (!open && isRunning(ws) ? "spin" : null);
 function Meta({ ws, open }) {
   const total = ws.planned_units ?? ws.units.length;
   const reason = typeof ws.status_reason === "string" && ws.status_reason.trim() !== "" ? ws.status_reason : null;
-  const glyph = TONE_GLYPH[ws.tone] ?? (!open && isRunning(ws) ? "spin" : null);
-  return /* @__PURE__ */ jsxs49("div", {
+  const glyph = statusGlyph(ws, open);
+  return /* @__PURE__ */ jsxs51("div", {
     className: "fc2-rws-meta",
     children: [
-      /* @__PURE__ */ jsx56(Badge, {
+      /* @__PURE__ */ jsx58(Badge, {
         tone: ws.tone,
         glyph,
         children: reason === null ? ws.status_label : `${ws.status_label} · ${reason}`
       }, "s"),
-      ws.mode === "quick" ? /* @__PURE__ */ jsx56("span", {
+      ws.mode === "quick" ? /* @__PURE__ */ jsx58("span", {
         className: "fc2-rws-mode",
         children: "· Quick"
       }, "q") : null,
-      total === 0 ? null : /* @__PURE__ */ jsxs49("span", {
+      total === 0 ? null : /* @__PURE__ */ jsxs51("span", {
         className: "fc2-rws-count",
         "aria-label": `${ws.done_units} of ${total} units done`,
         children: [
           "Units ",
-          /* @__PURE__ */ jsx56("b", {
+          /* @__PURE__ */ jsx58("b", {
             children: `${ws.done_units}/${total}`
           })
         ]
@@ -14269,12 +15104,12 @@ function Meta({ ws, open }) {
   });
 }
 function Units({ ctx, ws, items, taxonomy, open, detail, paused, shown }) {
-  return /* @__PURE__ */ jsx56("ul", {
+  return /* @__PURE__ */ jsx58("ul", {
     className: "fc2-rws-units",
     children: ws.units.map((u) => {
       const id = unitId(ws.workstream, u.key);
       const [status, fallback] = unitOpenRule(u);
-      return /* @__PURE__ */ jsx56(UnitRow2, {
+      return /* @__PURE__ */ jsx58(UnitRow2, {
         ctx,
         workstream: ws.workstream,
         unit: u,
@@ -14295,10 +15130,10 @@ function Body2(p) {
   const [framing, setFraming] = useState(null);
   const anyOpen = framing !== null || p.ws.units.some((u) => unitOpen(p.open, p.ws.workstream, u));
   const { query, paused } = useWorkstreamDetail2(p.ctx, p.ws.workstream, anyOpen);
-  return /* @__PURE__ */ jsxs49("div", {
+  return /* @__PURE__ */ jsxs51("div", {
     className: "fc2-rws-body",
     children: [
-      /* @__PURE__ */ jsx56(FramingRows, {
+      /* @__PURE__ */ jsx58(FramingRows, {
         ws: p.ws,
         items: p.items,
         taxonomy: p.taxonomy,
@@ -14306,15 +15141,15 @@ function Body2(p) {
         open: framing,
         onOpen: setFraming
       }, "r"),
-      p.ws.units.length > 0 ? /* @__PURE__ */ jsx56(Units, {
+      p.ws.units.length > 0 ? /* @__PURE__ */ jsx58(Units, {
         ...p,
         detail: query,
         paused
-      }, "u") : framingRunning(p.ws) ? null : /* @__PURE__ */ jsx56("p", {
+      }, "u") : framingRunning(p.ws) ? null : /* @__PURE__ */ jsx58("p", {
         className: "fc2-rws-sum",
         children: noUnitsCopy(p.ws.framing)
       }, "e"),
-      /* @__PURE__ */ jsx56(WorkstreamDecisions, {
+      /* @__PURE__ */ jsx58(WorkstreamDecisions, {
         ctx: p.ctx,
         workstream: p.ws.workstream,
         count: p.ws.human_decision_count,
@@ -14327,20 +15162,20 @@ function RailWorkstream(p) {
   const [status, fallback] = workstreamOpenRule(p.ws);
   const open = p.open.isOpen(p.ws.workstream, status, fallback);
   const setOpen = (next) => p.open.set(p.ws.workstream, status, fallback, next);
-  return /* @__PURE__ */ jsxs49("section", {
+  return /* @__PURE__ */ jsxs51("section", {
     className: "fc2-rws",
     "data-ws": p.ws.workstream,
     "data-status": p.ws.status,
     children: [
-      /* @__PURE__ */ jsxs49("div", {
+      /* @__PURE__ */ jsxs51("div", {
         className: "fc2-rws-cap",
         children: [
-          /* @__PURE__ */ jsxs49("div", {
+          /* @__PURE__ */ jsxs51("div", {
             className: "fc2-rws-head",
             children: [
-              /* @__PURE__ */ jsx56("h3", {
+              /* @__PURE__ */ jsx58("h3", {
                 className: "fc2-rws-title",
-                children: /* @__PURE__ */ jsxs49("button", {
+                children: /* @__PURE__ */ jsxs51("button", {
                   type: "button",
                   className: "fc2-rws-toggle",
                   "data-action": "toggle-ws",
@@ -14348,26 +15183,26 @@ function RailWorkstream(p) {
                   onClick: () => setOpen(!open),
                   children: [
                     CHEVRON5,
-                    /* @__PURE__ */ jsx56("span", {
+                    /* @__PURE__ */ jsx58("span", {
                       className: "fc2-rws-name",
                       children: p.ws.title
                     }, "t")
                   ]
                 })
               }, "t"),
-              /* @__PURE__ */ jsx56(WorkstreamMenu, {
+              /* @__PURE__ */ jsx58(WorkstreamMenu, {
                 ctx: p.ctx,
                 ws: p.ws
               }, "m")
             ]
           }, "h"),
-          /* @__PURE__ */ jsx56(Meta, {
+          /* @__PURE__ */ jsx58(Meta, {
             ws: p.ws,
             open
           }, "s")
         ]
       }, "c"),
-      open ? /* @__PURE__ */ jsx56(Body2, {
+      open ? /* @__PURE__ */ jsx58(Body2, {
         ...p
       }, "b") : null
     ]
@@ -14375,7 +15210,7 @@ function RailWorkstream(p) {
 }
 
 // src/desktop/views/rail/RailPane.tsx
-import { jsx as jsx57, jsxs as jsxs50 } from "react/jsx-runtime";
+import { jsx as jsx59, jsxs as jsxs52 } from "react/jsx-runtime";
 var OPEN_MAX = 24;
 var RAIL_REQUIRES = ["v2_workstreams", "v2_inbox"];
 var FILTERS = ["active", "all"];
@@ -14436,7 +15271,7 @@ function useAbsentReveal(focus, query) {
 var activeCount = (counts) => [...ACTIVE_STATUSES].reduce((n, s) => n + (counts[s] ?? 0), 0);
 function Workstreams({ ctx, scope, filter, data, taxonomy, items, open, shown }) {
   const list = data.workstreams.filter((ws) => filter === "all" || ACTIVE_STATUSES.has(ws.status) || ws.workstream === shown?.workstream);
-  const section = (ws) => /* @__PURE__ */ jsx57(RailWorkstream, {
+  const section = (ws) => /* @__PURE__ */ jsx59(RailWorkstream, {
     ctx,
     ws,
     items,
@@ -14444,18 +15279,18 @@ function Workstreams({ ctx, scope, filter, data, taxonomy, items, open, shown })
     open,
     shown
   }, ws.workstream);
-  const group = (label, rows) => rows.length === 0 ? [] : [/* @__PURE__ */ jsx57("h4", {
+  const group = (label, rows) => rows.length === 0 ? [] : [/* @__PURE__ */ jsx59("h4", {
     className: "fc2-rail-group",
     children: label
   }, label), ...rows.map(section)];
   const body = scope === "global" && isMarked(list) ? [...group("In this chat", list.filter((w) => w.in_session === true)), ...group("Other chats", list.filter((w) => w.in_session !== true))] : list.map(section);
   return [
-    list.length === 0 ? /* @__PURE__ */ jsx57("p", {
+    list.length === 0 ? /* @__PURE__ */ jsx59("p", {
       className: "fc2-rail-calm",
       children: `Nothing is moving ${WHERE[scope]}. Describe a goal in chat to start a workstream.`
     }, "none") : null,
     ...body,
-    data.has_more ? /* @__PURE__ */ jsx57(NavLink, {
+    data.has_more ? /* @__PURE__ */ jsx59(NavLink, {
       className: "fc2-nav-link fc2-rail-more",
       href: pageHref({ tab: "work" }),
       children: "View all in dashboard"
@@ -14482,7 +15317,7 @@ function Cockpit({ box, reveal, absent, onRevealed, onOtherChats, ...list }) {
   const open = usePersistedSet(list.ctx, "rail.items", OPEN_MAX);
   const lanes = usePersistedSet(list.ctx, "rail.lanes", 2);
   const outside = list.scope === "session" ? box.summary.outside_need_you_count ?? null : null;
-  const stack = /* @__PURE__ */ jsx57(NeedsStack, {
+  const stack = /* @__PURE__ */ jsx59(NeedsStack, {
     ctx: list.ctx,
     items: inLane(box.items, "needs_you"),
     scope: list.scope,
@@ -14496,19 +15331,19 @@ function Cockpit({ box, reveal, absent, onRevealed, onOtherChats, ...list }) {
     open
   }, "needs");
   if (list.data.total_count === 0 && box.items.length === 0) {
-    return /* @__PURE__ */ jsxs50("div", {
+    return /* @__PURE__ */ jsxs52("div", {
       className: "fc2-rail-list",
       children: [
         stack,
-        /* @__PURE__ */ jsxs50("div", {
+        /* @__PURE__ */ jsxs52("div", {
           className: "fc2-rail-empty",
           "data-note": "idle",
           children: [
-            /* @__PURE__ */ jsx57("h3", {
+            /* @__PURE__ */ jsx59("h3", {
               className: "fc2-calm-title",
               children: list.scope === "session" ? "No workstreams in this chat yet" : "No workstreams yet"
             }, "h"),
-            /* @__PURE__ */ jsx57("p", {
+            /* @__PURE__ */ jsx59("p", {
               className: "fc2-help",
               children: "Describe a goal in chat to start one. Gates that need you appear here and on the Beacon."
             }, "p")
@@ -14517,11 +15352,11 @@ function Cockpit({ box, reveal, absent, onRevealed, onOtherChats, ...list }) {
       ]
     });
   }
-  return /* @__PURE__ */ jsxs50("div", {
+  return /* @__PURE__ */ jsxs52("div", {
     className: "fc2-rail-list",
     children: [
       stack,
-      /* @__PURE__ */ jsx57(BeingHandled, {
+      /* @__PURE__ */ jsx59(BeingHandled, {
         ctx: list.ctx,
         items: inLane(box.items, "handled"),
         taxonomy: list.taxonomy,
@@ -14529,7 +15364,7 @@ function Cockpit({ box, reveal, absent, onRevealed, onOtherChats, ...list }) {
         open,
         lanes
       }, "handled"),
-      /* @__PURE__ */ jsx57(Maintenance, {
+      /* @__PURE__ */ jsx59(Maintenance, {
         ctx: list.ctx,
         items: inLane(box.items, "maintenance"),
         taxonomy: list.taxonomy,
@@ -14537,7 +15372,7 @@ function Cockpit({ box, reveal, absent, onRevealed, onOtherChats, ...list }) {
         open,
         lanes
       }, "maintenance"),
-      /* @__PURE__ */ jsx57(Workstreams, {
+      /* @__PURE__ */ jsx59(Workstreams, {
         ...list,
         items: box.items,
         open: units.open,
@@ -14596,46 +15431,46 @@ function ScopedRail({ ctx, focused }) {
   const pinHead = usePinnedHeight("--fc2-head-h");
   const missing = railMissing(status.data, ws.query, inbox.query);
   if (missing.length > 0)
-    return /* @__PURE__ */ jsx57(CapabilityNotice, {
+    return /* @__PURE__ */ jsx59(CapabilityNotice, {
       surface: "The Factonio rail",
       missing
     });
   return [
-    /* @__PURE__ */ jsxs50("header", {
+    /* @__PURE__ */ jsxs52("header", {
       ref: pinHead,
       className: "fc2-rail-head",
       children: [
-        /* @__PURE__ */ jsx57(Seg, {
+        /* @__PURE__ */ jsx59(Seg, {
           label: "Workstreams shown",
           options: filterOptions(ws.query.data),
           value: filter,
           onChange: setFilter
         }, "f"),
-        /* @__PURE__ */ jsx57("div", {
+        /* @__PURE__ */ jsx59("div", {
           className: "fc2-rail-scope",
-          children: /* @__PURE__ */ jsx57(Seg, {
+          children: /* @__PURE__ */ jsx59(Seg, {
             label: "Scope",
             options: scopeOptions(focused, session.query.data, status.data),
             value: scope,
             onChange: setScope
           })
         }, "s"),
-        /* @__PURE__ */ jsx57(NavLink, {
+        /* @__PURE__ */ jsx59(NavLink, {
           href: pageHref({}),
           children: "Dashboard"
         }, "a"),
-        focused === null ? /* @__PURE__ */ jsx57("p", {
+        focused === null ? /* @__PURE__ */ jsx59("p", {
           className: "fc2-rail-hint",
           children: "No chat is focused, so every chat is shown."
         }, "hint") : null
       ]
     }, "head"),
-    /* @__PURE__ */ jsx57(ScreenState, {
+    /* @__PURE__ */ jsx59(ScreenState, {
       query: ws.query,
       paused: ws.paused || inbox.paused,
-      children: (data) => /* @__PURE__ */ jsx57(ScreenState, {
+      children: (data) => /* @__PURE__ */ jsx59(ScreenState, {
         query: inbox.query,
-        children: (box) => /* @__PURE__ */ jsx57(Cockpit, {
+        children: (box) => /* @__PURE__ */ jsx59(Cockpit, {
           ctx,
           scope,
           filter,
@@ -14655,10 +15490,10 @@ function RailPane({ ctx }) {
   const session = useValue(focusedSessionAtom());
   const focused = typeof session === "string" && session.trim() !== "" ? session : null;
   const pinPane = usePinnedHeight("--fc2-rail-h", "inner");
-  return /* @__PURE__ */ jsx57("div", {
+  return /* @__PURE__ */ jsx59("div", {
     ref: pinPane,
     className: "fc2-root fc2-rail",
-    children: /* @__PURE__ */ jsx57(ScopedRail, {
+    children: /* @__PURE__ */ jsx59(ScopedRail, {
       ctx,
       focused
     })
@@ -14666,33 +15501,33 @@ function RailPane({ ctx }) {
 }
 
 // src/desktop/views/settings/SettingsPage.tsx
-import { jsx as jsx58, jsxs as jsxs51 } from "react/jsx-runtime";
+import { jsx as jsx60, jsxs as jsxs53 } from "react/jsx-runtime";
 function SettingsPage({ ctx }) {
   const { status } = useStatusQuery(ctx);
-  return /* @__PURE__ */ jsx58("div", {
+  return /* @__PURE__ */ jsx60("div", {
     className: "fc2-root fc2-settings",
-    children: /* @__PURE__ */ jsxs51("div", {
+    children: /* @__PURE__ */ jsxs53("div", {
       className: "fc2-repos-tab",
       "data-section": "policy",
       children: [
-        /* @__PURE__ */ jsxs51("div", {
+        /* @__PURE__ */ jsxs53("div", {
           className: "fc2-repos-nav",
           children: [
-            /* @__PURE__ */ jsx58("h2", {
+            /* @__PURE__ */ jsx60("h2", {
               className: "fc2-view-title",
               children: "Factory policy & Doctor"
             }, "t"),
-            /* @__PURE__ */ jsx58(NavLink, {
+            /* @__PURE__ */ jsx60(NavLink, {
               href: pageHref({ tab: "settings" }),
               children: "Repositories"
             }, "repos")
           ]
         }, "nav"),
-        /* @__PURE__ */ jsx58(CapabilityGate, {
+        /* @__PURE__ */ jsx60(CapabilityGate, {
           status,
           requires: ["v2_policy"],
           surface: "Factory policy & Doctor",
-          children: () => /* @__PURE__ */ jsx58(PolicySection, {
+          children: () => /* @__PURE__ */ jsx60(PolicySection, {
             ctx
           })
         }, "policy")
@@ -14702,7 +15537,7 @@ function SettingsPage({ ctx }) {
 }
 
 // src/desktop/index.tsx
-import { jsx as jsx59 } from "react/jsx-runtime";
+import { jsx as jsx61 } from "react/jsx-runtime";
 function injectStyles(ctx) {
   const style = document.createElement("style");
   style.textContent = STYLES;
@@ -14715,7 +15550,7 @@ function pageContributions(ctx) {
       id: "page",
       area: ROUTES_AREA,
       data: { path: ROUTE_PATH },
-      render: () => /* @__PURE__ */ jsx59(FactonioPage, {
+      render: () => /* @__PURE__ */ jsx61(FactonioPage, {
         ctx
       })
     },
@@ -14760,7 +15595,7 @@ function sidebarContributions(ctx) {
         hideOnly: true,
         dock: { pane: "files", pos: "center", enforce: true }
       },
-      render: () => /* @__PURE__ */ jsx59(RailPane, {
+      render: () => /* @__PURE__ */ jsx61(RailPane, {
         ctx
       })
     },
@@ -14768,14 +15603,14 @@ function sidebarContributions(ctx) {
       id: "status-pill",
       area: STATUSBAR_AREAS.right,
       order: 72,
-      render: () => /* @__PURE__ */ jsx59(Beacon, {
+      render: () => /* @__PURE__ */ jsx61(Beacon, {
         ctx
       })
     },
     {
       id: "your-turn",
       area: TRANSCRIPT_DIRECTIVE_AREA,
-      data: { name: "your-turn", render: (props) => /* @__PURE__ */ jsx59(YourTurnCard, {
+      data: { name: "your-turn", render: (props) => /* @__PURE__ */ jsx61(YourTurnCard, {
         ...props,
         ctx
       }) }
@@ -14792,7 +15627,7 @@ var desktop_default = {
       id: "settings",
       title: "Factonio",
       icon: "circuit-board",
-      render: () => /* @__PURE__ */ jsx59(SettingsPage, {
+      render: () => /* @__PURE__ */ jsx61(SettingsPage, {
         ctx
       })
     });

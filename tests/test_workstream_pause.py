@@ -1430,7 +1430,7 @@ class TestOwnerOnlyAndCli(unittest.TestCase):
             decision = A.pause_workstream(WS)["decision_id"]
             st = workstream_status(workstream=WS)
             self.assertEqual((st["paused"], st["pause"]["decision_id"], st["pause"]["held"]), (True, decision, [queued]))
-            self.assertEqual(st["pause"]["review_href"], f"/v2/workstreams/{WS}")
+            self.assertEqual(st["pause"]["review_href"], f"/factonio?tab=ledger&workstream={WS}")
             self.assertEqual(len(_rows("pause_workstream")), 1)
 
     def test_status_text_ordinary_then_paused(self):

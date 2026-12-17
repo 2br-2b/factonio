@@ -250,7 +250,7 @@ class TestPausedReadModels(unittest.TestCase):
             self.assertEqual(set(pause), SUMMARY_KEYS)
             self.assertEqual((pause["decision_id"], pause["actor"], pause["held"], pause["running"],
                               pause["forge_operations"], pause["pending_decisions"], pause["review_href"]),
-                             (decision, "human", [card], [], [], 0, f"/v2/workstreams/{WS}"))
+                             (decision, "human", [card], [], [], 0, f"/factonio?tab=ledger&workstream={WS}"))
             self.assertIn("Hold for review", pause["why"])
             self.assertIsInstance(pause["paused_at_ms"], int)
             self.assertNotIn("pause", listed)
@@ -260,6 +260,10 @@ class TestPausedReadModels(unittest.TestCase):
             after_list, after_detail = _listed(client), _detail(client)
             self.assertEqual((after_list["paused"], after_list["status_label"], after_detail["pause"]),
                              (False, before["status_label"], None))
+
+    def test_review_href_is_the_desktop_ledger_route_encoded(self):
+        from factonio.verification.pause import review_href
+        self.assertEqual(review_href("a b&c/d"), "/factonio?tab=ledger&workstream=a+b%26c%2Fd")
 
     def test_unknown_state_is_null_and_never_fails_the_list(self):
         from hermes_cli import kanban_db as kb

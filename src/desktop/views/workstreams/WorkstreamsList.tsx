@@ -2,7 +2,7 @@ import type { PluginContext } from '@hermes/plugin-sdk'
 import type { ChangeEvent } from 'react'
 import { useStatusQuery } from '../../api/live'
 import { getWorkstreams, taxonomyLabel } from '../../api/v2'
-import { Badge } from '../../components/Badge'
+import { Badge, pausedGlyph } from '../../components/Badge'
 import { CapabilityGate } from '../../components/Capability'
 import { ScreenState } from '../../components/ScreenState'
 import { Seg } from '../../components/Seg'
@@ -34,7 +34,7 @@ function WorkstreamCard({ ctx, w, labels, go, current }: { ctx: PluginContext; w
       <h3 key="t" className="fc2-ws-title">
         <button type="button" className="fc2-link" data-action="open-ws" onClick={() => go({ ws: w.workstream, unit: null, stage: null })}>{w.title}</button>
       </h3>
-      <Badge key="b" tone={w.tone}>{w.status_label}</Badge>
+      <Badge key="b" tone={w.tone} glyph={pausedGlyph(w.paused)}>{w.status_label}</Badge>
       <span key="m" className="fc2-ws-meta">{[w.repo ?? 'No repository', unitsLine(w)].join(' · ')}</span>
       <WorkstreamMenu key="menu" ctx={ctx} ws={w} inWorkstreams />
     </header>

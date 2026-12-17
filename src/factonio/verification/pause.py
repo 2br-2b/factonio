@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
+from urllib.parse import urlencode
 
 from ..foundation.validators import is_full_sha
 from .panel_parts.stamps import BEHAVIOR_TASK_KEYS, CODE_TASK_KEYS, classify_phase, has_pr_metadata, parse_json_list
@@ -522,3 +523,8 @@ __all__ = [
     "pause_state", "pending_step", "counted", "recorded_head", "resume_plan", "resumed_pause_id", "round_card_ids",
     "round_lane_ids", "verification_key",
 ]
+
+
+def review_href(workstream: str) -> str:
+    """The Desktop route of a Workstream's full review: its Ledger, filtered to the Workstream."""
+    return "/factonio?" + urlencode({"tab": "ledger", "workstream": workstream})

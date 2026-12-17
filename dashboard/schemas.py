@@ -831,7 +831,8 @@ class PauseForgeOperationV2(_Wire): card_id: Optional[str]; kind: str; url: Opti
 
 
 class WorkstreamPauseV2(_Wire):
-    """The served pause summary of a paused workstream (`review_href`: its full review)."""
+    """The served pause summary of a paused workstream (`review_href`: the Desktop route of its full review, its
+    Workstream-filtered Ledger)."""
 
     decision_id: str; paused_at_ms: int = Field(ge=0); actor: Optional[str]; why: Optional[str]
     running: list[PauseRunningV2]; held: list[str]

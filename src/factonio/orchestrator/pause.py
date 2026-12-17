@@ -72,6 +72,7 @@ from ..verification.pause import (
     pause_refusal,
     released_pauses,
     resumed_pause_id,
+    review_href,
     settled_state,
 )
 from .pause_owner import listed_holds
@@ -568,7 +569,7 @@ def governed_pause_snapshot(workstream: str, *, board: Optional[str] = None
             forge = forge_rows(workstream, str(row["id"]))  # read now: a send reported after the pause is listed too
     return {"decision_id": row["id"], "paused_at_ms": int(parse_iso(str(row["ts"])).timestamp() * 1000),
             "actor": row.get("actor"), "why": row.get("why"), "running": running, "held": held,
-            "forge_operations": forge, "review_href": f"/v2/workstreams/{workstream}"}, governing
+            "forge_operations": forge, "review_href": review_href(workstream)}, governing
 
 
 def listed_states(workstreams: Sequence[str], *, board: Optional[str] = None) -> dict[str, Optional[bool]]:

@@ -1,7 +1,7 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import type { Disclosure } from '../../api/host'
 import { useState } from '../../api/runtime'
-import { Badge, TONE_GLYPH } from '../../components/Badge'
+import { Badge, TONE_GLYPH, pausedGlyph } from '../../components/Badge'
 import type { InboxItemV2, TaxonomyResponse, UnitSummaryV2, WorkstreamDetailResponse, WorkstreamSummaryV2 } from '../../types/api.generated'
 import type { ScreenQuery } from '../../components/ScreenState'
 import { WorkstreamDecisions } from './Decisions'
@@ -35,12 +35,15 @@ const isRunning = (ws: WorkstreamSummaryV2) => ws.running_count > 0 || ws.units.
 
 /** The row under the title, open or collapsed: the served status (its tone glyph in the gutter under the chevron) and
  * served reason, `· Quick` for a served Quick workstream, then `Units x/y` done at its end (omitted with no units). A
- * collapsed workstream with running work and no tone glyph shows the one stock spinner there; open, its running phase
+ * collapsed workstream with running work and no tone glyph shows the one stock spinner there (a served paused one the
+ * two-bar glyph instead); open, its running phase
  * or unit carries it. */
+const statusGlyph = (ws: WorkstreamSummaryV2, open: boolean) => pausedGlyph(ws.paused) ?? TONE_GLYPH[ws.tone] ?? (!open && isRunning(ws) ? 'spin' : null)
+
 function Meta({ ws, open }: { ws: WorkstreamSummaryV2; open: boolean }) {
   const total = ws.planned_units ?? ws.units.length
   const reason = typeof ws.status_reason === 'string' && ws.status_reason.trim() !== '' ? ws.status_reason : null
-  const glyph = TONE_GLYPH[ws.tone] ?? (!open && isRunning(ws) ? 'spin' : null)
+  const glyph = statusGlyph(ws, open)
   return <div className="fc2-rws-meta">
     <Badge key="s" tone={ws.tone} glyph={glyph}>{reason === null ? ws.status_label : `${ws.status_label} \u00b7 ${reason}`}</Badge>
     {ws.mode === 'quick' ? <span key="q" className="fc2-rws-mode">{'\u00b7 Quick'}</span> : null}

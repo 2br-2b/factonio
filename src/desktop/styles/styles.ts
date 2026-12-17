@@ -938,6 +938,41 @@ ${IDLE}::after {
 .fc2-yt-items { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--fc2-line); padding-top: 6px; }
 .fc2-yt .fc2-state { padding: 8px 0 0; text-align: left; }
 
+/* == fc2:pause == Pause and resume of a workstream: the confirmation and outcome boxes reuse .fc2-act.fc2-confirm.fc2-rws-confirm. */
+.fc2-rws-confirm > .fc2-act-row { align-items: center; }
+.fc2-rws-confirm > .fc2-kv { align-self: stretch; grid-template-columns: minmax(0, max-content) max-content; color: var(--fc2-fg-1); }
+.fc2-rws-confirm > .fc2-kv dd { color: var(--fc2-fg-0); font-variant-numeric: tabular-nums; }
+/* Lists inside an outcome or a result (out-of-date reasons, next steps). */
+.fc2-pause-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0 0 0 16px; color: var(--fc2-fg-1); overflow-wrap: anywhere; }
+/* Dashboard: the pause summary and the resume result, under the Workstream header, above the owner action block. */
+.fc2-pause { display: flex; flex-direction: column; gap: 12px; margin: 0 0 12px; padding: 12px 16px; border: 1px solid var(--fc2-line-2); border-radius: var(--fc2-r3); background: var(--fc2-bg-1); font-size: var(--fc2-t13); }
+.fc2-pause > p { margin: 0; text-wrap: pretty; }
+/* Short helper lines break evenly, so no line ends in one stray word. */
+.fc2-pause .fc2-help, .fc2-pause-reason { text-wrap: balance; }
+/* The full review link closes the box; the rule keeps it from reading as part of the last group. */
+.fc2-pause-foot { display: flex; padding-top: 10px; border-top: 1px solid var(--fc2-line); }
+.fc2-pause-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.fc2-pause-head > .fc2-btn { margin-left: auto; }
+.fc2-pause > .fc2-rws-confirm { margin: 0; font-size: var(--fc2-t13); line-height: 20px; }
+/* The pause confirmation alone (nothing is paused yet): its own box is the frame. */
+.fc2-pause[data-state="confirm"] { padding: 0; border: 0; background: none; }
+.fc2-pause[data-state="confirm"] > .fc2-rws-confirm { padding: 12px 16px; border-radius: var(--fc2-r3); }
+.fc2-pause-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; }
+.fc2-pause-groups > * { min-width: 0; }
+.fc2-pause .fc2-card { align-items: baseline; }
+.fc2-pause .fc2-card-title { flex: 1 1 160px; overflow-wrap: anywhere; }
+.fc2-pause-reason { flex: 1 1 100%; color: var(--fc2-fg-1); font-size: var(--fc2-t12); line-height: 16px; }
+/* A running card's branch and commit always sit on their own line under the title, at every width. */
+.fc2-pause-ref { flex: 1 1 100%; overflow-wrap: anywhere; }
+/* Dashboard header: Pause sits at the end of the line, beside the menu. */
+.fc2-insp-meta > [data-action="pause"] { margin-left: auto; }
+.fc2-insp-meta > [data-action="pause"] + .fc2-rws-menu-wrap { margin-left: 0; }
+/* The unit page's one-line pointer to the pause summary: the existing .fc2-note with an inline link. */
+.fc2-note[data-note="paused"] { margin: 0 0 12px; }
+.fc2-note[data-note="paused"] .fc2-link { display: inline; min-height: 0; margin-left: 4px; }
+@container (max-width: 640px) { .fc2-pause-groups { grid-template-columns: minmax(0, 1fr); } }
+@media (forced-colors: active) { .fc2-pause { border-color: CanvasText; } }
+
 /* == fc2:a11y == */
 @media (forced-colors: active) {
   .fc2-page, .fc2-beacon-wrap, .fc2-root { --fc2-ok: CanvasText; --fc2-bad: CanvasText; --fc2-warn: CanvasText; --fc2-info: CanvasText; --fc2-muted: CanvasText; --fc2-focus: Highlight; }

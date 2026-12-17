@@ -821,3 +821,202 @@ function must0<T>(xs: readonly T[]): T {
   if (x === undefined) throw new Error('empty')
   return x
 }
+
+describe('Workstream view: pause and resume (served `paused` and `pause`)', () => {
+  const PAUSE_CAPS = [...CAPS, 'workstream_pause', 'workstream_resume']
+  const TAX = { ...TAXONOMY, decision_types: [{ code: 'publish_change', label: 'Change published' }], card_phases: [{ code: 'verify-code', label: 'Code Check' }] }
+  const PAUSE = {
+    decision_id: 'd_p1', paused_at_ms: NOW - 12 * 60_000, actor: 'tozes', why: null, pending_decisions: 2, review_href: `/factonio?tab=ledger&preset=flagged&workstream=${WS}`,
+    running: [{ card_id: 't_build2', phase: 'build', title: 'Build round 2', branch: 'feat/retry-budget', head_sha: '5b7d3f0123456789' }],
+    held: ['t_code1', 't_gone1', 't_gone2'],
+    forge_operations: [{ card_id: 't_build1', kind: 'publish_change', url: 'https://forge.example/acme/api/pull/42', head_sha: 'abcdef0123456789' },
+      { card_id: null, kind: 'push', url: null, head_sha: null }],
+  }
+  const PAUSED = { paused: true, status: 'waiting', status_label: 'Paused', tone: 'muted', pause: PAUSE }
+  const RUNNING = { paused: false, pause: null }
+  const envP = (over: Rec, caps: string[] = PAUSE_CAPS) => {
+    const detail = { current: detailOf(over) }
+    v2Env({ workstream: () => ok(detail.current), trail: ok(TRAIL), inbox: ok(INBOX), taxonomy: ok(TAX), workstreams: ok(listOf([summary(WS, over)])) }, caps)
+    return detail
+  }
+  /** Answers only the pause / resume POSTs (the Inspector's own POST /v2/refresh gets `{}`). */
+  const owner = (fn: () => unknown) => (path: string) => (/\/(pause|resume)$/.test(path) ? fn() : {})
+  const ownerPosts = (m: Mounted) => m.posts().filter(r => /\/(pause|resume)$/.test(r.path))
+  const head = (m: Mounted) => get(at(m, INSPECT), hasCls('fc2-insp-head'))
+  const act = (tree: unknown, action: string) => find(tree, byAttr('data-action', action))
+  const summaryOf = (tree: unknown) => get(tree, byAttr('data-state', 'paused'), 'pause summary')
+  const RESUMED = { ok: true, workstream: WS, paused: false, already_resumed: false, resume_incomplete: false, decision_id: 'd_r1',
+    released: ['t_code1', 't_gone1'], unblocked: [], invalidated: [{ card_id: 't_build1', reason: 'The branch head moved from abcdef0 to 9f8e7d6.' }],
+    started: [{ card_id: 't_new', phase: 'verify-code' }], incomplete: [], pending_decisions: 2, next_steps: ['Land change 42 when its checks pass.'], warnings: [] }
+
+  test('running: the header offers Pause before the menu, the menu Pause above Archive; nothing with paused null or without capabilities', () => {
+    envP(RUNNING)
+    const m = mountArea('page')
+    const meta = get(head(m), hasCls('fc2-insp-meta'))
+    expect(findAll(meta, n => typeof n.props['data-action'] === 'string').map(h => h.node.props['data-action'])).toEqual(['pause', 'ws-menu'])
+    fire(act(head(m), 'ws-menu'))
+    expect(findAll(head(m), byAttr('role', 'menuitem')).map(h => normText(h.node))).toEqual(['Pause', 'Archive'])
+    expect(find(at(m, INSPECT), hasCls('fc2-pause'))).toBeNull()
+    for (const [over, caps] of [[{ paused: null, pause: null }, PAUSE_CAPS], [RUNNING, CAPS]] as const) {
+      envP(over, caps)
+      const n = mountArea('page')
+      fire(act(head(n), 'ws-menu'))
+      expect([act(head(n), 'pause'), findAll(head(n), byAttr('role', 'menuitem')).map(h => normText(h.node))]).toEqual([null, ['Archive']])
+    }
+  })
+
+  test('Pause from the header: the confirmation under the header hides the button; Cancel returns focus; confirm posts, refetches and focuses the summary', async () => {
+    const detail = envP(RUNNING)
+    const m = mountArea('page', { rest: owner(async () => { detail.current = detailOf(PAUSED); return { ok: true } }) })
+    fire(act(head(m), 'pause'))
+    let tree = at(m, INSPECT)
+    const box = get(tree, byAttr('data-state', 'confirm'))
+    expect([act(head(m), 'pause'), get(box, byAttr('role', 'group')).props['aria-label'], m.focusLog.at(-1)]).toEqual([null, `Pause Title of ${WS}`, 'Pause'])
+    fire(act(tree, 'cancel-pause'))
+    tree = at(m, INSPECT)
+    expect([find(tree, byAttr('data-state', 'confirm')), act(head(m), 'pause') === null, m.focusLog.at(-1), ownerPosts(m)]).toEqual([null, false, 'Pause', []])
+    // The menu's Pause opens the same confirmation; Escape hands focus back to the menu button.
+    fire(act(head(m), 'ws-menu'))
+    fire(act(head(m), 'ws-pause'))
+    tree = at(m, INSPECT)
+    keydown(get(get(tree, byAttr('data-state', 'confirm')), byAttr('role', 'group')), 'Escape')
+    tree = at(m, INSPECT)
+    expect([find(tree, byAttr('data-state', 'confirm')), m.focusLog.at(-1)]).toEqual([null, `Actions for Title of ${WS}`])
+    fire(act(head(m), 'pause'))
+    fire(act(at(m, INSPECT), 'confirm-pause'))
+    await tick()
+    tree = at(m, INSPECT)
+    expect([ownerPosts(m), m.client.invalidated, env.notifications]).toEqual([[{ path: `/workstreams/${WS}/pause`, opts: { method: 'POST', body: { confirmed: true } } }], ['factonio/v2'], []])
+    expect([normText(get(summaryOf(tree), n => n.type === 'h3')), m.focusLog.at(-1), find(tree, byAttr('data-outcome', 'pause'))]).toEqual(['Paused', 'fc2-pause-h', null])
+  })
+
+  test('paused: the served summary with who and when, the four groups, the sent rows, the recall sentence and the full review link', () => {
+    envP(PAUSED)
+    const m = mountArea('page')
+    const tree = at(m, INSPECT)
+    const badge = get(head(m), hasCls('fc2-badge'))
+    expect([normText(badge), find(badge, n => n.type === 'svg') === null, act(head(m), 'pause')]).toEqual(['Paused', false, null])
+    const sum = summaryOf(tree)
+    expect([sum.type, sum.props['aria-labelledby'], normText(get(sum, hasCls('fc2-pause-head')))]).toEqual(['section', 'fc2-pause-h', 'Paused tozes · 12m ago Resume'])
+    expect(findAll(sum, n => n.type === 'h4').map(h => normText(h.node))).toEqual(['Still running · 1', 'Held · 3', 'Waiting for your decision · 2', 'Already sent to the forge · 2'])
+    const groups = findAll(sum, hasCls('fc2-stage-group')).map(h => normText(h.node))
+    expect(groups).toEqual([
+      'Still running · 1 Build round 2 feat/retry-budget @ 5b7d3f012345 Not stopped. Each one finishes on its own and keeps its commit.',
+      'Held · 3 [verify-code] t_code1 and 2 other cards Starts when you resume, if it still applies.',
+      'Waiting for your decision · 2 They are listed in Needs you. You can still approve a design, countersign or add a note; that starts nothing. Publishing and landing are refused while paused.',
+      'Already sent to the forge · 2 Change published [build] t_build1 abcdef012345 Open on the forge push Factonio cannot recall what was already sent.',
+    ])
+    expect(normText(sum)).toContain('No new card starts, and Factonio publishes and lands nothing, until you resume.')
+    expect(normText(sum)).not.toMatch(/t_gone|d_p1|forge_operations|pending_decisions/)
+    expect(findAll(sum, byAttr('data-action', 'open-forge')).length).toBe(1)
+    fire(act(sum, 'open-forge'))
+    const review = get(get(sum, hasCls('fc2-pause-foot')), n => n.type === 'a')
+    // Exactly the served route, filters included: the Desktop builds no review URL of its own.
+    expect([normText(review), review.props['href']]).toEqual(['Open the full review ↗', PAUSE.review_href])
+    // The menu offers Resume, not Pause.
+    fire(act(head(m), 'ws-menu'))
+    expect(findAll(head(m), byAttr('role', 'menuitem')).map(h => normText(h.node))).toEqual(['Resume', 'Archive'])
+  })
+
+  test('paused with nothing to report: every group stays and says so; an unread decision count shows no number', () => {
+    envP({ ...PAUSED, pause: { ...PAUSE, running: [], held: [], pending_decisions: 0, forge_operations: [] } })
+    const sum = summaryOf(at(mountArea('page'), INSPECT))
+    expect(findAll(sum, hasCls('fc2-stage-group')).map(h => normText(h.node))).toEqual(['Still running · 0 Nothing is running.', 'Held · 0 Nothing is held.',
+      'Waiting for your decision · 0 Nothing is waiting for you.', 'Already sent to the forge · 0 Nothing was sent to the forge before the pause.'])
+    envP({ ...PAUSED, pause: { ...PAUSE, held: ['t_gone1'], pending_decisions: null } })
+    const unread = summaryOf(at(mountArea('page'), INSPECT))
+    expect(findAll(unread, n => n.type === 'h4').map(h => normText(h.node)).slice(1, 3)).toEqual(['Held · 1', 'Waiting for your decision'])
+    expect(normText(get(unread, hasCls('fc2-cards')))).toContain('Build round 2')
+    expect(normText(findAll(unread, hasCls('fc2-stage-group'))[1]?.node)).toContain('1 card')
+  })
+
+  test('Resume from the summary: the confirmation inside it; the served result lists until Close; nothing approved', async () => {
+    const detail = envP(PAUSED)
+    const m = mountArea('page', { rest: owner(async () => { detail.current = detailOf({ ...RUNNING, status: 'needs_you' }); return RESUMED }) })
+    fire(act(summaryOf(at(m, INSPECT)), 'resume'))
+    let tree = at(m, INSPECT)
+    const sum = summaryOf(tree)
+    expect([act(sum, 'resume'), get(sum, byAttr('role', 'group')).props['aria-label'], m.focusLog.at(-1)]).toEqual([null, `Resume Title of ${WS}`, 'Resume'])
+    fire(act(tree, 'confirm-resume'))
+    await tick()
+    tree = at(m, INSPECT)
+    expect([ownerPosts(m).map(r => [r.path, r.opts?.body]), find(tree, byAttr('data-state', 'paused')), normText(get(head(m), hasCls('fc2-badge')))])
+      .toEqual([[[`/workstreams/${WS}/resume`, { confirmed: true }]], null, 'Needs you'])
+    const result = get(tree, byAttr('data-state', 'resumed'))
+    expect(result.props['role']).toBe('status')
+    expect(normText(result)).toBe('Resumed Close No approval was given. 2 decisions are still waiting in Needs you.'
+      + ' Released · 2 [verify-code] t_code1 and 1 other card Held during the pause; starting now.'
+      + ' Out of date · 1 [build] t_build1 The branch head moved from abcdef0 to 9f8e7d6.'
+      + ' Started · 1 Code Check Verification for the current branch head. Next steps Land change 42 when its checks pass. All in Ledger ↗')
+    expect(get(result, n => n.type === 'a').props['href']).toBe(`/factonio?tab=ledger&workstream=${WS}`)
+    fire(act(result, 'close-result'))
+    expect(find(at(m, INSPECT), byAttr('data-state', 'resumed'))).toBeNull()
+  })
+
+  test('an out-of-date check at an unchanged head shows its served reason, never a branch-head claim', async () => {
+    const reason = "Resume starts a fresh full Verification round for this Card's Unit and head; this Card belongs to an earlier round that never completed."
+    envP(PAUSED)
+    const m = mountArea('page', { rest: owner(() => ({ ...RESUMED, released: [], started: [], invalidated: [{ card_id: 't_build1', reason }] })) })
+    fire(act(summaryOf(at(m, INSPECT)), 'resume'))
+    fire(act(at(m, INSPECT), 'confirm-resume'))
+    await tick()
+    const group = get(get(at(m, INSPECT), byAttr('data-state', 'resumed')), hasCls('fc2-stage-group'))
+    expect(normText(group)).toBe(`Out of date · 1 [build] t_build1 ${reason}`)
+  })
+
+  test('a repeated or empty resume says so, without groups', async () => {
+    for (const [answer, text] of [[{ ...RESUMED, already_resumed: true }, 'Resumed Close This workstream was already resumed. Nothing else was started. All in Ledger ↗'],
+      [{ ...RESUMED, released: [], invalidated: [], started: [], pending_decisions: 0, next_steps: [], warnings: ['The inbox could not be read.'] },
+        'Resumed Close No approval was given. Nothing was held, so nothing was released. Warnings The inbox could not be read. All in Ledger ↗']] as const) {
+      envP(PAUSED)
+      const m = mountArea('page', { rest: owner(() => answer) })
+      fire(act(summaryOf(at(m, INSPECT)), 'resume'))
+      fire(act(at(m, INSPECT), 'confirm-resume'))
+      await tick()
+      expect(normText(get(at(m, INSPECT), byAttr('data-state', 'resumed')))).toBe(text)
+    }
+  })
+
+  test('a refused resume (409) keeps the served message verbatim in the summary, which stays with Resume offered', async () => {
+    const message = `Resume of ${WS} (pause d_p1) could not finish: CI is pending on change 42.`
+    envP(PAUSED)
+    const m = mountArea('page', { rest: owner(() => Promise.reject({ status: 409, body: { detail: { ...RESUMED, ok: false, paused: true, resume_incomplete: true, blocked_by: 'resume_incomplete', code: 'conflict', error: message, message } } })) })
+    fire(act(summaryOf(at(m, INSPECT)), 'resume'))
+    fire(act(at(m, INSPECT), 'confirm-resume'))
+    await tick()
+    const sum = summaryOf(at(m, INSPECT))
+    expect([normText(get(sum, byAttr('role', 'alert'))), normText(must(act(sum, 'confirm-resume'), 'confirm').node), find(at(m, INSPECT), byAttr('data-state', 'resumed'))])
+      .toEqual([message, 'Resume', null])
+    expect([env.notifications, m.client.invalidated]).toEqual([[{ kind: 'error', message }], ['factonio/v2']])
+  })
+
+  test('a unit of a paused workstream: its own badge, the served Paused status beside it and a note leading to the summary', () => {
+    envP(PAUSED)
+    const m = mountArea('page')
+    const tree = at(m, `${INSPECT}&unit=pr%3A42`)
+    const unitHead = get(tree, hasCls('fc2-insp-head'))
+    expect(findAll(unitHead, hasCls('fc2-badge')).map(h => normText(h.node))).toEqual(['Ready to land', 'Paused'])
+    expect([act(unitHead, 'pause'), find(tree, byAttr('data-state', 'paused'))]).toEqual([null, null])
+    const note = get(tree, byAttr('data-note', 'paused'))
+    expect([note.props['role'], normText(note)]).toEqual(['status', 'This workstream is paused. Factonio publishes and lands nothing until you resume it. Open the pause summary'])
+    fire(act(note, 'open-pause'))
+    expect(env.navigations.at(-1)).toBe(`/factonio?tab=work&ws=${WS}`)
+    envP(RUNNING)
+    expect(find(at(mountArea('page'), `${INSPECT}&unit=pr%3A42`), byAttr('data-note', 'paused'))).toBeNull()
+  })
+
+  test('the Work list card: Paused in its status slot; its menu pauses in place with the card outcome', async () => {
+    envP(PAUSED)
+    const card = (m: Mounted) => get(at(m, '#/factonio?tab=work'), hasCls('fc2-ws'))
+    expect(normText(get(card(mountArea('page')), hasCls('fc2-badge')))).toBe('Paused')
+    envP(RUNNING)
+    const m = mountArea('page', { rest: owner(() => ({ ok: true, workstream: WS, paused: true, already_paused: false, decision_id: 'd_p1', running: [], held: ['t_code1'], pending_decisions: 0, forge_operations: [] })) })
+    fire(act(card(m), 'ws-menu'))
+    expect(findAll(card(m), byAttr('role', 'menuitem')).map(h => normText(h.node))).toEqual(['Pause', 'Archive'])
+    fire(act(card(m), 'ws-pause'))
+    fire(act(card(m), 'confirm-pause'))
+    await tick()
+    expect(normText(get(card(m), byAttr('data-outcome', 'pause'))))
+      .toBe('Paused. No new card starts until you resume. Still running 0 Held 1 Waiting for your decision 0 Already sent to the forge 0 Open in page ↗ Close')
+  })
+})

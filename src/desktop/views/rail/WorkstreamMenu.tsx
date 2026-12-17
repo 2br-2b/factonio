@@ -8,6 +8,8 @@ import { useStatusQuery } from '../../api/live'
 import { V2_KEY, hasCapability, parseV2Error } from '../../api/v2'
 import { framingStepView, legacyFramingStatus } from '../../components/Spine'
 import { plural } from '../../pure/formatters'
+import { PAUSE_COPY, PauseConfirm, PauseOutcome, pauseOffered, usePauseAction } from './PauseControls'
+import type { PauseActionState, PauseAnswer, PauseKind } from './PauseControls'
 import type { FramingV2, WorkstreamDetailResponse, WorkstreamSummaryV2 } from '../../types/api.generated'
 
 /** A summary (list, rail) or detail (Inspector) workstream; the menu reads only its id and title. */
@@ -19,7 +21,7 @@ export const noUnitsCopy = (framing: FramingV2): string =>
 
 /** The two confirmed workstream actions: `POST /workstreams/{ws}/archive` and `POST /workstreams/{ws}/done`. */
 type WsAction = 'archive' | 'done'
-type MenuState = 'closed' | 'open' | WsAction
+type MenuState = 'closed' | 'open' | WsAction | PauseKind
 
 const COPY: Readonly<Record<WsAction, { label: string; busy: string; ok: string; consequence: string }>> = {
   archive: { label: 'Archive', busy: 'Archiving\u2026', ok: 'Workstream archived',
@@ -83,22 +85,29 @@ function ActionConfirm({ action, ws, onDone, onCancel = onDone, eligible = true 
   </div>
 }
 
-type MenuProps = { ctx: PluginContext; ws: WorkstreamRef & { status: string; mode?: string | null }; inWorkstreams?: boolean }
+type MenuProps = { ctx: PluginContext; ws: WorkstreamRef & { status: string; mode?: string | null; paused?: boolean | null }; inWorkstreams?: boolean
+  /** The Dashboard header: Pause / Resume open its own confirmation (under the header, in the summary); `refocus`
+   * returns focus to this menu's button when that confirmation is cancelled. */
+  onPause?: (kind: PauseKind, refocus: () => void) => void }
 
 /** Per-workstream overflow menu: `Open in page ↗` and, for an investigation (served `mode`), `Open report ↗` (unless
- * `inWorkstreams`: already there), `Mark Done` (served status not `done` and `/status` advertises `workstream_done`)
- * and Archive, each with an inline confirmation.
+ * `inWorkstreams`: already there), `Mark Done` (served status not `done` and `/status` advertises `workstream_done`),
+ * `Pause` or `Resume` (by served `paused`, see `pauseOffered`) and Archive, each with an inline confirmation; a pause
+ * or resume then shows its outcome in place until `Close`.
  * Keyed by workstream so an open confirmation or error never survives a switch to another workstream. */
 export const WorkstreamMenu = (p: MenuProps) => <Menu key={p.ws.workstream} {...p} />
 
+type ItemState = Pick<WsActionState | PauseActionState, 'kind' | 'busy' | 'reset'>
+const LABELS: Readonly<Record<WsAction | PauseKind, { label: string; busy: string }>> = { ...COPY, ...PAUSE_COPY }
+
 /** One confirmed action's menu item (its busy word while its request is in flight). */
-function ActionItem({ action, onPick }: { action: WsActionState; onPick: () => void }) {
-  const copy = COPY[action.kind]
+function ActionItem({ action, onPick }: { action: ItemState; onPick: () => void }) {
+  const copy = LABELS[action.kind]
   return <button type="button" role="menuitem" className="fc2-rws-menu-item" data-action={`ws-${action.kind}`}
     disabled={action.busy} onClick={() => { if (action.busy) return; action.reset(); onPick() }}>{action.busy ? copy.busy : copy.label}</button>
 }
 
-interface ListProps { ws: MenuProps['ws']; inWorkstreams: boolean; actions: readonly WsActionState[]; onOpen: () => void; onPick: (kind: WsAction) => void }
+interface ListProps { ws: MenuProps['ws']; inWorkstreams: boolean; actions: readonly ItemState[]; onOpen: () => void; onPick: (kind: WsAction | PauseKind) => void }
 
 /** The open menu: the page links, then each confirmed action offered. */
 function MenuList({ ws, inWorkstreams, actions, onOpen, onPick }: ListProps) {
@@ -113,21 +122,47 @@ function MenuList({ ws, inWorkstreams, actions, onOpen, onPick }: ListProps) {
   </div>
 }
 
-function Menu({ ctx, ws, inWorkstreams = false }: MenuProps) {
-  const [menu, setMenu] = useState<MenuState>('closed')
+const isPause = (a: WsActionState | PauseActionState): a is PauseActionState => a.kind === 'pause' || a.kind === 'resume'
+
+/** Every action of the menu: the offered ones in menu order (Mark Done, Pause or Resume, Archive), and the ones whose
+ * confirmation opens inline here (not Pause / Resume when the Dashboard hosts their confirmation). */
+function useMenuActions(ctx: PluginContext, ws: MenuProps['ws'], dashboard: boolean) {
   const archive = useWsAction(ctx, ws.workstream, 'archive')
   const done = useWsAction(ctx, ws.workstream, 'done')
+  const pause = usePauseAction(ctx, ws.workstream, 'pause')
+  const resume = usePauseAction(ctx, ws.workstream, 'resume')
   const status = useStatusQuery(ctx).status.data
-  const actions = ws.status !== 'done' && hasCapability(status, 'workstream_done') ? [done, archive] : [archive]
+  const kind = pauseOffered(ws.paused, status)
+  const offered: (WsActionState | PauseActionState)[] = [
+    ...(ws.status !== 'done' && hasCapability(status, 'workstream_done') ? [done] : []),
+    ...(kind === null ? [] : [kind === 'pause' ? pause : resume]),
+    archive,
+  ]
+  const inline: (WsActionState | PauseActionState)[] = dashboard ? [done, archive] : [done, pause, resume, archive]
+  return { offered, inline }
+}
+
+const Outcome = ({ answer, workstream, onClose }: { answer: PauseAnswer | null; workstream: string; onClose: () => void }) =>
+  (answer === null ? null : <PauseOutcome answer={answer} workstream={workstream} onClose={onClose} />)
+
+interface InlineProps { action: WsActionState | PauseActionState; ws: WorkstreamRef; eligible: boolean; onAnswer: (a: PauseAnswer) => void; onDone: () => void; onCancel: () => void }
+
+/** The inline confirmation of the picked (or refused) action: a pause / resume answer goes to `onAnswer`. */
+const Confirm = ({ action, ws, eligible, onAnswer, onDone, onCancel }: InlineProps) => (isPause(action)
+  ? <PauseConfirm action={action} title={ws.title} eligible={eligible} onDone={onAnswer} onCancel={onCancel} />
+  : <ActionConfirm action={action} ws={ws} onDone={onDone} onCancel={onCancel} eligible={eligible} />)
+
+function Menu({ ctx, ws, inWorkstreams = false, onPause }: MenuProps) {
+  const [menu, setMenu] = useState<MenuState>('closed')
+  const [outcome, setOutcome] = useState<PauseAnswer | null>(null)
+  const { offered, inline } = useMenuActions(ctx, ws, onPause !== undefined)
   const button = useRef<HTMLButtonElement | null>(null)
   const menuRef = useRef<MenuState>(menu)
   useEffect(() => { menuRef.current = menu })
-  const close = () => {
-    setMenu('closed')
-    try { button.current?.focus() } catch { /* focus is best-effort */ }
-  }
+  const refocus = () => { try { button.current?.focus() } catch { /* focus is best-effort */ } }
+  const close = () => { setMenu('closed'); refocus() }
   // A request settling after its confirmation was dismissed (Cancel, then another action) leaves the menu as it is.
-  const closeFrom = (kind: WsAction) => () => { if (menuRef.current === kind) close() }
+  const closeFrom = (kind: MenuState) => () => { if (menuRef.current === kind) close() }
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return
     e.preventDefault()
@@ -137,16 +172,24 @@ function Menu({ ctx, ws, inWorkstreams = false }: MenuProps) {
     setMenu('closed')
     host.navigate(inspectorHref(ws.workstream))
   }
+  const pick = (kind: WsAction | PauseKind) => {
+    setOutcome(null)
+    if (onPause !== undefined && (kind === 'pause' || kind === 'resume')) { setMenu('closed'); onPause(kind, refocus) } else setMenu(kind)
+  }
+  const onAnswer = (answer: PauseAnswer) => { closeFrom(answer.kind)(); setOutcome(answer) }
   // A kept refusal reopens its confirmation in a remounted row until dismissed, even once its action is no longer offered.
-  const shown = (a: WsActionState) => actions.includes(a) || a.error !== null
-  const confirming = [done, archive].find(a => a.kind === menu && shown(a)) ?? (menu === 'closed' ? [done, archive].find(a => a.error !== null) ?? null : null)
+  const shown = (a: WsActionState | PauseActionState) => offered.includes(a) || a.error !== null
+  const confirming = inline.find(a => a.kind === menu && shown(a)) ?? (menu === 'closed' ? inline.find(a => a.error !== null) ?? null : null)
+  const below = confirming === null
+    ? <Outcome key="o" answer={outcome} workstream={ws.workstream} onClose={() => setOutcome(null)} />
+    : <Confirm key={`c-${confirming.kind}`} action={confirming} ws={ws} eligible={offered.includes(confirming)} onAnswer={onAnswer} onDone={closeFrom(confirming.kind)} onCancel={close} />
   return <div className="fc2-rws-menu-wrap" onKeyDown={onKeyDown}>
     <button key="b" ref={button} type="button" className="fc2-btn fc2-btn--sm fc2-btn--ghost fc2-rws-menu-btn" data-action="ws-menu" aria-haspopup="menu"
       aria-expanded={menu === 'open' ? 'true' : 'false'} aria-label={`Actions for ${ws.title}`} onClick={() => setMenu(m => (m === 'open' ? 'closed' : 'open'))}>
       {MENU_ICON}
     </button>
-    {menu === 'open' ? <MenuList key="m" ws={ws} inWorkstreams={inWorkstreams} actions={actions} onOpen={open} onPick={setMenu} /> : null}
-    {confirming === null ? null : <ActionConfirm key={`c-${confirming.kind}`} action={confirming} ws={ws} onDone={closeFrom(confirming.kind)} onCancel={close} eligible={actions.includes(confirming)} />}
+    {menu === 'open' ? <MenuList key="m" ws={ws} inWorkstreams={inWorkstreams} actions={offered} onOpen={open} onPick={pick} /> : null}
+    {below}
   </div>
 }
 
