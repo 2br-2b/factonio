@@ -20,7 +20,7 @@ if str(PLUGIN_ROOT / "src") not in sys.path:
 
 CLI_COMMANDS = [
     "init", "add", "update", "remove", "list", "models", "panel", "specialists", "start", "status", "verify", "change-gate",
-    "restack-change", "publish-change", "land-change", "countersign", "close-change", "archive", "done", "pause",
+    "restack-change", "publish-change", "land-change", "countersign", "retry-decision", "close-change", "archive", "done", "pause",
     "resume", "worktrees", "cache", "trail", "metrics", "harness", "issues", "eval", "doctor", "arena",
     "telemetry",
 ]
@@ -73,12 +73,12 @@ def _cli() -> tuple[argparse.ArgumentParser, Any]:
 
 
 class TestCommandSpecRegistry(unittest.TestCase):
-    def test_registry_lists_thirty_one_commands_with_literal_add_parser_calls(self):
+    def test_registry_lists_thirty_two_commands_with_literal_add_parser_calls(self):
         from factonio.entrypoints import commands
 
         names = [spec.name for spec in commands.COMMAND_SPECS]
         self.assertEqual(names, CLI_COMMANDS)
-        self.assertEqual(len(set(names)), 31)
+        self.assertEqual(len(set(names)), 32)
         update = next(s for s in commands.COMMAND_SPECS if s.name == "update")
         self.assertEqual(update.aliases, ("edit",))
         with self.assertRaises(FrozenInstanceError):
@@ -150,7 +150,7 @@ class TestToolSpecRegistry(unittest.TestCase):
         from factonio.entrypoints.agent_tools import register_tools
 
         expected = _provides_tools()
-        self.assertEqual(len(expected), 19)
+        self.assertEqual(len(expected), 20)
         self.assertEqual(sorted(s.name for s in agent_tools.TOOL_SPECS), sorted(expected))
         ctx = _FakeCtx()
         register_tools(ctx)

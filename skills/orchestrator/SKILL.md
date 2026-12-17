@@ -52,10 +52,10 @@ When Define reports `has_ui: true` (or asked) and `design_provider` is not `off`
    - **Formal upkeep:** on `stale_formal_specs`, run `factonio:verify-formal` upkeep before trusting it.
    - **Earned fast path:** derived from the passing receipt (or explicit `fast_path`) by `evaluate_verification_fast_path`; Mechanical Checks always run, only a clean pass skips Behavior Check.
 3. **High-Rigor Verification Panel:** `rigor: "high"` **fails closed** without >= 2 vendor families in `verify_panel`; only `factonio_evaluate_panel` `consensus: pass` counts (quote `disagreement_summary`).
-4. On `reject`, spawn a Retry within `max_retries` (Behavior Check findings as symptoms only), else escalate.
+4. On `reject`, spawn a Retry (it carries the generated findings ledger).
 5. Behavior Check `verdict: inconclusive` is **not passed**: it blocks auto-merge; fix `disclosed_limits` or ask.
 6. **Fresh worker by default:** each Retry is a new Card with the findings.
-7. **Attack the Premise on Retry 3:** after 2 failed Retries on the same gate or module, the Card probes the shared assumption and sweeps the defect class (`factonio:build` §3c), then escalate.
+7. **Retry limit:** at `max_retries` one `[assess]` Card, not a Build, decides an outcome. Ask the owner once with its recommendation; Builds resume only on the owner's recorded decision, never on silence.
 8. **Smart Retry re-Verify (`rigor: "high"`):** log the cheapest tier with `factonio_log_decision`: **Identical `git patch-id --stable`** carry the panel Verdict over; **Minor non-behavioral fix or mechanical conflict resolution** a single cross-vendor re-check; **New behavior, redesign, contract change, or large diff** the full `rigor: "high"` panel.
 
 ### 4b. Local-First Verify and Publish (`publish_policy: ask`)

@@ -80,15 +80,15 @@ RESERVED_SYSTEM_DECISIONS: frozenset[str] = frozenset({
     *MECHANICAL_VERIFY_DECISIONS, "phase_3a", "spawn_verify", "verify_panel",
     "verify_panel_consensus", "land_change", "publish_change", "change_gate", "restack_change", "close_change",
     # Retired system decision names stay reserved so no note can forge or supersede a historical system row.
-    "merge_pr", "publish_pr", "pr_gate", "restack_pr", "close_pr",
-    "close_workstream",
+    "merge_pr", "publish_pr", "pr_gate", "restack_pr", "close_pr", "close_workstream",
     "archive_workstream", "start_workstream", "escaped_regression", "spawn_implement", "spawn_build", "spawn_design",
     "skip_design", "spawn_arena", "spawn_arena_judge", "evaluate_arena", "harness_approval", "harness_audit", "harness_migrate",
     "bootstrap_verify", "update_repo", "issue_intake_triage", "issue_intake_verify_fix", "skill_eval",
     # Owner-only: written by the countersign CLI / Desktop action (`trail.countersign`), never by an agent tool.
     "countersign_rejection", "countersign_specialist",
-    # Owner-only: written by `repos.registry.write_specialist_policy` (`specialists set|remove`, `PATCH /repos/{slug}`).
-    "update_specialist_policy",
+    # Owner-only: `repos.registry.write_specialist_policy` (`specialists set|remove`, `PATCH /repos/{slug}`), the
+    # `retry-decision` CLI / approval-gated `factonio_record_retry_decision`; the Retry-limit Card spawns.
+    "update_specialist_policy", "retry_limit_decision", "spawn_assessment", "spawn_amendment",
     # Owner-only: written by `hermes factonio harness approve --accept-journey-loosening`, never by an agent tool.
     JOURNEY_ACCEPTANCE_DECISION,
     # Written only by the role-drift guard in the worker's `pre_tool_call` hook (`entrypoints.agent_tools`).

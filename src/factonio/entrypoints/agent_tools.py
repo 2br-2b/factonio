@@ -30,16 +30,22 @@ from ..harness import (
 from ..repos.issues import TRIAGE_ACTIONS, triage_repo_issues, verify_existing_fix
 from ..metrics import capture_metrics_snapshot
 from ..orchestrator import define_guardrails, spawn_build_card
+from ..orchestrator.retry_limit import RetryLimitReached
 from ..repos import inspect_change_gate, inspect_stack_gate, land_change, publish_pr, restack_pr, restack_stack
 from ..foundation.store_kanban import resolve_env_workstream
 from ..foundation.vocabulary import contains_holdout_reference, scrub_public
 from ..trail import log_decision
 from .agent_tools_common import json_err, json_ok, passthrough, present, strict_int, ToolSpec
 from .agent_tools_intervention import handoff_directive, note_drift_refusal, REQUEST_INTERVENTION_TOOL
+from .agent_tools_retry import (
+    assessment_handoff_directive, RECORD_RETRY_DECISION, RECORD_RETRY_DECISION_DESCRIPTION,
+    RECORD_RETRY_DECISION_PARAMETERS, record_approved_decision, retry_decision_gate,
+)
 from .agent_tools_verify_handoff import verify_handoff_gate
 from ..projections.interventions import parse_run_id
 from .agent_tools_policy import (
     approval_message,
+    approve_directive,
     APPROVING_CHOICES,
     completion_barrier_block_message,
     COMPLETION_BARRIER_TOOLS,
@@ -47,7 +53,6 @@ from .agent_tools_policy import (
     consent_kwargs,
     decide_policy_gate,
     escalation_key,
-    escalation_rule_key,
     ESCALATION_TTL_SECONDS,
     EscalationKey,
     MAX_PENDING_ESCALATIONS,
@@ -123,22 +128,28 @@ def _domain_trail_kwargs(args: dict[str, Any], plugin_ctx: Any = None) -> dict[s
 
 
 def _tool_spawn_build(args: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    if "allow_retry_overflow" in args:
+        raise ValueError("allow_retry_overflow is no longer accepted: past the Retry limit the owner records a "
+                         "Retry-limit decision (`hermes factonio retry-decision` or factonio_record_retry_decision); "
+                         "nothing was created.")
     # repro_test_path passes through raw so spawn_build_card fails closed on bad input.
-    extra = {**passthrough(args, "repro_test_path", "unit"),
-             **present(args, "allow_retry_overflow", "allow_closed_workstream")}
-    return spawn_build_card(
-        str(args["repo"]),
-        str(args["workstream"]),
-        str(args["title"]),
-        str(args["body"]),
-        parents=args.get("parents"),
-        session_id=kwargs.get("session_id"),
-        idempotency_key=args.get("idempotency_key"),
-        base_branch=args.get("base_branch") or None,
-        stack_parent_pr=args.get("stack_parent_change_id"),
-        seed_branch=args.get("seed_branch"),
-        **extra,
-    )
+    extra = {**passthrough(args, "repro_test_path", "unit"), **present(args, "allow_closed_workstream")}
+    try:
+        return spawn_build_card(
+            str(args["repo"]),
+            str(args["workstream"]),
+            str(args["title"]),
+            str(args["body"]),
+            parents=args.get("parents"),
+            session_id=kwargs.get("session_id"),
+            idempotency_key=args.get("idempotency_key"),
+            base_branch=args.get("base_branch") or None,
+            stack_parent_pr=args.get("stack_parent_change_id"),
+            seed_branch=args.get("seed_branch"),
+            **extra,
+        )
+    except RetryLimitReached as exc:
+        return {"ok": False, "error": str(exc), "retry_limit": exc.retry_limit}
 
 
 _SPAWN_BUILD_TOOL = ToolSpec(
@@ -324,9 +335,7 @@ def policy_gate_directive(ctx: Any, tool_name: str, args: Any) -> Optional[dict[
             f"BLOCKED: {tool_name} under {field}: ask needs a registered repo, a full 40/64-hex expected_head_sha "
             "and a valid change id, merge method and boolean flags (land) or single-line branch, title, base_branch "
             "and remote, a boolean draft and an inline body instead of body_file (publish).")}
-    rule_key = escalation_rule_key(key)
-    _register_pending_escalation(f"plugin_rule:{rule_key}", key)
-    return {"action": "approve", "message": approval_message(key), "rule_key": rule_key}
+    return approve_directive(key, approval_message(key), _register_pending_escalation)
 
 
 def completion_barrier_fields(args: Any) -> tuple[str, ...]:
@@ -433,32 +442,42 @@ def role_drift_gate(tool_name: str) -> Optional[dict[str, Any]]:
     return out
 
 
+def _owner_gate(ctx: Any, tool_name: str, args: Any) -> Optional[dict[str, Any]]:
+    """The approval gate of an owner-consent tool; any exception blocks."""
+    try:
+        if tool_name == RECORD_RETRY_DECISION:
+            return retry_decision_gate(ctx, args, approvals_off=_approvals_off(), yolo=_yolo_active(),
+                                       interactive_human=_interactive_human(),
+                                       register=_register_pending_escalation)
+        return policy_gate_directive(ctx, tool_name, args)
+    except Exception as exc:
+        return {"action": "block", "message": f"BLOCKED: {tool_name} policy gate failed closed: {exc}"}
+
+
 def completion_directive(ctx: Any, tool_name: str, args: Any) -> Optional[dict[str, Any]]:
-    """The ``kanban_complete`` gates in order (barrier, Define handoff, Verify handoff); each fails closed."""
-    try:
-        barrier = completion_barrier_directive(ctx, tool_name, args)
-    except Exception as exc:
-        return {"action": "block", "message": (
-            f"BLOCKED: {tool_name} completion barrier gate failed closed: {scrub_public(str(exc))}")}
-    if barrier is not None:
-        return barrier
-    try:
-        define = define_handoff_directive()
-    except Exception as exc:
-        return {"action": "block", "message": (
-            f"BLOCKED: kanban_complete define handoff gate failed closed: {scrub_public(str(exc))}")}
-    return define if define is not None else verify_handoff_gate(args)
+    """The ``kanban_complete`` gates in order (barrier, Define, assessment and Verify handoff); each fails closed."""
+    gates: tuple[tuple[str, Callable[[], Optional[dict[str, Any]]]], ...] = (
+        ("completion barrier", lambda: completion_barrier_directive(ctx, tool_name, args)),
+        ("define handoff", define_handoff_directive),
+        ("assessment handoff", lambda: assessment_handoff_directive(args)),
+    )
+    for label, gate in gates:
+        try:
+            out = gate()
+        except Exception as exc:
+            return {"action": "block", "message": (
+                f"BLOCKED: {tool_name} {label} gate failed closed: {scrub_public(str(exc))}")}
+        if out is not None:
+            return out
+    return verify_handoff_gate(args)
 
 
 def make_pre_tool_call_hook(ctx: Any) -> Callable[..., Optional[dict[str, Any]]]:
     """The ``pre_tool_call`` hook ``register`` binds to ``ctx`` (fast ``None`` for non-gated tools)."""
 
     def pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> Optional[dict[str, Any]]:
-        if tool_name in POLICY_GATED_TOOLS:
-            try:
-                return policy_gate_directive(ctx, tool_name, args)
-            except Exception as exc:
-                return {"action": "block", "message": f"BLOCKED: {tool_name} policy gate failed closed: {exc}"}
+        if tool_name in POLICY_GATED_TOOLS or tool_name == RECORD_RETRY_DECISION:
+            return _owner_gate(ctx, tool_name, args)
         drift = role_drift_gate(tool_name)
         if drift is not None:
             return drift
@@ -729,6 +748,18 @@ def _tool_log_decision(args: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     return out
 
 
+def _tool_record_retry_decision(args: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return record_approved_decision(args, consume_authorized_escalation)
+
+
+_RECORD_RETRY_DECISION_TOOL = ToolSpec(
+    name=RECORD_RETRY_DECISION,
+    description=RECORD_RETRY_DECISION_DESCRIPTION,
+    parameters=RECORD_RETRY_DECISION_PARAMETERS,
+    handler=_tool_record_retry_decision,
+)
+
+
 _LOG_DECISION_TOOL = ToolSpec(
     name="factonio_log_decision",
     description=LOG_DECISION_DESCRIPTION,
@@ -803,6 +834,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     _BOOTSTRAP_VERIFY_TOOL,
     _RESTACK_CHANGE_TOOL,
     _LOG_DECISION_TOOL,
+    _RECORD_RETRY_DECISION_TOOL,
     _TRIAGE_ISSUES_TOOL,
     REQUEST_INTERVENTION_TOOL,
 )

@@ -43,7 +43,7 @@ class TestVocabularyAliases(unittest.TestCase):
         self.assertEqual(vocabulary.VERIFY_PHASES, frozenset({"verify-code", "verify-behavior"}))
         self.assertEqual(vocabulary.CARD_PHASES,
                          ("define", "design", "build", "verify-code", "verify-behavior", "verify-formal",
-                          "verify-specialist"))
+                          "verify-specialist", "assess"))
         self.assertEqual(vocabulary.SPECIALIST_PHASE, "verify-specialist")
         self.assertNotIn(vocabulary.SPECIALIST_PHASE, vocabulary.VERIFY_PHASES)
         self.assertIn("build", vocabulary.TRAIL_PHASES)
@@ -845,7 +845,7 @@ class TestAgentToolAlias(unittest.TestCase):
         except ImportError:
             import yaml
         manifest = yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(len(manifest["provides_tools"]), 19)
+        self.assertEqual(len(manifest["provides_tools"]), 20)
         self.assertEqual(sorted(_tools()), sorted(manifest["provides_tools"]))
 
     def test_schemas_expose_only_max_retries(self):
@@ -1010,7 +1010,7 @@ class TestCliAlias(unittest.TestCase):
         expected = {"add", "update", "edit", "remove", "list", "models", "trail", "eval", "metrics", "status", "verify"}
         self.assertTrue(expected <= set(_Cli().subcommands()))
         source = (PLUGIN_ROOT / "src/factonio/entrypoints/commands.py").read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"\badd_parser\(", source)), 31)
+        self.assertEqual(len(re.findall(r"\badd_parser\(", source)), 32)
 
     def test_help_text_uses_glossary_terms(self):
         cli = _Cli()

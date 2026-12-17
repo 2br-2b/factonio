@@ -47,12 +47,8 @@ SPAWN_BUILD_PARAMETERS: dict[str, Any] = {
             "the run's repro/ directory is linked automatically when it holds files.",
         },
         "unit": {**UNIT_SCHEMA, "description": UNIT_SCHEMA["description"] + " Enforces the unified Retry "
-                 "budget (max_retries) for repeat Build Cards on the same Unit."},
-        "allow_retry_overflow": {
-            "type": "boolean",
-            "default": False,
-            "description": "Spawn another Build Card for `unit` past its Retry budget (logged as retry_overflow_override).",
-        },
+                 "budget (max_retries) for repeat Build Cards on the same Unit; at the limit no Build is created and "
+                 "the refusal carries `retry_limit` (one assessment Card, then the owner's recorded decision)."},
         "allow_closed_workstream": ALLOW_CLOSED_SCHEMA,
     },
     "required": ["repo", "workstream", "title", "body"],
@@ -354,9 +350,10 @@ RESTACK_CHANGE_PARAMETERS: dict[str, Any] = {
 
 LOG_DECISION_DESCRIPTION = (
     "Append a decision to Factonio's append-only trail.db (show-me-your-work): forks, pivots, "
-    "Attack the Premise probes, gate countersigns, and corrections. Rows are immutable; to correct one, "
+    "verification fixes, gate countersigns, and corrections. Rows are immutable; to correct one, "
     "log a new row with `supersedes_id` set to the old row's id. Factonio's own system decisions (land_change, "
-    "spawn_verify, mechanical_verify, ...) are reserved, and the actor comes from the runtime context."
+    "spawn_verify, mechanical_verify, the owner's retry_limit_decision, ...) are reserved, and the actor comes from "
+    "the runtime context."
 )
 
 

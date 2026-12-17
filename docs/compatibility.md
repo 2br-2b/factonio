@@ -12,7 +12,7 @@ Every live contract uses canonical names, and the [Manual](https://factonio.omni
 
 Live contracts take only canonical names, and retired spellings are still read but never written. The [Manual](https://factonio.omnim.ai/docs/reference/cli/#canonical-names) gives the canonical names.
 
-- **Sole live contracts:** all 19 agent tool names (including `factonio_spawn_build`) and all 31 CLI subcommands.
+- **Sole live contracts:** all 20 agent tool names (including `factonio_spawn_build`) and all 32 CLI subcommands.
   - The canonical Change surfaces, where a Change is a pull or merge request: tools `factonio_change_gate` / `factonio_land_change` / `factonio_publish_change` / `factonio_restack_change`, CLI `change-gate` / `land-change` / `publish-change` / `close-change` / `restack-change`, routes `POST /publish-change` / `POST /land-change`, and `trail.db` decisions `change_gate` / `land_change` / `publish_change` / `restack_change` / `close_change`. They replaced the pre-rename pull-request names, which have no live CLI, agent-tool or HTTP route alias.
   - The Retry limit (how often Build reruns after a rejection) `--max-retries` / `max_retries` (global `default_max_retries`) and the `factonio_build` Auxiliary Model slot.
   - The canonical `verify_code_task_id` / `verify_behavior_task_id` / `code_model` / `behavior_model` keys in `factonio_spawn_verify` results and `spawn_verify` evidence.

@@ -13,12 +13,12 @@ from ..foundation.vocabulary import CARD_PHASE_ALIASES
 
 PHASES: tuple[str, ...] = (
     "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", "verify-specialist", "orchestrator",
-    "onboard",
+    "onboard", "assess",
 )
 
 # Canonical (`build`, `verify-code`, `verify-behavior`) and legacy spellings share one alias table onto `PHASES`.
 _PHASE_ALIASES = CARD_PHASE_ALIASES
-HOLDOUT_PHASES = frozenset({"build", "design", "verify-code", "verify-formal", "verify-specialist", "onboard"})
+HOLDOUT_PHASES = frozenset({"build", "design", "verify-code", "verify-formal", "verify-specialist", "onboard", "assess"})
 
 
 def normalize_phase(phase: Any) -> str:

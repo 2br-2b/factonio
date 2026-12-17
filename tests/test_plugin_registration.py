@@ -76,7 +76,7 @@ class TestPluginRegistration(unittest.TestCase):
                 "factonio:verify-behavior",
                 "factonio:verify-formal",
                 "factonio:verify-specialist",
-                "factonio:onboard",
+                "factonio:onboard", "factonio:assess",
             }
             factonio_skills = {name for name in mgr._plugin_skills if name.startswith("factonio:")}
             self.assertEqual(factonio_skills, expected_skills)
@@ -153,7 +153,7 @@ class TestPluginRegistration(unittest.TestCase):
             owner = Ctx()
             register_tools(owner)
             self.assertEqual(sorted(owner.tools), sorted(spec.name for spec in TOOL_SPECS))
-            self.assertEqual(len(owner.tools), 19)
+            self.assertEqual(len(owner.tools), 20)
             for label, ctx, env in (("profile", Ctx("factonio"), {}), ("kanban run", Ctx(), {"HERMES_KANBAN_TASK": "t_w"})):
                 with self.subTest(label), mock.patch.dict(os.environ, env):
                     register_tools(ctx)
@@ -279,8 +279,8 @@ class TestManifestGlossaryLabels(unittest.TestCase):
         self.assertEqual(manifest["provides_hooks"], [
             "on_kanban_dispatch_tick", "kanban_task_blocked", "kanban_task_completed", "on_kanban_worker_exited",
             "pre_tool_call", "post_approval_response", "pre_llm_call", "post_compaction", "post_api_request"])
-        self.assertEqual(len(manifest["provides_tools"]), 19)
-        self.assertEqual(len(set(manifest["provides_tools"])), 19)
+        self.assertEqual(len(manifest["provides_tools"]), 20)
+        self.assertEqual(len(set(manifest["provides_tools"])), 20)
         for tool in ("factonio_start", "factonio_spawn_build", "factonio_spawn_verify", "factonio_land_change",
                      "factonio_publish_change", "factonio_evaluate_panel", "factonio_triage_issues"):
             self.assertIn(tool, manifest["provides_tools"])
@@ -543,7 +543,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
             self.assertNotIn(needle, merge_gate)
         ref = self._read("skills/orchestrator/references/workflow-reference.md")
         self._assert_all_in(ref, ("### Verification-contract disclosure boundary", "### Earned fast path",
-                                  "### Formal upkeep (`stale_formal_specs`", "### Retry spiral breaker",
+                                  "### Formal upkeep (`stale_formal_specs`", "### Retry limit (§4.7)",
                                   "`sync_commit`", "`pure_core_globs`"), "orchestrator reference")
 
     def test_implement_skill_bot_triage_and_safe_replies(self):
@@ -856,7 +856,7 @@ class TestBundledSkillRigorAndAttribution(unittest.TestCase):
             "`MERGED`",
             "`local_synced`",
             "**Fresh worker by default:**",
-            "**Attack the Premise on Retry 3:**",
+            "**Retry limit:**",
             "**Verdict continuity on mechanical rebases:**",
             "git patch-id --stable",
             "`verdict: inconclusive`",
@@ -1541,7 +1541,7 @@ def track4_retired_hits(text: str, patterns: tuple[re.Pattern[str], ...] = (TRAC
 class TestCanonicalSkillsAndGlossaryCopy(unittest.TestCase):
     """Bundled skills, worker SOUL and prompts use GLOSSARY.md names; retired skill dirs stay gone."""
 
-    CANONICAL = ("orchestrator", "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", "verify-specialist", "onboard")
+    CANONICAL = ("orchestrator", "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", "verify-specialist", "onboard", "assess")
     RETIRED_SKILLS = ("implement", "verify-diff", "verify-blackbox")
     # Retired prose outside code spans, in any casing (headings included); wire values such as
     # `[verify:blackbox]`, `--repo` or `owner/repo` stay legal in backticks and fenced blocks.
@@ -1827,11 +1827,11 @@ class TestMarketplaceCatalogReadiness(unittest.TestCase):
         from factonio.entrypoints.commands import COMMAND_SPECS
 
         readme = readme_and_guides()
-        self.assertEqual(len(COMMAND_SPECS), 31)
+        self.assertEqual(len(COMMAND_SPECS), 32)
         for spec in COMMAND_SPECS:
             self.assertRegex(readme, rf"`hermes factonio {re.escape(spec.name)}[ `\\|]", spec.name)
         tools = self._manifest()["provides_tools"]
-        self.assertEqual(len(tools), 19)
+        self.assertEqual(len(tools), 20)
         for tool in tools:
             self.assertIn(f"- `{tool}` —", readme, tool)
         self.assertIn(f"all {len(tools)} agent tool names (including `factonio_spawn_build`) and all {len(COMMAND_SPECS)} CLI subcommands", readme)
@@ -1867,7 +1867,7 @@ class TestMarketplaceCatalogReadiness(unittest.TestCase):
         self.assertEqual(len(routes), 42)
         for verb, path in routes:
             self.assertIn(f"`{verb.upper()} /api/plugins/factonio{path}`", guide)
-        self.assertEqual(len(integrity.EXPECTED_SKILLS), 9)
+        self.assertEqual(len(integrity.EXPECTED_SKILLS), 10)
         for skill in integrity.EXPECTED_SKILLS:
             self.assertIn(f"`factonio:{skill}`", guide)
 

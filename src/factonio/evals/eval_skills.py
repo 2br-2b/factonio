@@ -52,7 +52,7 @@ _VENDOR_ALIASES = VENDOR_ALIASES  # legacy private name
 
 EVAL_ACTIONS: tuple[str, ...] = ("ab", "audit", "bloat", "portability")
 _EVAL_PHASE_HELP = (
-    "Phase (define, design, build, verify-code, verify-behavior, verify-formal, verify-specialist, orchestrator, onboard; "
+    "Phase (define, design, build, verify-code, verify-behavior, verify-formal, verify-specialist, orchestrator, onboard, assess; "
     "legacy implement, "
     "verify-diff and verify-blackbox are accepted); required for ab and audit."
 )

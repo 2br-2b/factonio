@@ -164,7 +164,7 @@ class TestFindingShape(unittest.TestCase):
 
     def test_every_bundled_skill_and_reference_is_portable(self):
         files = sorted((PLUGIN_ROOT / "skills").rglob("*.md"))
-        self.assertEqual(len([f for f in files if f.name == "SKILL.md"]), 9)
+        self.assertEqual(len([f for f in files if f.name == "SKILL.md"]), 10)
         self.assertGreater(len(files), 8)
         found = {f.relative_to(PLUGIN_ROOT).as_posix(): eval_skills.portability_findings(f.read_text(encoding="utf-8"))
                  for f in files}
@@ -252,7 +252,7 @@ class TestPortabilityCli(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         res = json.loads(proc.stdout)
         self.assertEqual((res["clean"], res["findings"]), (True, []))
-        self.assertEqual(sum(1 for f in res["files"] if f.endswith("/SKILL.md")), 9)
+        self.assertEqual(sum(1 for f in res["files"] if f.endswith("/SKILL.md")), 10)
 
 
 if __name__ == "__main__":

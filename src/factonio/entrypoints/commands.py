@@ -111,6 +111,7 @@ from .commands_repos import (
     retry_limit_kwargs,
     UPDATE_FIELDS,
 )
+from .commands_retry import build_retry_decision_parser, handle_retry_decision
 from .commands_specialists import build_specialists_parser, handle_specialists
 from .commands_workstreams import (
     build_archive_parser,
@@ -396,6 +397,14 @@ def _handle_land_change(args: Any, as_json: bool, plugin_dir: Path) -> None:
     else:
         print_land(res, args.repo, args.change_id)
     exit_unless(res.get("merged") or res.get("queued"))
+
+
+def _parser_retry_decision(sub: Any) -> Any:
+    p = sub.add_parser(
+        "retry-decision",
+        help="Owner-only: record the one Retry-limit decision on a Unit's done assessment Card (--confirm).",
+    )
+    return build_retry_decision_parser(p)
 
 
 def _parser_countersign(sub: Any) -> Any:
@@ -798,6 +807,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
     CommandSpec("publish-change", _parser_publish_change, _handle_publish_change),
     CommandSpec("land-change", _parser_land_change, _handle_land_change),
     CommandSpec("countersign", _parser_countersign, _handle_countersign),
+    CommandSpec("retry-decision", _parser_retry_decision, handle_retry_decision),
     CommandSpec("close-change", _parser_close_change, handle_close_change),
     CommandSpec("archive", _parser_archive, handle_archive),
     CommandSpec("done", _parser_done, _handle_done),
@@ -822,7 +832,7 @@ _COMMANDS_BY_NAME: dict[str, CommandSpec] = {
 _USAGE = (
     "Usage: hermes factonio {init|add|update|remove|list|models|start|status|verify|panel|specialists|change-gate"
     "|publish-change"
-    "|land-change|countersign|close-change|archive|done|pause|resume|restack-change|worktrees|cache"
+    "|land-change|countersign|retry-decision|close-change|archive|done|pause|resume|restack-change|worktrees|cache"
     "|harness|eval|issues|trail|metrics|arena|telemetry|doctor} [--json]"
 )
 
@@ -856,7 +866,7 @@ def register_cli(ctx: Any, plugin_dir: Path) -> None:
         "factonio",
         help=(
             "Manage the Factonio pure-Hermes software factory "
-            "(init, add, update, models, start, status, verify, panel, specialists, change-gate, publish-change, land-change, countersign, close-change, archive, pause, resume, restack-change, worktrees, cache, "
+            "(init, add, update, models, start, status, verify, panel, specialists, change-gate, publish-change, land-change, countersign, retry-decision, close-change, archive, pause, resume, restack-change, worktrees, cache, "
             "harness, "
             "eval, issues, "
             "trail, metrics, arena, telemetry, doctor)."

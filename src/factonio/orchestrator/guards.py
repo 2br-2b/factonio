@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from ..config.config import PLUGIN_ID, get_root_hermes_home_path, list_repos, resolve_repo_max_retries
+from ..config.config import PLUGIN_ID, get_root_hermes_home_path, list_repos
 from ..metrics import define_planned_units, load_card_parents, merged_prs_from_trail, workstream_modes_from_trail
 from ..foundation.store_kanban import open_kanban_ro, query_workstream_cards, resolve_kanban_db_path
 from ..foundation.vocabulary import MECHANICAL_VERIFY_DECISIONS
@@ -20,9 +20,7 @@ from ..harness import resolve_holdout_scope, walk_scenarios
 from ..metrics.workstream_closure import workstream_closure
 from ..verification.panel import (
     card_targets,
-    check_unit_retry_budget,
     parse_workstream_mode,
-    summarize_unit_retries,
 )
 from ..verification.findings_ledger import (
     build_findings_ledger, has_build_card, render_findings_ledger, unfinished_verify_cards,
@@ -142,26 +140,6 @@ def guard_closed_workstream(workstream: str, board: Optional[str], allow: bool
             "(factonio_start(..., escaped_from=<card id>) for a regression) or pass allow_closed_workstream=True."
         )
     return bool(closure["closed"]), tasks, runs
-
-
-def guard_unit_retry_budget(unit: Optional[str], repo: Mapping[str, Any], tasks: list[dict[str, Any]],
-                            runs: Mapping[str, Any], allow: bool) -> tuple[bool, Optional[dict[str, Any]]]:
-    """Unified `Retry` budget for another Build card on ``unit`` (``None``: the Workstream's implicit Unit).
-
-    Returns ``(override used, the Unit's retry entry or None before its first Build)``.
-    """
-    limit = resolve_repo_max_retries(repo)
-    entry = summarize_unit_retries(tasks, runs, max_retries=limit, implicit_unit=True)["by_unit"].get(unit)
-    allowed, reason = check_unit_retry_budget(entry, limit)
-    if allowed:
-        return False, entry
-    if not allow:
-        used = (entry or {}).get("retries")
-        raise ValueError(
-            f"{unit_label(unit)}: {reason} (retries used: {used}, max_retries: {limit}). Escalate, or pass "
-            "allow_retry_overflow=True to spawn another Build card (recorded in trail.db)."
-        )
-    return True, entry
 
 
 def unit_label(unit: Optional[str]) -> str:

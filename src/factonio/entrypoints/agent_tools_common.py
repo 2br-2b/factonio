@@ -4,6 +4,7 @@ schema fragments."""
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -90,6 +91,17 @@ MAX_RETRIES_HELP = "Max Retries per Unit before escalating (>= 1)."
 def passthrough(args: dict[str, Any], *names: str) -> dict[str, Any]:
     """Optional raw arguments forwarded only when present, so the domain validates (fails closed) on them."""
     return {name: args[name] for name in names if args.get(name) is not None}
+
+
+def completion_metadata(args: Any) -> Any:
+    """A ``kanban_complete`` call's ``metadata``: an object as given, a JSON text decoded (undecodable: ``None``)."""
+    value = args.get("metadata") if isinstance(args, Mapping) else None
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
 
 
 def present(args: dict[str, Any], *names: str) -> dict[str, Any]:

@@ -399,6 +399,34 @@ class TestImplicitUnitRetrySummary(unittest.TestCase):
                          legacy["by_unit"].keys())
 
 
+class TestNewestRoundEvidence(unittest.TestCase):
+    """What the Retry limit may assess: the Unit's Build Cards and whether its newest round has any evidence."""
+
+    def test_unit_builds_are_the_units_build_cards_in_card_order_archived_too(self):
+        tasks = [card("t_b2", "build", 3, status="archived"), card("t_b1", "build", 0), card("t_c", "code", 1),
+                 card("t_x", "build", 2, unit="other"), card("t_n", "build", 4, unit=None)]
+        self.assertEqual([c["id"] for c in fl.unit_builds(tasks, "u1")], ["t_b1", "t_b2"])
+        self.assertEqual([c["id"] for c in fl.unit_builds(tasks, None)], ["t_n"])
+        self.assertEqual(fl.unit_builds(None, "u1"), [])
+
+    def test_only_a_completed_verdict_or_receipt_of_the_newest_round_counts(self):
+        tasks, runs = round_one()
+        self.assertTrue(fl.newest_round_has_evidence(tasks, runs, [], unit="u1"))
+        self.assertFalse(fl.newest_round_has_evidence(tasks, runs, [], unit="other"))
+        running = [{**t, "status": "running"} if t["id"] != "t_b1" else t for t in tasks]
+        self.assertFalse(fl.newest_round_has_evidence(running, runs, [], unit="u1"))
+        newer = [*tasks, card("t_b2", "build", 3)]
+        self.assertFalse(fl.newest_round_has_evidence(newer, runs, [], unit="u1"))
+        self.assertTrue(fl.newest_round_has_evidence(newer, runs, [receipt("d_1", "fail", ["x"], card_id="t_b2", head=SHA2)],
+                                                     unit="u1"))
+        for other in (receipt("d_2", "fail", ["x"], card_id="t_b1"), receipt("d_3", "fail", ["x"], card_id="t_b2",
+                                                                              unit="other")):
+            with self.subTest(receipt=other["id"]):
+                self.assertFalse(fl.newest_round_has_evidence(newer, runs, [other], unit="u1"))
+        self.assertFalse(fl.newest_round_has_evidence(tasks[1:], runs, [], unit="u1"))  # no Build: nothing to assess
+        self.assertFalse(fl.newest_round_has_evidence(tasks, None, None, unit="u1"))
+
+
 def tied(cid: str, kind: str, seq: Optional[int], *, header: str = "", parents: tuple[str, ...] = ()) -> dict[str, Any]:
     """A card created at the same second as every other `tied` card; ``seq`` is its Kanban rowid."""
     return {**card(cid, kind, 0, header=header), **({"seq": seq} if seq is not None else {}), "parents": list(parents)}

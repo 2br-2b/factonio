@@ -52,6 +52,7 @@ EXPECTED_SKILLS = (
     "verify-formal",
     "verify-specialist",
     "onboard",
+    "assess",
 )
 
 MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")

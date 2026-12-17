@@ -203,7 +203,7 @@ class TestSpawnImplementationGuards(unittest.TestCase):
             self.assertEqual(res["unit"], "api-guards")
             ev = _rows("spawn_build")[0]["evidence"]
             self.assertEqual(ev["unit"], "api-guards")
-            self.assertNotIn("retry_overflow_override", ev)
+            self.assertNotIn("retry_decision_id", ev)
             self.assertNotIn("closed_workstream_override", ev)
             legacy = spawn_build_card(REPO, "acme-svc-legacy", "Unit B", "Do B")
             self.assertNotIn("unit", legacy)
@@ -249,7 +249,6 @@ class TestSpawnImplementationGuards(unittest.TestCase):
             _register(home)
             bad_calls: list[dict[str, Any]] = [
                 {"unit": ""}, {"unit": "Bad Unit"}, {"unit": 3}, {"unit": "holdout-x"},
-                {"allow_retry_overflow": 1}, {"allow_retry_overflow": "yes"}, {"allow_retry_overflow": None},
                 {"allow_closed_workstream": 0}, {"allow_closed_workstream": "true"},
             ]
             for kw in bad_calls:
@@ -259,7 +258,7 @@ class TestSpawnImplementationGuards(unittest.TestCase):
             self.assertEqual(_rows("spawn_build"), [])
             self.assertFalse((get_root_hermes_home_path() / "plugin-data" / "factonio" / "runs" / WS).exists())
 
-    def test_retry_budget_enforced_per_unit_with_logged_override(self):
+    def test_retry_budget_enforced_per_unit_without_override(self):
         from factonio.orchestrator import spawn_build_card
 
         with isolated_hermes_home(stores=True) as home:
@@ -273,13 +272,12 @@ class TestSpawnImplementationGuards(unittest.TestCase):
                 seed.assert_not_called()
             self.assertEqual(set(_tasks()), {first["task_id"], retry["task_id"]})
             other = spawn_build_card(REPO, WS, "B", "Do B", unit="other-unit")
-            forced = spawn_build_card(REPO, WS, "A forced", "Retry A", unit="api-guards",
-                                               allow_retry_overflow=True)
-            self.assertEqual(forced["unit"], "api-guards")
+            with self.assertRaises(TypeError):
+                spawn_build_card(REPO, WS, "A forced", "Retry A", unit="api-guards", **{"allow_retry_overflow": True})
             evidence = {r["card_id"]: r["evidence"] for r in _rows("spawn_build")}
-            self.assertIs(evidence[forced["task_id"]]["retry_overflow_override"], True)
+            self.assertEqual(set(evidence), {first["task_id"], retry["task_id"], other["task_id"]})
             for tid in (first["task_id"], retry["task_id"], other["task_id"]):
-                self.assertNotIn("retry_overflow_override", evidence[tid])
+                self.assertNotIn("retry_decision_id", evidence[tid])
 
     def test_unknown_retry_budget_denies_repeat_build(self):
         from factonio.orchestrator import get_repo, spawn_build_card
@@ -314,7 +312,7 @@ class TestSpawnImplementationGuards(unittest.TestCase):
                   body=UNIT_STAMP)
             insert_task_runs(_board(), "t_b", EXEMPT_RUNS)
             retry = spawn_build_card(REPO, WS, "A retry", "Retry A", unit="api-guards")
-            self.assertNotIn("retry_overflow_override",
+            self.assertNotIn("retry_decision_id",
                              {r["card_id"]: r["evidence"] for r in _rows("spawn_build")}[retry["task_id"]])
             insert_task_runs(_board(), retry["task_id"], [{"outcome": "crashed", "error": "pid 9 exited with code 1"},
                                                           EXEMPT_RUNS[2]])
@@ -477,7 +475,7 @@ class TestToolsAndCli(unittest.TestCase):
         for name in ("factonio_start", "factonio_spawn_build", "factonio_spawn_verify"):
             self.assertEqual(props[name]["unit"]["type"], "string")
             self.assertNotIn("unit", tools[name]["schema"]["parameters"]["required"])
-        self.assertEqual(props["factonio_spawn_build"]["allow_retry_overflow"]["type"], "boolean")
+        self.assertNotIn("allow_retry_overflow", props["factonio_spawn_build"])
         for name in ("factonio_spawn_build", "factonio_spawn_design"):
             self.assertEqual(props[name]["allow_closed_workstream"]["type"], "boolean")
         self.assertEqual(props["factonio_update_repo"]["max_retries"]["minimum"], 1)
@@ -647,7 +645,7 @@ class TestSpawnSerialization(unittest.TestCase):
             self.assertIn("Retry budget exhausted", str(errors[0]))
             self.assertEqual(set(_tasks()), {initial["task_id"], ok[0]["task_id"]})
             for row in _rows("spawn_build"):
-                self.assertNotIn("retry_overflow_override", row["evidence"])
+                self.assertNotIn("retry_decision_id", row["evidence"])
 
     def test_spawn_lock_excludes_other_processes(self):
         import subprocess
@@ -740,11 +738,14 @@ class TestToolNullFlags(unittest.TestCase):
         tools = _tools()
         with isolated_hermes_home(stores=True) as home:
             _register(home)
-            for flag in ("allow_retry_overflow", "allow_closed_workstream"):
-                out = _call_tool(tools, "factonio_spawn_build", repo=REPO, workstream=WS, title="A", body="Do",
-                                 **{flag: None})
-                self.assertIs(out.get("ok"), False, out)
-                self.assertIn(f"{flag} must be a boolean", out.get("error", ""))
+            out = _call_tool(tools, "factonio_spawn_build", repo=REPO, workstream=WS, title="A", body="Do",
+                             allow_closed_workstream=None)
+            self.assertIs(out.get("ok"), False, out)
+            self.assertIn("allow_closed_workstream must be a boolean", out.get("error", ""))
+            out = _call_tool(tools, "factonio_spawn_build", repo=REPO, workstream=WS, title="A", body="Do",
+                             allow_retry_overflow=None)
+            self.assertIs(out.get("ok"), False, out)
+            self.assertIn("the owner records a Retry-limit decision", out.get("error", ""))
             out = _call_tool(tools, "factonio_spawn_design", repo=REPO, workstream=WS, allow_closed_workstream=None)
             self.assertIs(out.get("ok"), False, out)
             self.assertEqual(_tasks(), {})

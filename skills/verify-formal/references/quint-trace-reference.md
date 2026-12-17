@@ -89,6 +89,8 @@ The trace config's optional `backend` selects the Formal Backend: `quint` (defau
 - Steps `sany` (parse), `tlc` (bounded simulation: `-simulate num=<max_samples> -depth <max_steps> -seed <seed>` checking every invariant) and `replay` (one TLC run per JSONL trace through a generated replay module). The receipt's `backend` is `"tlc"`.
 - Fail closed: a diverging trace (TLC deadlock, exit 11), an invariant violation (exit 12), any other non-zero exit, or a replay whose output lacks `<n> distinct states found` with `n` at least the trace's record count (the recorded `init` matches no initial state) rejects the trace (tool exit `1`). An unset, relative, missing or non-regular-file jar, a missing `java` (`126` / `127`) or a timeout is unrunnable (tool exit `2`). Malformed trace contents (schema or literal errors) are rejected before any process starts; a missing or unreadable trace file still runs `sany` / `tlc` (unless `--skip-model-check`) and then fails as an invalid trace (exit `1`); an unrunnable jar exits `2`.
 - Files are staged in a throwaway `factonio-tlc-*` temp dir (TLC writes `*_TTrace_*.tla` into its working directory); the checkout is never written.
+- Model check without a trace (no `--trace`, `$FACTONIO_FORMAL_TRACE_JSONL` unset): SANY parse plus the bounded TLC simulation, e.g. `python3 tools/formal_trace_check.py --config .factonio/formal/<name>_trace.json --json`.
+- Broken variant (`mutation_proof`): commit `<name>_broken.tla` (module `<name>_broken`) and run that command with `--spec .factonio/formal/<name>_broken.tla --module <name>_broken`: it must exit `1` (TLC invariant violation, exit `12`); exit `2` is unrunnable, not a proof.
 
 ## Drift classifier
 

@@ -152,8 +152,10 @@ def phase_passed(cards: list[dict[str, Any]], phase: str) -> bool:
 # Exact precedence order: skills win over titles; first match wins within each table.
 # Historical skills and title prefixes (implement, verify-diff, verify-blackbox) classify into the canonical phases.
 # The specialist reviewer skill comes first and has no title rule: its title (which names an owner-chosen reviewer)
-# is never read, so no reviewer name can make it a built-in check.
+# is never read, so no reviewer name can make it a built-in check. The Retry-limit assessment comes first in both
+# tables, so neither its skill nor its `[assess]` title can classify it as a Build or Verify Card.
 _SKILL_PHASE_ORDER: tuple[tuple[str, str], ...] = (
+    ("factonio:assess", "assess"),
     ("factonio:verify-specialist", "verify-specialist"),
     ("factonio:verify-diff", "verify-code"),
     ("factonio:verify-code", "verify-code"),
@@ -165,6 +167,7 @@ _SKILL_PHASE_ORDER: tuple[tuple[str, str], ...] = (
     ("factonio:build", "build"),
 )
 _TITLE_PHASE_RULES: tuple[tuple[str, Optional[str], str], ...] = (
+    ("[assess]", None, "assess"),
     ("[define]", "definition:", "define"),
     ("[design]", "design:", "design"),
     ("[verify:diff]", "diff check", "verify-code"),

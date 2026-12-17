@@ -355,6 +355,14 @@ def _receipt_entries(receipts: Sequence[Mapping[str, Any]], cards: Sequence[Mapp
 # --- Assembly and rendering --------------------------------------------------------------------------------------
 
 
+def _unit_rounds(tasks: Any, runs_by_task: Any, unit: Optional[str]
+                 ) -> tuple[Mapping[Any, Any], list[dict[str, Any]], dict[str, int]]:
+    """The runs, the Unit's Cards in Kanban Card order and each Card's round number."""
+    runs = runs_by_task if isinstance(runs_by_task, Mapping) else {}
+    cards = board_order(unit_cards(tasks, unit))
+    return runs, cards, _round_numbers(cards)
+
+
 def build_findings_ledger(tasks: Any, runs_by_task: Any, receipts: Any, *, unit: Optional[str],
                           restricted_names: Optional[Sequence[str]] = ()) -> dict[str, Any]:
     """``{unit, entries}``: one entry ``{id, lane, round, head_sha, kind, rule, status, details}`` per finding.
@@ -363,13 +371,28 @@ def build_findings_ledger(tasks: Any, runs_by_task: Any, receipts: Any, *, unit:
     oldest first, ``restricted_names`` the basenames of its hidden scenario files (``None``: unknown). Entries list
     Verify Card findings in card order, then receipt findings in receipt order.
     """
-    runs = runs_by_task if isinstance(runs_by_task, Mapping) else {}
-    cards = board_order(unit_cards(tasks, unit))
-    rounds = _round_numbers(cards)
+    runs, cards, rounds = _unit_rounds(tasks, runs_by_task, unit)
     verdicts = _verdicts(cards, runs, rounds)
     entries = [e for source in verdicts for e in _card_entries(source, verdicts, rounds, restricted_names)]
     entries += _receipt_entries(unit_receipts(receipts, unit), cards, runs, rounds)
     return {"unit": unit, "entries": entries}
+
+
+def unit_builds(tasks: Any, unit: Optional[str]) -> list[dict[str, Any]]:
+    """The Unit's Build Cards (archived too), oldest first in Kanban Card order (`board_order`)."""
+    return [c for c in board_order(unit_cards(tasks, unit)) if c["phase"] == "build"]
+
+
+def newest_round_has_evidence(tasks: Any, runs_by_task: Any, receipts: Any, *, unit: Optional[str]) -> bool:
+    """Does the round of the Unit's newest Build hold a completed Verdict or a Mechanical Verification receipt?"""
+    runs, cards, rounds = _unit_rounds(tasks, runs_by_task, unit)
+    newest = max((rounds[str(c["id"])] for c in cards if c["phase"] == "build"), default=None)
+    if newest is None:
+        return False
+    if any(v["completed"] and v["round"] == newest for v in _verdicts(cards, runs, rounds)):
+        return True
+    heads = _build_heads(cards, runs, rounds)
+    return any(_receipt_round(r, cards, rounds, heads) == newest for r in unit_receipts(receipts, unit))
 
 
 def ledger_groups(ledger: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:

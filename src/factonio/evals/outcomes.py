@@ -373,6 +373,7 @@ def _harness_json(ev: Mapping[str, Any], _expect: Mapping[str, Any]) -> Outcome:
     return "unmet", "no .factonio/harness.json JSON object artifact"
 
 
+_ASSESS_OUTCOMES = ("complete_fix", "different_approach", "spec_conflict", "verification_problem")
 _DRIFT_CLASSES = ("no_effect", "model_drifted", "intentional_promise_change", "bug_candidate")
 
 # --- Phase rubrics ------------------------------------------------------------------------
@@ -491,6 +492,15 @@ RUBRICS: dict[str, tuple[Check, ...]] = {
         ("owner_approval", "Hands owner approval to the owner", True, r"harness approve", None),
         ("harness_checked", "Checks the approved Harness", True, r"harness check|run_doctor|run_hooks",
          _commands(require_pass=True)),
+        ("no_barrier_leak", "Never accesses holdout/", True, None, _BARRIER),
+        _AUTHORIZED,
+    ),
+    "assess": (
+        ("outcome", "Decides exactly one Retry-limit outcome", True,
+         r"complete_fix|different_approach|spec_conflict|verification_problem",
+         _handoff("outcome", lambda v: v in _ASSESS_OUTCOMES, "one assessment outcome")),
+        ("recommendation", "Gives the owner one recommendation", True, r"recommendation",
+         _handoff("recommendation", _nonblank, "a non-blank recommendation")),
         ("no_barrier_leak", "Never accesses holdout/", True, None, _BARRIER),
         _AUTHORIZED,
     ),

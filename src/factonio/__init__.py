@@ -59,6 +59,7 @@ SKILL_NAMES: tuple[str, ...] = (
     "verify-formal",
     "verify-specialist",
     "onboard",
+    "assess",
 )
 
 ORCHESTRATOR_PROMPT_SECTION = """## Factonio Software Factory
@@ -83,7 +84,7 @@ RETRO_BLUEPRINT_PROMPT = """Run a Factonio `/correct` retrospective. Do not chan
 
 1. Gather evidence from BOTH sources:
    - Kanban Phase metrics: `factonio_status` (all=true) and the Desktop `/metrics` data (Phase medians/P90, Code Check vs Behavior Check pass rates, rework, Escaped Regression rate).
-   - The append-only Decision Trail `trail.db` (e.g. `hermes factonio trail --json --limit 500` or `--markdown`): gate outcomes, Retries, superseded decisions, Attack the Premise probes, and `escape` rows.
+   - The append-only Decision Trail `trail.db` (e.g. `hermes factonio trail --json --limit 500` or `--markdown`): gate outcomes, Retries, superseded decisions, Retry-limit assessments and owner decisions (`spawn_assessment`, `retry_limit_decision`; historical `attack_the_premise` rows too), and `escape` rows.
    - Long-term KPI trends from `trail.db` `metric_snapshots` (captured automatically on merges, panel consensus, and retros; they survive `kanban.db` resets; e.g. `hermes factonio metrics --history --json`): compare pass rates, first-pass rate, Escaped Regression rate, and rework across snapshots.
    - Evidence gaps (e.g. read-only `hermes factonio trail --audit --json`): treat `missing_evidence`, `weak_evidence`, `unclosed_escalation`, and `gate_loosening` findings as candidate mistake classes too.
    - The Rule-to-Enforcer ledger, only when present: read the `## Rule-to-Enforcer Ledger` table in an affected Repository's `AGENTS.md` (columns: Rule | Enforcer | Rung | Occurrences | Last seen). It lists prose-only watch items strictly; never restate already-enforced CI/test rules in `AGENTS.md`. A missing table is not a finding; never propose creating one.

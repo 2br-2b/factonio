@@ -161,6 +161,8 @@ VERIFY_PHASES: frozenset[str] = frozenset({"verify-code", "verify-behavior"})
 # Owner-configured specialist reviewer Cards: their own phase, deliberately outside `VERIFY_PHASES`, so no built-in
 # Code Check / Behavior Check / Verification Panel reader ever counts one.
 SPECIALIST_PHASE = "verify-specialist"
+# The read-only Retry-limit assessment Card: neither a Build nor a Verify Card for any reader.
+ASSESS_PHASE = "assess"
 
 # --- GLOSSARY.md read-compatibility ----------------------------------------------------------------
 # Writers emit the canonical names (`build`, `verify-code`, `verify-behavior`); historical `kanban.db` /
@@ -168,7 +170,7 @@ SPECIALIST_PHASE = "verify-specialist"
 PHASE_ALIASES: dict[str, str] = {"implement": "build"}
 # Card / eval phases: every canonical key plus legacy and separator spellings.
 CARD_PHASES: tuple[str, ...] = (
-    "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", SPECIALIST_PHASE,
+    "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", SPECIALIST_PHASE, ASSESS_PHASE,
 )
 CARD_PHASE_ALIASES: dict[str, str] = {
     "implement": "build",
@@ -200,6 +202,8 @@ CARD_PHASE_ALIASES: dict[str, str] = {
     "verify-specialist": SPECIALIST_PHASE,
     "verify_specialist": SPECIALIST_PHASE,
     "verify:specialist": SPECIALIST_PHASE,
+    "assess": ASSESS_PHASE,
+    "assessment": ASSESS_PHASE,
     "definition": "define",
     "define": "define",
 }

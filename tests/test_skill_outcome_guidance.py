@@ -402,7 +402,7 @@ class TestContractStrengthAndBudget(unittest.TestCase):
         from factonio.evals.eval_skills import measure_skill_bloat
 
         tokens = [measure_skill_bloat(p) for p in SKILL_FILES]
-        self.assertEqual(len(tokens), 9)
+        self.assertEqual(len(tokens), 10)
         for res in tokens:
             self.assertLessEqual(res["estimated_tokens"], 3000, res)
         self.assertLessEqual(sum(r["estimated_tokens"] for r in tokens), BASE_SKILL_TOKENS)
