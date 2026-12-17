@@ -123,7 +123,7 @@ def owner_rwx(parent_fd: int, name: str, ident: tuple[int, int]) -> None:
     try:
         mode = stat.S_IMODE(os.fstat(pin).st_mode)
         if mode & 0o700 != 0o700:
-            os.chmod(f"/proc/self/fd/{pin}" if _O_PATH else pin, mode | 0o700)
+            os.chmod(f"/dev/fd/{pin}" if _O_PATH else pin, mode | 0o700)
     finally:
         os.close(pin)
 

@@ -1,8 +1,10 @@
 name: Security
 
-# Supply-chain and workflow hygiene: zizmor audits every workflow (SARIF to code scanning) and
-# OpenSSF Scorecard grades the Repository. Scorecard never runs on pull requests (it needs
-# `id-token: write` to publish results), and no job reads secrets or runs pull request code.
+# Supply-chain and workflow hygiene: zizmor audits every workflow (SARIF to code scanning),
+# OpenSSF Scorecard grades the Repository, and the Hermes install scan blocks any commit the
+# Hermes plugin installer would not rate `safe`. Scorecard never runs on pull requests (it needs
+# `id-token: write` to publish results). No job reads secrets; only the install scan runs pull
+# request code, with `contents: read` and no persisted credentials.
 
 on:
   push:
@@ -34,6 +36,36 @@ jobs:
         with:
           persist-credentials: false
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1  # v0.9.2
+
+  hermes-install-scan:
+    name: Hermes install scan
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read  # check out the event revision and Hermes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: factonio
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: main
+          path: hermes-agent
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+      # The scanner's only third-party import; pinned by the wheel hash in Hermes' uv.lock.
+      - name: Install the Hermes scanner prerequisite
+        run: |
+          python -m venv "$RUNNER_TEMP/scan-venv"
+          printf '%s\n' 'ruamel.yaml==0.18.16 --hash=sha256:048f26d64245bae57a4f9ef6feb5b552a386830ef7a826f235ffb804c59efbba' > "$RUNNER_TEMP/scan-requirements.txt"
+          "$RUNNER_TEMP/scan-venv/bin/python" -m pip install --no-deps --require-hashes -r "$RUNNER_TEMP/scan-requirements.txt"
+      - name: Scan the committed revision
+        run: '"$RUNNER_TEMP/scan-venv/bin/python" factonio/tools/check_hermes_security_scan.py --repo-dir factonio --hermes-dir hermes-agent'
 
   scorecard:
     name: OpenSSF Scorecard

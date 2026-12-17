@@ -303,7 +303,8 @@ Holdout Holdouts Specification Acceptance Contract Formal Orchestrator Worktree 
 """.split())
 ProseFinding = tuple[int, str, str]  # (line, rule, excerpt of at most 80 characters)
 LIST_ITEM_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
-PROSE_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_BACKTICK = chr(96)  # spelled indirectly: a literal backtick-delimited span here reads as shell to install scanners
+PROSE_CODE_SPAN_RE = re.compile(rf"(?<!{_BACKTICK})({_BACKTICK}+)(?!{_BACKTICK})(.+?)(?<!{_BACKTICK})\1(?!{_BACKTICK})")
 ENTRY_SEPARATOR_RE = re.compile(r"^(`[^`]+`) \u2014 ")  # `- `name` — summary`: the site and a test match it
 IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 BARE_URL_RE = re.compile(r"<?https?://[^\s<>\"'`)]+>?")

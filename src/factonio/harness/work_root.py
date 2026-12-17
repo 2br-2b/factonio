@@ -250,7 +250,7 @@ def _owner_rwx_at(parent_fd: int, name: str, forbidden_bits: int, ident: Optiona
         st = os.fstat(fd)
         if not owned_dir(st, forbidden_bits, ident):
             return None
-        os.chmod(f"/proc/self/fd/{fd}", 0o700)
+        os.chmod(f"/dev/fd/{fd}", 0o700)
         return st.st_dev, st.st_ino
     finally:
         os.close(fd)

@@ -9,6 +9,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -1101,6 +1103,242 @@ class TestArchMapDesktop(_ArchRepo):
         self.assert_fails("depcruise printed invalid JSON", "--require-desktop")
         (self.root / ".dependency-cruiser.cjs").unlink()
         self.assert_fails(".dependency-cruiser.cjs not found", "--require-desktop")
+
+
+SCAN_TOOL = PLUGIN_ROOT / "tools" / "check_hermes_security_scan.py"
+STUB_SCANNER = """import json, os
+from pathlib import Path
+from types import SimpleNamespace
+PLUGIN_SCANNER_VERSION = "stub-v1"
+def scan_plugin(plugin_dir):
+    seen = {"dir": str(plugin_dir), "files": sorted(p.relative_to(plugin_dir).as_posix() for p in plugin_dir.rglob("*"))}
+    Path(os.environ["STUB_SEEN"]).write_text(json.dumps(seen))
+    spec = json.loads((plugin_dir / "scan.json").read_text())
+    if "crash" in spec:
+        raise RuntimeError(spec["crash"])
+    return SimpleNamespace(verdict=spec["verdict"], findings=[SimpleNamespace(**f) for f in spec["findings"]])
+"""
+
+
+def _finding(severity: str, file: str, line: int, match: str = "m", category: str = "c") -> dict:
+    return {"severity": severity, "pattern_id": f"{severity}_id", "category": category, "file": file, "line": line,
+            "match": match}
+
+
+class TestHermesSecurityScan(unittest.TestCase):
+    """`tools/check_hermes_security_scan.py` end to end against a stub Hermes checkout and real temporary Git
+    history: the stub's verdict comes from the committed ``scan.json`` it is handed."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.hermes = self.tmp / "hermes"
+        (self.hermes / "hermes_cli").mkdir(parents=True)
+        (self.hermes / "hermes_cli" / "__init__.py").write_text("")
+        (self.hermes / "hermes_cli" / "plugins_install_scan.py").write_text(STUB_SCANNER)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.seen = self.tmp / "seen.json"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(STUB_SEEN=str(self.seen), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        TMPDIR=str(self.tmp))
+        self.git("init", "-q")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=self.repo,
+                       env=self.env, check=True, capture_output=True)
+
+    def commit(self, verdict: str, findings: list[dict], **extra: str) -> None:
+        (self.repo / "scan.json").write_text(json.dumps({"verdict": verdict, "findings": findings, **extra}))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+
+    def scan(self, *args: str, hermes: Path | None = None, env: dict | None = None) -> tuple[int, str, str]:
+        proc = subprocess.run([sys.executable, "-B", str(SCAN_TOOL), "--repo-dir", str(self.repo), "--hermes-dir",
+                               str(hermes or self.hermes), *args], env=env or self.env, capture_output=True,
+                              text=True, timeout=120)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def both(self) -> tuple[int, str, dict]:
+        """Text and JSON runs of one commit: same exit decision, JSON is one object."""
+        code, text, _ = self.scan()
+        json_code, out, err = self.scan("--json")
+        self.assertEqual((code, err), (json_code, ""))
+        return code, text, json.loads(out)
+
+    def assert_cleaned(self) -> None:
+        self.assertFalse(Path(json.loads(self.seen.read_text())["dir"]).parent.exists())
+
+    def test_safe_commit_passes_on_the_committed_snapshot_of_a_dirty_checkout(self) -> None:
+        self.commit("safe", [_finding("medium", "a.py", 3), _finding("low", "b.md", 1)])
+        (self.repo / "scan.json").write_text(json.dumps({"verdict": "dangerous", "findings": []}))
+        (self.repo / "staged.txt").write_text("x")
+        self.git("add", "staged.txt")
+        (self.repo / "untracked.txt").write_text("x")
+        code, text, report = self.both()
+        self.assertEqual(code, 0)
+        self.assertEqual(report, {"scanner_version": "stub-v1", "verdict": "safe",
+                                  "counts": {"critical": 0, "high": 0, "medium": 1, "low": 1}, "findings": []})
+        self.assertIn("Hermes install scan (stub-v1): safe\ncounts: critical=0 high=0 medium=1 low=1\n", text)
+        self.assertEqual(json.loads(self.seen.read_text())["files"], ["scan.json"])
+        self.assert_cleaned()
+
+    def test_caution_reports_high_findings_and_fails(self) -> None:
+        self.commit("caution", [_finding("medium", "m.py", 2), _finding("high", "src/x.py", 9, "chmod")])
+        code, text, report = self.both()
+        self.assertEqual((code, report["verdict"]), (1, "caution"))
+        self.assertEqual(report["counts"], {"critical": 0, "high": 1, "medium": 1, "low": 0})
+        self.assertEqual(report["findings"], [{"severity": "high", "pattern_id": "high_id", "file": "src/x.py",
+                                               "line": 9, "match": "chmod"}])
+        self.assertIn("HIGH high_id src/x.py:9: chmod", text)
+
+    def test_dangerous_lists_every_blocking_location_with_secrets_masked_and_controls_escaped(self) -> None:
+        self.commit("dangerous", [_finding("high", "h.py", 4, "a\x1b[31mb"),
+                                  _finding("critical", "k.py", 7, "ABCD" + "z" * 20, "credential_exposure")])
+        code, text, report = self.both()
+        self.assertEqual((code, report["verdict"]), (1, "dangerous"))
+        self.assertEqual([(f["severity"], f["file"], f["line"]) for f in report["findings"]],
+                         [("critical", "k.py", 7), ("high", "h.py", 4)])
+        self.assertIn("CRITICAL critical_id k.py:7: ABCD...[24 chars redacted]\n", text)
+        self.assertIn("HIGH high_id h.py:4: a\\x1b[31mb\n", text)
+        self.assertNotIn("z" * 20, text + json.dumps(report))
+        self.assertNotIn("\x1b", text)
+
+    def test_unknown_verdicts_fail_and_errors_fail_closed_with_cleanup(self) -> None:
+        self.commit("weird", [])
+        code, _, report = self.both()
+        self.assertEqual((code, report["verdict"]), (1, "weird"))
+        for spec, findings, needle in ((dict(crash="boom"), [], "scan failed: RuntimeError: boom"),
+                                       ({}, [_finding("bogus", "a", 1)], "unknown severity 'bogus'"),
+                                       ({}, [{**_finding("high", "a", 1), "severity": ["high"]}],
+                                        "unknown severity \"['high']\"")):
+            with self.subTest(needle=needle):
+                self.commit("safe", findings, **spec)
+                for args in ((), ("--json",)):
+                    code, out, err = self.scan(*args)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn(needle, err)
+                self.assert_cleaned()
+
+    def test_missing_head_repo_or_scanner_checkout_is_an_error(self) -> None:
+        code, out, err = self.scan("--json")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("error: git rev-parse failed", err)
+        self.commit("safe", [])
+        code, out, err = self.scan(hermes=self.tmp / "absent")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("has no hermes_cli/plugins_install_scan.py", err)
+        (self.hermes / "hermes_cli" / "plugins_install_scan.py").write_text("raise ImportError('no yaml')\n")
+        code, out, err = self.scan()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("cannot load the Hermes scanner: no yaml", err)
+
+    def test_archive_entries_escaping_the_staging_directory_are_refused(self) -> None:
+        (self.repo / "escape").symlink_to(self.tmp / "hermes")
+        self.commit("safe", [])
+        code, out, err = self.scan()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("cannot stage the HEAD archive", err)
+        self.assertFalse(self.seen.exists())
+        self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith("hermes-scan-")], [])
+
+    def test_checkout_local_and_global_attributes_cannot_alter_the_committed_snapshot(self) -> None:
+        (self.repo / "hidden.py").write_text("x")
+        (self.repo / "meta.txt").write_text("x")
+        (self.repo / ".gitattributes").write_text("meta.txt export-ignore\n")
+        self.commit("$Format:safe$", [])
+        (self.repo / ".git" / "info" / "attributes").write_text("hidden.py export-ignore\nscan.json export-subst\n")
+        (self.tmp / "attrs").write_text("hidden.py export-ignore\n*.json export-subst\n")
+        (self.tmp / "gitconfig").write_text(f"[core]\n\tattributesFile = {self.tmp / 'attrs'}\n")
+        for env in (self.env, {**self.env, "GIT_CONFIG_GLOBAL": str(self.tmp / "gitconfig")}):
+            code, out, err = self.scan("--json", env=env)
+            self.assertEqual((code, json.loads(out)["verdict"], err), (1, "$Format:safe$", ""))
+            self.assertEqual(json.loads(self.seen.read_text())["files"], [".gitattributes", "hidden.py", "scan.json"])
+            self.assert_cleaned()
+
+    def test_sha256_repository_scans_its_committed_snapshot(self) -> None:
+        shutil.rmtree(self.repo / ".git")
+        self.git("init", "-q", "--object-format=sha256")
+        self.commit("safe", [])
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        (self.repo / ".git" / "info" / "attributes").write_text("scan.json export-ignore\n")
+        (self.repo / "scan.json").write_text(json.dumps({"verdict": "dangerous", "findings": []}))
+        (self.repo / "dirty.txt").write_text("x")
+        code, text, report = self.both()
+        self.assertEqual((code, report["verdict"]), (0, "safe"))
+        self.assertIn("PASS: safe", text)
+        self.assertEqual(json.loads(self.seen.read_text())["files"], ["scan.json"])
+        self.assert_cleaned()
+
+    def test_inherited_git_environment_cannot_redirect_repo_dir(self) -> None:
+        self.commit("dangerous", [_finding("critical", "k.py", 1)])
+        other = self.tmp / "other"
+        subprocess.run(["git", "init", "-q", str(other)], env=self.env, check=True, capture_output=True)
+        (other / "scan.json").write_text(json.dumps({"verdict": "safe", "findings": []}))
+        for args in (("add", "scan.json"), ("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c")):
+            subprocess.run(["git", "-C", str(other), *args], env=self.env, check=True, capture_output=True)
+        git_dir = other / ".git"
+        env = {**self.env, "GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(other), "GIT_COMMON_DIR": str(git_dir),
+               "GIT_INDEX_FILE": str(git_dir / "index"), "GIT_OBJECT_DIRECTORY": str(git_dir / "objects"),
+               "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.attributesFile", "GIT_CONFIG_VALUE_0": "/x"}
+        code, out, err = self.scan("--json", env=env)
+        report = json.loads(out)
+        self.assertEqual((code, report["verdict"], report["counts"]["critical"], err), (1, "dangerous", 1, ""))
+
+    def test_prose_code_span_pattern_is_unchanged(self) -> None:
+        tick = "\x60"
+        base = re.compile("(?<!X)(X+)(?!X)(.+?)(?<!X)\\1(?!X)".replace("X", tick))
+        self.assertEqual((integrity.PROSE_CODE_SPAN_RE.pattern, integrity.PROSE_CODE_SPAN_RE.flags),
+                         (base.pattern, base.flags))
+
+
+@unittest.skipUnless(getattr(os, "O_PATH", 0), "Linux O_PATH descriptor recovery")
+class TestDescriptorChmodRecovery(unittest.TestCase):
+    """The three ``O_PATH`` chmod paths recover a mode-0000 directory through its pinned descriptor and never change a
+    symlink's target or a directory swapped in after the scan."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.locked, self.target = self.root / "locked", self.root / "target"
+        for d in (self.locked, self.target):
+            d.mkdir()
+            d.chmod(0)
+            self.addCleanup(d.chmod, 0o700)
+        (self.root / "link").symlink_to(self.target)
+        self.fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, self.fd)
+
+    def modes(self) -> tuple[int, int]:
+        return stat.S_IMODE(self.locked.stat().st_mode), stat.S_IMODE(self.target.stat().st_mode)
+
+    def test_fs_primitives_fchmod_nofollow(self) -> None:
+        from factonio.harness.runtime_parts.fs_primitives import fchmod_nofollow
+
+        fchmod_nofollow(self.root, "link", 0o700, directory=True)
+        fchmod_nofollow(self.root, "locked", 0o700, directory=True)
+        self.assertEqual(self.modes(), (0o700, 0))
+
+    def test_work_root_owner_rwx_at(self) -> None:
+        from factonio.harness.work_root import _owner_rwx_at
+
+        self.assertIsNone(_owner_rwx_at(self.fd, "link", 0, None))
+        st = self.locked.lstat()
+        self.assertEqual(_owner_rwx_at(self.fd, "locked", 0, None), (st.st_dev, st.st_ino))
+        self.assertEqual(self.modes(), (0o700, 0))
+
+    def test_worktree_fs_owner_rwx(self) -> None:
+        from factonio.repos.worktree_fs import owner_rwx
+
+        st = self.target.lstat()
+        with self.assertRaises(OSError):  # "locked" is not the scanned directory: refused, left alone
+            owner_rwx(self.fd, "locked", (st.st_dev, st.st_ino))
+        self.assertEqual(self.modes(), (0, 0))
+        st = self.locked.lstat()
+        owner_rwx(self.fd, "locked", (st.st_dev, st.st_ino))
+        self.assertEqual(self.modes(), (0o700, 0))
 
 
 if __name__ == "__main__":
