@@ -1,15 +1,18 @@
-"""Read-only inputs of a new Code Check / Behavior Check Card: its lane's ``## Prior Findings`` and the Retry-round
-public-surface rule (kanban.db reads only; the rules live in `verification.findings_ledger`)."""
+"""Read-only inputs of a new Code Check / Behavior Check Card: its lane's ``## Prior Findings``, the Retry-round
+public-surface rule and the recurring non-code findings that refuse Verify (kanban.db and trail.db reads only; the
+rules live in `verification.findings_ledger`)."""
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any, Callable, Optional
 
 from ..foundation.store_kanban import query_workstream_cards, resolve_kanban_db_path
+from ..trail import query_decisions_in_append_order
 from ..verification.findings_ledger import (
-    VERIFY_LANES, build_card_count, build_findings_ledger, completed_verdict_lanes, parse_prior_findings_stamp,
-    prior_findings, prior_findings_stamp, recorded_findings, render_prior_findings, surface_rule_section,
-    verdict_report_section,
+    VERIFICATION_FIX, VERIFY_LANES, build_card_count, build_findings_ledger, completed_verdict_lanes,
+    non_code_recurrences, parse_prior_findings_stamp, prior_findings, prior_findings_stamp, recorded_findings,
+    render_prior_findings, resolved_recurrences, surface_rule_section, verdict_report_section,
 )
 from .guards import linked_cards, restricted_scenario_names, unit_label
 
@@ -61,3 +64,28 @@ def require_prior_stamp(body: str, inputs: dict[str, Any], lane: str) -> None:
     expected = None if entries is None else {e["id"]: (e["kind"], e["severity"]) for e in entries}
     if parse_prior_findings_stamp(body) != expected:
         raise ValueError("Generated Verification card body: the Prior findings stamp does not parse back.")
+
+
+def guard_recurrences(workstream: str, board: Optional[str], unit: Optional[str]) -> None:
+    """Refuse Verify (``ValueError``) while a non-code finding of ``unit`` recurred (`non_code_recurrences`) with no
+    ``verification_fix`` row resolving that exact ``F@C`` token. Read-only, so it runs before Mechanical
+    Verification: a refusal leaves no receipt, Card or trail row. Unreadable stores refuse too (fail closed)."""
+    status, tasks, runs = query_workstream_cards(resolve_kanban_db_path(board), workstream=workstream)
+    if status == "unreadable":
+        raise ValueError(f"{unit_label(unit)}: kanban.db is unreadable; recurring findings cannot be checked.")
+    tokens = non_code_recurrences(tasks, runs, unit=unit)
+    if not tokens:
+        return
+    try:
+        rows = query_decisions_in_append_order((VERIFICATION_FIX,), workstream=workstream)
+    except (sqlite3.Error, OSError, ValueError):
+        raise ValueError(f"{unit_label(unit)}: trail.db is unreadable; recurring findings cannot be checked.") from None
+    resolved = resolved_recurrences(rows, unit)
+    unresolved = [t for t in tokens if t not in resolved]
+    if unresolved:
+        raise ValueError(
+            f"{unit_label(unit)}: non-code findings recurred with no fix record: {', '.join(unresolved)}. Fix the "
+            "scenario or the verification problem, then log `verification_fix` with factonio_log_decision and "
+            'evidence {"unit": <unit, omitted for the implicit Unit>, "resolves": [<these tokens>], "fix": '
+            "<what changed>} before Verify. No Mechanical Verification ran and no Card was created."
+        )

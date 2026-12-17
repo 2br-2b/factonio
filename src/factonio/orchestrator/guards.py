@@ -23,7 +23,7 @@ from ..verification.panel import (
     parse_workstream_mode,
 )
 from ..verification.findings_ledger import (
-    build_findings_ledger, has_build_card, render_findings_ledger, unfinished_verify_cards,
+    build_findings_ledger, has_build_card, open_non_code_only, render_findings_ledger, unfinished_verify_cards,
 )
 from .common import facade
 
@@ -201,3 +201,20 @@ def retry_findings_ledger(workstream: str, board: Optional[str], unit: Optional[
     ledger = build_findings_ledger(linked_cards(board, tasks), runs, mechanical_receipts(workstream), unit=unit,
                                    restricted_names=restricted_scenario_names(workstream))
     return render_findings_ledger(ledger, retry_number=retry_number, max_retries=max_retries)
+
+
+def guard_non_code_only(workstream: str, board: Optional[str], unit: Optional[str], tasks: list[dict[str, Any]],
+                        runs: Mapping[str, Any]) -> None:
+    """Refuse (``ValueError``) a Retry Build while the Unit's complete ledger holds open non-code findings and no open
+    ``code`` finding: a Build cannot fix them, so they never spend a Retry. Runs before the Retry limit, so the refusal
+    spawns no assessment either; with an unfinished Verify Card the later guards refuse instead."""
+    if not has_build_card(tasks, unit) or unfinished_verify_cards(tasks, unit):
+        return
+    ids = open_non_code_only(build_findings_ledger(linked_cards(board, tasks), runs, mechanical_receipts(workstream),
+                                                   unit=unit))
+    if ids:
+        raise ValueError(
+            f"{unit_label(unit)}: open findings {', '.join(ids)} are scenario or verification findings and no code "
+            "finding is open; they go to a scenario fix or a verification fix, never a Build Retry. No Build Card "
+            "was created."
+        )

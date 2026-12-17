@@ -54,7 +54,7 @@ from .verify_cards import (
 from .contracts import format_journey_section
 from .pause import board_lock, open_holds, resume_decision_id, workstream_tasks
 from .mechanical_verify import mv_blocked, mv_spawn_inputs, mv_spawned, mv_summary, mechanical_verify_sections
-from .verify_prior import lane_body, verify_round_inputs
+from .verify_prior import guard_recurrences, lane_body, verify_round_inputs
 from .specialists import policy_reviewers, spawn_specialist_cards, specialist_plan, subscribe_specialists
 
 
@@ -518,6 +518,9 @@ def spawn_verification_pair(
     ``reviewers[]`` of ``id``, ``role``, ``card_id``, ``status`` ``pending`` / ``not_started``, ``model``) and
     ``specialist_cards``; ``spawned_cards`` still lists only built-in Cards. No reviewer: no new key, no extra Card.
 
+    A recurring non-code finding of ``unit`` with no ``verification_fix`` record (`verify_prior.guard_recurrences`)
+    raises ``ValueError`` before Mechanical Verification: no receipt, Card or trail row.
+
     The Workstream's state is read first (`require_known_state`): when it is unknown, ``CardStateUnknown`` is raised
     before any Trail row or Mechanical Verification. Every Card of the round is created in one `kanban_spawn_lock`
     hold, where the Card creation point refuses (`CardCreationRefused`, a ``ValueError``) a paused Workstream, so a
@@ -548,6 +551,7 @@ def spawn_verification_pair(
         if not panel["valid"]:
             raise ValueError(panel["warning"])
     ui = has_ui if has_ui is not None else (True if has_design_artifacts(workstream) else None)
+    guard_recurrences(workstream, board, clean_unit)
     gate = facade().run_mechanical_verify(
         repo_spec, workstream, pr, branch=branch, base_branch=base_branch, head_sha=head_sha, impl_card_id=impl_card_id,
         rigor=effective_rigor, gate_verify_on_ci=gate_verify_on_ci, has_ui=ui, run_mechanical_checks_fn=run_mechanical_checks_fn,

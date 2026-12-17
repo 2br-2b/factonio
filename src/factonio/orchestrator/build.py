@@ -53,7 +53,7 @@ from .common import (
 )
 from ..verification.retry_assessment import retry_decision_stamp_line
 from .contracts import format_impl_repro_section, validate_explicit_repro_file, validate_repro_test_path
-from .guards import guard_closed_workstream, retry_findings_ledger
+from .guards import guard_closed_workstream, guard_non_code_only, retry_findings_ledger
 from .retry_limit import guard_retry_limit
 from .verify_cards import ref_check_cwd, validate_local_branch
 
@@ -156,8 +156,8 @@ def seed_worktree_branch(
 
 def spawn_build_guards(workstream: str, board: Optional[str], repo: Mapping[str, Any], unit: Optional[str],
                        allow_closed: bool, idempotency_key: Optional[str]) -> tuple[dict[str, Any], bool, str, str]:
-    """``(trail evidence, replay, decision stamp line, generated sections)``: closed-workstream, Retry-limit
-    (`retry_limit.guard_retry_limit`) and complete-round guards, then a Retry's ``## Fix Inventory`` (under an owner's
+    """``(trail evidence, replay, decision stamp line, generated sections)``: closed-workstream, non-code-only
+    (`guards.guard_non_code_only`), Retry-limit (`retry_limit.guard_retry_limit`) and complete-round guards, then a Retry's ``## Fix Inventory`` (under an owner's
     ``complete_fix``) and generated ``## Findings Ledger`` (``""`` for a Unit's first Build).
 
     Must run under `kanban_spawn_lock`. Replaying an existing non-archived ``idempotency_key`` (``replay``) skips
@@ -166,6 +166,7 @@ def spawn_build_guards(workstream: str, board: Optional[str], repo: Mapping[str,
     if find_idempotent_task(resolve_kanban_db_path(board), idempotency_key) is not None:
         return {}, True, "", ""
     closed_override, tasks, runs = guard_closed_workstream(workstream, board, allow_closed)
+    guard_non_code_only(workstream, board, unit, tasks, runs)
     limit = guard_retry_limit(workstream, board, repo, unit, tasks, runs)
     ledger = retry_findings_ledger(workstream, board, unit, tasks, runs,
                                    retry_number=(limit["entry"] or {}).get("executions") or 0,

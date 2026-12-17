@@ -13,7 +13,7 @@ license: MIT
 
 ## Prerequisites
 
-- The Repository is registered (`factonio_add_repo` / `hermes factonio add owner/repo`) and the worker profile is initialized (`hermes factonio init`).
+- The Repository is registered (`hermes factonio add owner/repo`) and the worker profile is initialized (`hermes factonio init`).
 - **Forge:** `github` (`gh`), `gitlab` (`glab`) or `local` (no remote; `change_id=<branch>`).
 - Details: [references/workflow-reference.md](references/workflow-reference.md): `skill_view(name="factonio:orchestrator", file_path="references/workflow-reference.md")`.
 
@@ -21,7 +21,7 @@ license: MIT
 
 ### 1. Intake and Clarification
 
-1. Confirm registration with `factonio_status` (else `factonio_add_repo`). Ask clarifying questions only on ambiguous scope.
+1. Confirm registration with `factonio_status` (else `factonio_add_repo`). Clarify only ambiguous scope.
    - **"No is an acceptable answer":** push back with evidence and an alternative on an unsafe, solved, or not-worth-it request.
 2. Change `merge_method`, `max_retries`, `default_branch` or `design_provider` with `factonio_update_repo(repo, <only changed fields>)`. Policy fields are owner-only (`hermes factonio update <repo> --publish-policy ask ...` or the Dashboard). `publish_policy` is `auto` (Build opens the PR) or `ask` (local-only until the user approves, §4b).
 3. Modes: **Feature (`mode="feature"`):** Define -> optional Design -> Build -> Verify -> Merge; **Bug (`mode="bug"`):** diagnosis first; **Quick (`mode="quick"`):** Build first; **Refactor (`mode="refactor"`):** characterization tests, zero drift; **Performance (`mode="perf"`):** baseline, target, benchmark (`benchmark-checklist`); **Investigation (`mode="investigate"`):** one read-only Card writes `investigation.md` at `report_path`, `skip_define` is rejected (`hermes factonio start <repo> '<request>' --mode investigate`).
@@ -37,7 +37,7 @@ When Define reports `has_ui: true` (or asked) and `design_provider` is not `off`
 
 ### 3. Fan-Out Build
 
-1. Inspect `spec.md` and metadata. Never open or quote `holdout/` files in Build briefs or summaries.
+1. Never open or quote `holdout/` files in Build briefs or summaries.
    - **Verification-contract disclosure boundary:** with `.factonio/`, Build Cards carry a holdout-free `## Repo Verification Contract`; Behavior Check gets `## Repo Verification Harness` + `acceptance.md` (or `spec.md` criteria) + `holdout/`; Code Check gets `spec.md` only.
 2. Dispatch independent Units in parallel with `factonio_spawn_build` (dependencies via `parents`); end your turn.
 3. **Stacked Units:** pass `base_branch=<parent head branch>`, `stack_parent_change_id=<parent Change>`, `parents=[<parent impl card>]`.
@@ -52,9 +52,9 @@ When Define reports `has_ui: true` (or asked) and `design_provider` is not `off`
    - **Formal upkeep:** on `stale_formal_specs`, run `factonio:verify-formal` upkeep before trusting it.
    - **Earned fast path:** derived from the passing receipt (or explicit `fast_path`) by `evaluate_verification_fast_path`; Mechanical Checks always run, only a clean pass skips Behavior Check.
 3. **High-Rigor Verification Panel:** `rigor: "high"` **fails closed** without >= 2 vendor families in `verify_panel`; only `factonio_evaluate_panel` `consensus: pass` counts (quote `disagreement_summary`).
-4. On `reject`, spawn a Retry (it carries the generated findings ledger).
+4. On `reject`, spawn a Retry (it carries the generated findings ledger); non-code findings get a scenario fix (Define amendment) or a verification fix, never a Build Retry.
 5. Behavior Check `verdict: inconclusive` is **not passed**: it blocks auto-merge; fix `disclosed_limits` or ask.
-6. **Fresh worker by default:** each Retry is a new Card with the findings.
+6. **Fresh worker by default:** each Retry is a new Card.
 7. **Retry limit:** at `max_retries` one `[assess]` Card, not a Build, decides an outcome. Ask the owner once with its recommendation; Builds resume only on the owner's recorded decision, never on silence.
 8. **Smart Retry re-Verify (`rigor: "high"`):** log the cheapest tier with `factonio_log_decision`: **Identical `git patch-id --stable`** carry the panel Verdict over; **Minor non-behavioral fix or mechanical conflict resolution** a single cross-vendor re-check; **New behavior, redesign, contract change, or large diff** the full `rigor: "high"` panel.
 
@@ -65,7 +65,7 @@ When Define reports `has_ui: true` (or asked) and `design_provider` is not `off`
 3. On pass, present a Human Handoff (Ketchup) (`pr_title`, `pr_body`, `head_sha`, diff stat, Verdicts): `publish` or `hold`?
 4. Only after explicit user approval, call `factonio_publish_change(repo, branch, expected_head_sha=..., title=<pr_title>, body=<pr_body>, base_branch=...)`; never on silence.
 5. Then CI, `factonio_change_gate(repo, change_id, verified_head_sha=...)`, and the Repository's `merge_policy` (§5).
-6. **Merge Gate criteria** (`forge_checks`, `forge_review`) defer by rule (`deferred_criteria`): no `run_hint`. On a deferral-only `inconclusive` (`inconclusive_cause`), amend the acceptance contract (reference), re-verify the same SHA. Never archive a `reject` / `inconclusive` Verify card to unblock publishing (it hides evidence).
+6. **Merge Gate criteria** (`forge_checks`, `forge_review`) defer by rule (`deferred_criteria`): no `run_hint`. On a deferral-only `inconclusive` (`inconclusive_cause`), amend the acceptance contract (reference), re-verify the same SHA. Never archive a `reject` / `inconclusive` Verify card to unblock publishing.
 
 ### 5. Merge Gate
 

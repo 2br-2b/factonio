@@ -85,6 +85,7 @@ When `factonio_bootstrap_verify(action="audit")` or `harness audit` reports `sta
 ### Retry limit (§4.7)
 
 - Every Retry Build Card carries the generated `## Findings Ledger`; never summarise findings by hand.
+- Non-code findings (`scenario`, `verification`) never get a Build Retry: with no open `code` finding, `factonio_spawn_build` is refused. They go to a scenario fix (a Define amendment) or a verification fix. A non-code finding that a later Verdict of its lane reports `open` again (`F@C`) refuses Verify until `factonio_log_decision(decision="verification_fix", evidence={"unit": ..., "resolves": ["<F>@<C>"], "fix": "<what changed>"})` names that exact token (omit `unit` for the implicit Unit).
 - At the Repository's `max_retries`, `factonio_spawn_build` creates no Build and returns `retry_limit` with `awaiting`:
   - `verify`: finish verifying the newest Build first.
   - `assessment`: one read-only `[assess]` Card (`factonio:assess`) is deciding one outcome (`complete_fix`, `different_approach`, `spec_conflict`, `verification_problem`).
