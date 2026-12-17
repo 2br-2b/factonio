@@ -12174,7 +12174,9 @@ var latestCard = (step) => step.latest === null ? [] : [{
   model_short: step.latest.model_short,
   active_seconds: step.latest.active_seconds,
   anchor_epoch_ms: step.latest.anchor_epoch_ms,
-  panel_id: null
+  panel_id: null,
+  superseded: false,
+  earlier_runs: []
 }];
 function PeekBody({ ws, step, detail, taxonomy }) {
   const cards = detail === undefined ? latestCard(step) : (detail.framing_cards ?? []).filter((c) => c.phase === step.phase);

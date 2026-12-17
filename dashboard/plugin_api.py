@@ -806,13 +806,19 @@ def v2_insights(request: Request):
     return _v2_public(model, payload)
 
 
+def _v2_openapi(model: Any) -> dict[int | str, dict[str, Any]]:
+    """OpenAPI ``responses`` of a `/v2` read: ``model`` on 200 and the `V2Error` envelope (documentation only: the
+    route still validates its own body through `_v2_public`)."""
+    return {200: {"model": model}, **{code: {"model": _schemas.V2Error} for code in (404, 422, 503)}}
+
+
 def _v2_attention_view(view: Any, roots: tuple[str, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
     """``(detail with unit needs and status lines, inbox refs)`` of one `workstreams.project_view` pair."""
     refs = _projection_inbox.workstream_refs(view, roots)
     return _projection_workstreams.with_attention(view[0], refs["units"], refs["framing_items"]), refs
 
 
-@router.get("/v2/workstreams")
+@router.get("/v2/workstreams", responses=_v2_openapi(_schemas.WorkstreamListResponse))
 def v2_workstreams(request: Request):
     """Keyset page of workstream summaries (no cards, no rounds): ``scope=global|session`` (+ ``session_id``),
     ``limit`` 1..200, ``before`` cursor, ``status`` (5-state) and ``repo`` (registered slug) filters; with
@@ -949,7 +955,7 @@ def v2_inbox_recheck(item_id: str, request: Request, payload: Any = Depends(_v2_
     return _v2_public(_schemas.InterventionRecheckResponse, body)
 
 
-@router.get("/v2/workstreams/{workstream}")
+@router.get("/v2/workstreams/{workstream}", responses=_v2_openapi(_schemas.WorkstreamDetailResponse))
 def v2_workstream_detail(workstream: str, request: Request):
     """One workstream's summary fields plus every unit's stage flow, checks, Merge Gate, rounds, panel, countersign
     and `ActionV2` list, its arenas and design actions, ``paused`` and the ``pause`` summary (``null`` unless paused);

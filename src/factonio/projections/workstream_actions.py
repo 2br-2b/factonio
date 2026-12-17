@@ -20,7 +20,7 @@ from ..metrics.workstream_summary import (
 )
 from . import actions
 from .served import served_text
-from .workstream_units import Card, Policy, WorkstreamFacts, gate_green, safe_card_id, served_panel_id
+from .workstream_units import Card, Policy, WorkstreamFacts, gate_green, safe_card_id, served_panel_id, specialist_hold
 
 
 _PENDING_STATUSES = frozenset({"running", "ready", "todo"})
@@ -43,6 +43,8 @@ def land_block_reason(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]]
         return "The Merge Gate snapshot is not pinned to the unit's current head."
     if not gate_green(gate):
         return "The Merge Gate is not green."
+    if specialist_hold(unit):
+        return "A required specialist review blocks landing."
     if merge_policy != "ask":
         return "merge_policy is auto: Factonio lands this change itself."
     return None

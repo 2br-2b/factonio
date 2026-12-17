@@ -1267,10 +1267,18 @@ class TestStatusCapabilitiesAndSchemas(unittest.TestCase):
             self.assertIs(sys.modules[fresh._schemas.__name__], fresh._schemas)
             self.assertEqual(Path(fresh._schemas.__file__).resolve(), schemas_path)
             self.assertEqual(fresh._schemas.API_VERSION, 1)
-        roots = {(n.module if isinstance(n, ast.ImportFrom) else a.name).split(".")[0]
-                 for n in ast.walk(ast.parse(schemas_path.read_text(encoding="utf-8")))
-                 if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        self.assertEqual(roots, {"typing", "pydantic"})
+        history_path = schemas_path.with_name("schemas_history.py")
+        self.assertEqual(fresh._schemas.MechanicalRoundV2.__module__, fresh._schemas.__name__)  # run in its namespace
+        self.assertTrue(fresh._schemas.__doc__.startswith("Pydantic wire schemas"))  # the sibling keeps its docstring
+        for path, typing_only in ((schemas_path, "dashboard.schemas_history"), (history_path, "dashboard.schemas")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            guarded = [n for n in tree.body if isinstance(n, ast.If) and ast.unparse(n.test) == "TYPE_CHECKING"]
+            self.assertEqual([(n.body[0].module, n.orelse) for n in guarded if isinstance(n.body[0], ast.ImportFrom)
+                              and len(n.body) == 1], [(typing_only, [])], path)  # mypy-only names of the sibling
+            roots = {(n.module if isinstance(n, ast.ImportFrom) else a.name).split(".")[0]
+                     for n in ast.walk(ast.Module(body=[n for n in tree.body if n not in guarded], type_ignores=[]))
+                     if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+            self.assertEqual(roots, {"typing", "pydantic"}, path)
 
 
 class TestRepoViewsConfigReads(unittest.TestCase):

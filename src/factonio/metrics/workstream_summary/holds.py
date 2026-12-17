@@ -17,10 +17,10 @@ from .core import (
     is_str_in,
     latest_card,
     list_or_empty,
-    low_text,
     norm_phase,
     num_or_zero,
     positive_int,
+    repo_key,
     ts_seconds,
 )
 
@@ -36,13 +36,9 @@ def _check_status(value: Any, default: str, live: bool = False) -> str:
     return str(value) if is_str_in(value, _CHECK_STATUSES) else default
 
 
-def _repo_key(repo: Any) -> str:
-    return re.sub(r"^-+|-+$", "", re.sub(r"[^a-z0-9-]+", "-", low_text(repo)))[:64]
-
-
 def _gate_matches(gate: Mapping[str, Any], unit: Mapping[str, Any]) -> bool:
-    want = _repo_key(unit.get("repo"))
-    if want and _repo_key(gate.get("repo_slug") or gate.get("repo")) != want:
+    want = repo_key(unit.get("repo"))
+    if want and repo_key(gate.get("repo_slug") or gate.get("repo")) != want:
         return False
     if unit.get("kind") == "pr":
         number = positive_int(unit.get("number"))
@@ -75,6 +71,24 @@ def _gate_status(gate: Mapping[str, Any], live: bool) -> str:
     return bound if status == "pass" and bound in ("fail", "pending") else status
 
 
+def receipt_status(gate: Mapping[str, Any]) -> str:
+    """One receipt's Mechanical Verification status (``running`` for a live run in progress)."""
+    return _gate_status(gate, gate.get("live") is True and gate.get("status") == "running")
+
+
+def receipt_checks(gate: Mapping[str, Any]) -> dict[str, Any]:
+    """``{status, blocked, live, receipt}`` of one chosen Mechanical Verification receipt."""
+    live = gate.get("live") is True and gate.get("status") == "running"
+    status = _gate_status(gate, live)
+    return {"status": status, "blocked": status in ("fail", "pending"), "live": live, "receipt": gate}
+
+
+def round_checks(receipts: Sequence[Any]) -> Optional[dict[str, Any]]:
+    """The `unit_checks` shape of the current round's governing receipt (`evidence.attribute`), ``None`` without one."""
+    gate = receipts[-1].governing if receipts else None
+    return None if gate is None else receipt_checks(gate)
+
+
 def unit_checks(unit: Mapping[str, Any], gates: Any) -> Optional[dict[str, Any]]:
     """``{status, blocked, live, receipt}`` of the Unit's Mechanical Verification (``receipt``: the one repo-scoped
     receipt it was decided from), else ``None`` (no receipt, or its newest Build started after the receipt: a Retry
@@ -86,9 +100,7 @@ def unit_checks(unit: Mapping[str, Any], gates: Any) -> Optional[dict[str, Any]]
     gate_at = ts_seconds(gate.get("ts"))
     if build is not None and gate_at is not None and num_or_zero(build.get("created_at")) > gate_at:
         return None
-    live = gate.get("live") is True and gate.get("status") == "running"
-    status = _gate_status(gate, live)
-    return {"status": status, "blocked": status in ("fail", "pending"), "live": live, "receipt": gate}
+    return receipt_checks(gate)
 
 
 # --- Live Merge Gate hold (desktop `ci.ts` `resolveUnitMergeGate` + `workstreams.ts` `gateStatus`) ------------
@@ -141,7 +153,7 @@ def _snapshot_at(raw: Any, number: int, repo: str, head: Optional[str]) -> Optio
     if not isinstance(raw, Mapping) or raw.get("forge") not in _REMOTE_FORGES:
         return None
     same = type(raw.get("change_id")) is int and raw.get("change_id") == number
-    same = same and _repo_key(raw.get("repo_slug") or raw.get("repo")) == _repo_key(repo)
+    same = same and repo_key(raw.get("repo_slug") or raw.get("repo")) == repo_key(repo)
     fits = raw.get("ok") is True or _error_fits_head(raw, head)
     return _iso_seconds(raw.get("checked_at")) if same and fits else None
 

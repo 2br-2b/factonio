@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from datetime import datetime
@@ -80,8 +81,16 @@ def num_or_zero(value: Any) -> float:
     return float(value) if type(value) in (int, float) and value == value else 0.0
 
 
-def chrono_key(card: Card) -> tuple[float, str]:
-    return (num_or_zero(card.get("created_at")), str(card.get("id")))
+def chrono_key(card: Card) -> tuple[float, float, str]:
+    """Card creation order (`verification.rounds.card_age_key`): a same-second tie by the board's insertion order
+    (``seq``; a card without one sorts after those with one), then id."""
+    seq = card.get("seq")
+    return (num_or_zero(card.get("created_at")), float(seq) if type(seq) is int else math.inf, str(card.get("id")))
+
+
+def repo_key(repo: Any) -> str:
+    """A repository spelling folded to its canonical receipt key (``owner-repo``, lowercase; ``""`` without one)."""
+    return re.sub(r"^-+|-+$", "", re.sub(r"[^a-z0-9-]+", "-", low_text(repo)))[:64]
 
 
 def latest_card(cards: Iterable[Card]) -> Optional[Card]:

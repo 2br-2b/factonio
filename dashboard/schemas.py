@@ -4,7 +4,7 @@ Stdlib + Pydantic only (no `factonio`, no `fastapi`): `dashboard/plugin_api.py` 
 both load this file by path. Regenerate the TypeScript after any edit: `python3 tools/generate_api_types.py`.
 """
 
-from typing import Any, Final, Literal, Optional
+from typing import TYPE_CHECKING, Any, Final, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
@@ -20,7 +20,8 @@ __all__ = [
     "InsightsPerformance", "InsightsPerformanceResponse", "FramingV2", "UnitNeedRefV2", "FramingActiveV2", "FramingLatestV2",
     "FramingStepV2", "UnitSummaryV2", "WorkstreamNeedV2", "WorkstreamSummaryV2", "WorkstreamListResponse", "StageV2",
     "CheckV2", "MergeGateCellV2", "MergeGateV2", "ChangeV2", "CardV2", "RoundV2", "PanelLaneV2", "PanelV2",
-    "CountersignV2", "SpecialistReviewerV2", "SpecialistRoundV2", "SpecialistHistoryV2", "SpecialistReviewV2", "RetryV2", "UnitDetailV2", "ArenaV2",
+    "CountersignV2", "EarlierRunV2", "MechanicalRunV2", "MechanicalRoundV2", "RetrySummaryV2", "SpecialistReviewerV2",
+    "SpecialistRoundV2", "SpecialistHistoryV2", "SpecialistReviewV2", "RetryV2", "UnitDetailV2", "ArenaV2",
     "PauseRunningV2", "PauseForgeOperationV2", "WorkstreamPauseV2", "WorkstreamDetailResponse", "PauseResponse",
     "ResumeInvalidatedV2", "ResumeStartedV2", "ResumeResponse", "AttentionPreviewV2",
     "AttentionSummaryV2", "InboxItemV2", "InboxResponse", "V2RefreshResponse", "EvidenceDraftFlagV2",
@@ -429,7 +430,7 @@ class EvidenceDraftResponse(_Wire):
 
 # --- /v2 insights -----------------------------------------------------------------------------------------------
 
-_FINITE_WIRE = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+_FINITE_WIRE: ConfigDict = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
 class InsightsPassTally(_Wire):
@@ -506,6 +507,8 @@ UnitBadgeV2 = Literal["Queued", "Building", "Verifying", "Rejected", "Inconclusi
 _UNIT_STAGES = ("build", "mechanical_verification", "ai_verification", "merge_gate")
 WORKSTREAM_NEEDS_MAX: Final = 3
 _STATUS_TONE = {"needs_you": "warn", "attention": "bad", "in_progress": "info", "waiting": "muted", "done": "ok"}
+if TYPE_CHECKING: from dashboard.schemas_history import CardV2, EarlierRunV2, MechanicalRoundV2, MechanicalRunV2, RetrySummaryV2, RoundV2
+with open(__file__.removesuffix("schemas.py") + "schemas_history.py", encoding="utf-8") as _history: exec(compile(_history.read(), _history.name, "exec"))  # by path, like this file: its models are this module's
 
 
 def _non_negative(value: Optional[int], field: str) -> None:
@@ -599,7 +602,7 @@ class _UnitFieldsV2(_Wire):
     change: Optional[ChangeV2]
     featured_stage: UnitStageV2
     merge_state: MergeStateV2
-    activity: UnitActivityV2
+    activity: UnitActivityV2; retry_summary: Optional[RetrySummaryV2] = None  # summary and detail alike; absent from an older backend
 
     @model_validator(mode="after")
     def _merge_truth(self) -> "_UnitFieldsV2":
@@ -750,19 +753,6 @@ class MergeGateV2(_Wire):
     state: StageStatusV2; method: Optional[str]; head_sha: Optional[str]; cells: list[MergeGateCellV2]
     snapshot_ms: Optional[int]; stale: bool
     ready_to_land: Optional[bool] = None  # merged, or exactly the land precondition (a green state is evidence only)
-
-
-class CardV2(_Wire):
-    """One card of a round: server-inferred ``vendor`` / ``model_short`` and integer timers (``anchor_epoch_ms``:
-    start of the open run of a running card; live seconds = ``active_seconds + (now - anchor) / 1000``)."""
-
-    id: str; phase: Optional[str]; title: str; status: str; verdict: Optional[str]; vendor: Optional[str]
-    model_short: Optional[str]; active_seconds: Optional[int]; anchor_epoch_ms: Optional[int]; panel_id: Optional[str]
-
-
-class RoundV2(_Wire):
-    index: int; started_ms: Optional[int]; ended_ms: Optional[int]; duration_seconds: Optional[int]
-    verdicts: dict[str, str]; cards: list[CardV2]
 
 
 class PanelLaneV2(_Wire): card_id: str; phase: Optional[str]; status: str; verdict: Optional[str]; vendor: Optional[str]; model_short: Optional[str]

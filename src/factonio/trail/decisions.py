@@ -36,8 +36,8 @@ from ..foundation.vocabulary import (
 )
 from .audit import (
     ACTIVE_DV_SQL,
-    RECEIPT_DECISIONS,
     GateKey,
+    active_receipt_rows,
     audit_trail_evidence,
     audit_trail_on_conn,
     extract_merged_pr,
@@ -917,9 +917,12 @@ def _governing_by_workstream(out: dict[str, Optional[list[dict[str, Any]]]], ite
 
 
 def mechanical_verify_from_trail(
-    workstreams: Iterable[str], *, db_path: Optional[Path] = None, conn: Optional[sqlite3.Connection] = None
+    workstreams: Iterable[str], *, db_path: Optional[Path] = None, conn: Optional[sqlite3.Connection] = None,
+    keep: Optional[Callable[[str, Mapping[str, Any], Any], bool]] = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """``{workstream: [gate summary, ...]}``: the newest active Mechanical Verification receipt per repository and target.
+    """``{workstream: [gate summary, ...]}``: the newest active Mechanical Verification receipt per repository and target
+    (``keep``: instead each active one ``keep(workstream, evidence, ts)`` admits, oldest first by ``ts`` then trail
+    order, each with its own earned fast path; no other receipt is summarized).
 
     Same-number PRs (or same-name branches) in distinct repositories keep separate receipts and fast-path
     spawns, keyed by the canonical ``owner-repo`` slug (``repo_slug`` on each summary).
@@ -928,18 +931,10 @@ def mechanical_verify_from_trail(
     names) and `scrub_public`-cleaned; barrier-tainted workstreams are omitted and tainted values redacted.
     Strictly read-only (``mode=ro``): an absent or unreadable `trail.db` yields ``{}`` and is never created.
     """
-    wanted = [t for t in wanted_workstreams(workstreams) if not contains_holdout_reference(t)]
-    if not wanted:
-        return {}
     path = resolve_db_path(db_path)
-    rows = read_rows_ro(
-        path,
-        ACTIVE_DV_SQL.format(decisions=RECEIPT_DECISIONS,
-                              where=f"AND d.{{ws}} IN ({','.join('?' for _ in wanted)})"),
-        [*MECHANICAL_VERIFY_DECISIONS, *wanted], conn,
-    )
-    if rows is None:
-        return {}
+    wanted, rows = active_receipt_rows(workstreams, path, conn)
+    if not wanted or not rows:
+        return {} if not wanted or rows is None else {t: [] for t in wanted}
     spawns = _fast_path_spawns(path, wanted, conn)
     out: dict[str, list[dict[str, Any]]] = {t: [] for t in wanted}
     seen: set[GateKey] = set()
@@ -950,7 +945,7 @@ def mechanical_verify_from_trail(
         # Dedupe before scrubbing; `seen` grows only on acceptance, so a newer rejected receipt falls through.
         repo = repo_key(row["repo_slug"])
         ev = row_to_dict(row)["evidence"]
-        if (workstream, repo, gate_target(ev)) in seen:
+        if (workstream, repo, gate_target(ev)) in seen if keep is None else not keep(workstream, ev, row["ts"]):
             continue
         gate = public_gate(row, ev)
         if gate is None:
@@ -960,7 +955,7 @@ def mechanical_verify_from_trail(
         if _earned_fast_path(gate[1], spawns.get(key)):
             gate[1]["blackbox_mode"] = BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY
         out[workstream].append(gate[1])
-    return out
+    return out if keep is None else {t: v[::-1] for t, v in out.items()}
 
 
 def _fast_path_spawns(path: Path, workstreams: list[str],
@@ -996,3 +991,10 @@ def _earned_fast_path(gate: Mapping[str, Any], spawn: Optional[Mapping[str, Any]
         return bool(spawn["mechanical_verify_decision_id"] == gate["decision_id"])
     sha = spawn["head_sha"]
     return is_full_sha(sha) and str(sha).lower() == gate["head_sha"] and spawn["ts"] >= gate["ts"]
+
+
+def receipt_history_from_trail(workstreams: Iterable[str], *, conn: Optional[sqlite3.Connection],
+                               keep: Callable[[str, Mapping[str, Any], Any], bool]) -> dict[str, list[dict[str, Any]]]:
+    """Active public receipts `keep(ws, ev, ts)` admits on lent ``conn``, oldest first (read-only)."""
+    has = conn is not None and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'").fetchone()
+    return mechanical_verify_from_trail(workstreams, conn=conn, keep=keep) if has else {}

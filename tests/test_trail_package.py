@@ -45,7 +45,7 @@ ADDED_PUBLIC = ("merged_prs_from_trail", "workstream_repos_from_trail", "mechani
                 "public_gate_snapshot", "read_gate_snapshot", "read_gate_snapshots_for_targets", "write_gate_snapshot",
                 "published_changes_from_trail", "log_decision_once", "gate_snapshots_dir",
                 "read_trail_snapshot", "gate_snapshot_tokens", "journey_acceptances", "workstream_closure_marks_from_trail",
-                "new_decision_id")
+                "new_decision_id", "receipt_history_from_trail")
 # Stdlib/typing names `trail.py` had at module scope (reachable as `factonio.trail.<name>`, e.g. by `mock.patch`).
 LEGACY_MODULE_SCOPE = (
     "Any", "Callable", "ContextVar", "Counter", "Iterable", "Iterator", "Mapping", "Optional", "Path", "TypeVar",

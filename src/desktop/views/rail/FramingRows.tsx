@@ -62,6 +62,7 @@ export function StepTime({ step }: { step: FramingStepV2 }) {
 const latestCard = (step: FramingStepV2): CardV2[] => (step.latest === null ? [] : [{
   id: step.latest.card_id, phase: step.phase, title: step.latest.title, status: step.latest.status, verdict: null, vendor: step.latest.vendor,
   model_short: step.latest.model_short, active_seconds: step.latest.active_seconds, anchor_epoch_ms: step.latest.anchor_epoch_ms, panel_id: null,
+  superseded: false, earlier_runs: [],
 }])
 
 interface PeekProps { ws: string; step: FramingStepV2; detail: WorkstreamDetailResponse | undefined; taxonomy: TaxonomyResponse | null }
