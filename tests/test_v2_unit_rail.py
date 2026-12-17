@@ -23,7 +23,8 @@ from factonio.projections import actions  # noqa: E402
 from factonio.projections import workstream_units as wu  # noqa: E402
 from factonio.projections import workstreams as ws  # noqa: E402
 from tests.test_v2_workstreams import (  # noqa: E402
-    OTHER_SHA, PANEL, SHA, T0, _card, _facts, _gate, _pr, _receipt, _schemas, _verified_pr_unit,
+    API, OTHER_SHA, PANEL, SHA, T0, _card, _client, _facts, _fixtures, _gate, _home, _pr, _receipt, _schemas,
+    _verified_pr_unit,
 )
 
 
@@ -423,6 +424,98 @@ class TestServedLocalChange(unittest.TestCase):
         self.assertNotIn("merged", (unit["merge_state"], unit["activity"]))
         _schemas().WorkstreamDetailResponse.model_validate(detail)
         _schemas().WorkstreamSummaryV2.model_validate(ws.summary_of(ws.with_attention(detail, {}), []))
+
+
+def _row(key: str, state: str, merge_state: str = "not_started", change_state: Any = None) -> dict[str, Any]:
+    """A served Unit row carrying only what `with_attention` reads to decide its ``activity``."""
+    return {"key": key, "state": state, "merge_state": merge_state, "need": None, "badge": "Queued",
+            "status_line": state, "change": None if change_state is None else {"change_id": 7, "state": change_state}}
+
+
+def _ordered(units: list[dict[str, Any]], items: Any = None) -> list[tuple[str, str]]:
+    detail = {"units": units, "framing_steps": [], "framing_cards": []}
+    return [(u["key"], u["activity"]) for u in ws.with_attention(detail, items or {})["units"]]
+
+
+class TestUnitOrder(unittest.TestCase):
+    """Both v2 Workstream reads serve Units by final activity: needs you, active, queued, unknown, done; stable."""
+
+    ROWS = (("needs_you", "needs_input", "not_started", None), ("attention", "attention", "not_started", None),
+            ("running", "running", "not_started", None), ("running", "gate_wait", "not_started", None),
+            ("waiting", "done", "ready", "open"), ("queued", "queued", "not_started", None),
+            ("merged", "merged", "merged", "merged"), ("closed", "done", "held", "closed"))
+    RANK = {"needs_you": 0, "attention": 1, "running": 1, "waiting": 1, "queued": 2, "merged": 4, "closed": 4}
+
+    def test_interleaved_activities_group_by_priority_keeping_newest_first_ties(self):
+        units = [_row("q1", "queued"), _row("m1", "merged", "merged", "merged"), _row("w1", "done", "ready", "open"),
+                 _row("r1", "running"), _row("c1", "done", "held", "closed"), _row("n1", "needs_input"),
+                 _row("q2", "queued"), _row("a1", "attention"), _row("n2", "human"), _row("g1", "gate_wait")]
+        self.assertEqual(_ordered(units), [
+            ("n1", "needs_you"), ("n2", "needs_you"), ("w1", "waiting"), ("r1", "running"), ("a1", "attention"),
+            ("g1", "running"), ("q1", "queued"), ("q2", "queued"), ("m1", "merged"), ("c1", "closed")])
+        self.assertEqual(_ordered([]), [])
+
+    def test_an_owner_need_from_enrichment_moves_an_older_unit_first(self):
+        units = [_row("q1", "queued"), _row("r1", "running"), _row("old", "queued")]
+        item = {"id": "i_1", "kind": "reply", "needs_you": True}
+        self.assertEqual(_ordered(units, {"old": item}), [("old", "needs_you"), ("r1", "running"), ("q1", "queued")])
+        self.assertEqual(_ordered(units, {"old": {**item, "needs_you": False, "context": "x"}}),
+                         [("r1", "running"), ("q1", "queued"), ("old", "queued")])
+
+    def test_an_unknown_activity_sorts_after_queued_and_before_done_in_its_own_order(self):
+        units = [_row("m1", "merged", "merged", "merged"), _row("x1", "running"), _row("q1", "queued"),
+                 _row("x2", "running"), _row("r1", "attention")]
+        odd = {"x1": "mystery", "x2": None}
+        with mock.patch.object(ws, "unit_activity", side_effect=lambda u: odd.get(u["key"], wu.unit_activity(u))):
+            self.assertEqual(_ordered(units), [("r1", "attention"), ("q1", "queued"), ("x1", "mystery"), ("x2", None),
+                                               ("m1", "merged")])
+        for bad in ({}, {"activity": ["queued"]}, {"activity": 0}, {"activity": " queued"}):
+            self.assertEqual(wu.activity_rank(bad), 3, bad)
+
+    def test_random_lists_keep_membership_and_rows_sort_stably_and_repeatably(self):
+        rng = random.Random(1)
+        for _ in range(300):
+            units = [_row(f"u{i}", *rng.choice(self.ROWS)[1:]) for i in range(rng.randint(0, 9))]
+            detail = {"units": units, "framing_steps": [], "framing_cards": []}
+            served = ws.with_attention(detail, {})
+            got = [(u["key"], u["activity"]) for u in served["units"]]
+            annotated = [(u["key"], wu.unit_activity(u)) for u in units]
+            self.assertEqual(got, sorted(annotated, key=lambda kv: self.RANK[kv[1]]))
+            self.assertEqual(ws.with_attention(served, {})["units"], served["units"])
+            self.assertEqual([u["key"] for u in detail["units"]], [f"u{i}" for i in range(len(units))])  # no mutation
+
+    def test_list_and_detail_routes_serve_the_same_priority_order_on_warm_and_filtered_reads(self):
+        from factonio import trail
+
+        with _home() as home:
+            _fixtures()[1]._insert_cards(home / "kanban.db", "ws-order", [
+                {"id": "t_n", "title": "[build] N", "status": "blocked", "block_kind": "needs_input",
+                 "skill": "factonio:build", "offset": 0, "meta": {"repo": "acme/api", "pr_number": 1}},
+                {"id": "t_m", "title": "[build] M", "status": "done", "skill": "factonio:build", "offset": 10,
+                 "meta": {"repo": "acme/api", "pr_number": 2}},
+                {"id": "t_r", "title": "[build] R", "status": "running", "skill": "factonio:build", "offset": 20,
+                 "meta": {"repo": "acme/api", "pr_number": 3}},
+                {"id": "t_q", "title": "[build] Q", "status": "ready", "skill": "factonio:build", "offset": 30}])
+            trail.log_decision("land_change", workstream="ws-order", repo_slug="acme/api", why="Gate green",
+                               evidence={"repo": "acme/api", "change_id": 2}, result="merged")
+            api, client = _client()
+            want = [("pr:acme/api#1", "needs_you"), ("pr:acme/api#3", "running"), ("card:t_q", "queued"),
+                    ("pr:acme/api#2", "merged")]
+            for _ in range(2):  # cold, then warm
+                res = client.get(f"{API}/v2/workstreams/ws-order")
+                self.assertEqual(res.status_code, 200, res.text)
+                detail = api._schemas.WorkstreamDetailResponse.model_validate(res.json()).model_dump(mode="json")
+                self.assertEqual([(u["key"], u["activity"]) for u in detail["units"]], want)
+                for params in ({"scope": "global"}, {"scope": "global", "limit": "1"},
+                               {"scope": "global", "status": detail["status"]}):
+                    res = client.get(f"{API}/v2/workstreams", params=params)
+                    self.assertEqual(res.status_code, 200, res.text)
+                    [summary] = res.json()["workstreams"]
+                    self.assertEqual(summary["version"], detail["version"])
+                    self.assertEqual([(u["key"], u["activity"]) for u in summary["units"]], want, params)
+            self.assertEqual(client.get(f"{API}/v2/workstreams", params={"limit": "0"}).json()["detail"]["code"],
+                             "invalid_request")
+            self.assertEqual(client.get(f"{API}/v2/workstreams/ws-none").status_code, 404)
 
 
 class TestCaptureFixturesServedContract(unittest.TestCase):

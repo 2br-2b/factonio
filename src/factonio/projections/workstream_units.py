@@ -594,6 +594,7 @@ _KEPT_BADGES = frozenset(UNIT_BADGES[:8])  # served as `build_unit` decided them
 _BADGE_TONES = {"Merged": "ok", "Closed": "muted", "Checking": "info", "Held": "warn", "Ready to merge": "info",
                 "Verifying": "info"}
 _STATE_ACTIVITY = {"attention": "attention", "running": "running", "gate_wait": "running", "queued": "queued"}
+_ACTIVITY_RANK = {"needs_you": 0, "attention": 1, "running": 1, "waiting": 1, "queued": 2, "merged": 4, "closed": 4}
 
 
 def merge_state(unit: Mapping[str, Any], gate: Optional[Mapping[str, Any]], ai_status: str, landable: bool,
@@ -643,3 +644,9 @@ def unit_activity(unit: Mapping[str, Any]) -> str:
         return live
     return "closed" if (unit["change"] or {}).get("state") == "closed" else "waiting"
 
+
+def activity_rank(unit: Mapping[str, Any]) -> int:
+    """The served Unit's priority group by its final ``activity``: needs you, then active (attention, running,
+    waiting), queued, any unrecognized code, then done (merged, closed); a stable sort keeps order within a group."""
+    activity = unit.get("activity")
+    return _ACTIVITY_RANK.get(activity, 3) if isinstance(activity, str) else 3

@@ -85,6 +85,7 @@ from .workstream_grains import (
 )
 from .workstream_units import (
     Attempt,
+    activity_rank,
     Card,
     Policy,
     UNIT_STAGES,
@@ -312,12 +313,11 @@ def unit_need(item: Optional[Mapping[str, Any]]) -> Optional[dict[str, str]]:
 def with_attention(detail: Mapping[str, Any], unit_items: Mapping[str, Mapping[str, Any]],
                    framing_items: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """``detail`` with each unit's ``need``, `unit_activity` and `status_line` decided by its first inbox item in
-    ``unit_items`` (unit key -> item, needs-you first: `inbox.workstream_refs`, which the caller builds; this module
-    never imports `inbox`); a unit without one keeps its own. Each ``framing_steps`` entry links its first needs-you
-    item of ``framing_items`` (`framing.with_needs`)."""
+    ``unit_items`` (key -> item, needs-you first: the caller's `inbox.workstream_refs`), else its own, units stably
+    sorted by `activity_rank`; each ``framing_steps`` entry links its first needs-you ``framing_items`` item."""
     units = [u if (item := unit_items.get(u["key"])) is None else
              {**u, "need": unit_need(item), "status_line": status_line(u, item)} for u in detail["units"]]
-    return {**detail, "units": [{**u, "activity": unit_activity(u)} for u in units],
+    return {**detail, "units": sorted(({**u, "activity": unit_activity(u)} for u in units), key=activity_rank),
             "framing_steps": framing.with_needs(detail["framing_steps"], detail["framing_cards"], framing_items)}
 
 
