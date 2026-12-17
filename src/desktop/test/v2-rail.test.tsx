@@ -231,10 +231,10 @@ describe('session watch rail', () => {
       .toEqual([['Unit pr:9', 'Queued', true], ['Unit m1', 'Merged', true]])
     // A folded unit has no link of its own (no bare ↗); its `Unit in dashboard ↗` sits in the open unit.
     expect([find(alpha, hasCls('fc2-u-open')), find(alpha, n => n.type === 'a' && String(n.props['href']).includes('unit='))]).toEqual([null, null])
-    // One spinner per running unit, in its right slot, an image named "Running"; its spine marks the running step
-    // still and keeps its aggregate name.
-    expect(findAll(alpha, byAttr('data-glyph', 'spinner')).map(h => [h.node.props['role'], h.node.props['aria-label'], h.node.props['aria-hidden']])).toEqual([['img', 'Running', undefined]])
-    expect([get(line2(alpha, 'pr:2'), hasCls('fc2-spine')).props['aria-label'], findAll(line2(alpha, 'pr:2'), byAttr('data-glyph', 'run')).length]).toEqual([expect.stringContaining('running'), 1])
+    // A running unit's right slot spinner is an image named "Running"; its spine's running step spins too, decorative
+    // inside the spine's aggregate name. No still running mark remains.
+    expect(findAll(alpha, byAttr('data-glyph', 'spinner')).map(h => [h.node.props['role'], h.node.props['aria-label'], h.node.props['aria-hidden']])).toEqual([['img', 'Running', undefined], [undefined, undefined, 'true']])
+    expect([get(line2(alpha, 'pr:2'), hasCls('fc2-spine')).props['aria-label'], findAll(line2(alpha, 'pr:2'), byAttr('data-glyph', 'spinner')).length, findAll(alpha, byAttr('data-glyph', 'run'))]).toEqual([expect.stringContaining('running'), 1, []])
     const spin = findAll(row('pr:2'), byAttr('aria-label', 'Running'))[0]!.node
     expect([spin.props['className'], spin.props['viewBox'], spin.props['role'], spin.props['style']]).toEqual(['fc2-g fc2-spin', '0 0 10 10', 'img', { animationDelay: '-100ms' }])
     expect(findAll(spin, n => n.type === 'circle' || n.type === 'path').map(h => h.node.props)).toEqual([
@@ -243,7 +243,7 @@ describe('session watch rail', () => {
     ])
     // Phase-locked at mount: a later render keeps the same negative delay, so the rotation never restarts.
     now.mockReturnValue(5_000)
-    expect(findAll(section(m.render(), 'alpha'), byAttr('data-glyph', 'spinner')).map(h => h.node.props['style'])).toEqual([{ animationDelay: '-100ms' }])
+    expect(findAll(section(m.render(), 'alpha'), byAttr('data-glyph', 'spinner')).map(h => h.node.props['style'])).toEqual([{ animationDelay: '-100ms' }, { animationDelay: '-100ms' }])
     now.mockRestore()
     expect(normText(get(alpha, hasCls('fc2-frame')))).toBe('Define · done Design · done 2 units')
     expect(liveSeconds({ active_seconds: 10, live_anchors_ms: [1_000, 3_000] }, 5_000)).toBe(16)
@@ -368,12 +368,13 @@ describe('session watch rail', () => {
     const spinners = (n: unknown) => findAll(n, byAttr('data-glyph', 'spinner')).length
     const toggleWs = (w: string) => { fire(find(section(tree, w), byAttr('data-action', 'toggle-ws'))); tree = m.render() }
     const all = ['alpha', 'beta', 'gamma', 'theta', 'iota', 'delta', 'eps']
-    // Open: no status-line spinner anywhere; beta's two running units each carry their own in their header.
+    // Open: no status-line spinner anywhere; beta's two running units each carry theirs in their header and
+    // on their spine's running step.
     expect(all.map(w => [w, spinners(metaRow(w))])).toEqual(all.map(w => [w, 0]))
-    expect([spinners(section(tree, 'beta')), normText(metaRow('beta'))]).toEqual([2, 'In progress Units 0/2'])
+    expect([spinners(section(tree, 'beta')), normText(metaRow('beta'))]).toEqual([4, 'In progress Units 0/2'])
     for (const w of all) toggleWs(w)
     expect(all.map(w => get(section(tree, w), byAttr('data-action', 'toggle-ws')).props['aria-expanded'])).toEqual(all.map(() => 'false'))
-    // Collapsed: one spinner replaces the two unit spinners; the status and Units count stay.
+    // Collapsed: one spinner replaces the unit spinners; the status and Units count stay.
     expect([spinners(section(tree, 'beta')), normText(metaRow('beta'))]).toEqual([1, 'In progress Units 0/2'])
     expect(all.map(w => [w, spinners(metaRow(w))])).toEqual([['alpha', 0], ['beta', 1], ['gamma', 1], ['theta', 1], ['iota', 1], ['delta', 0], ['eps', 0]])
     expect(['delta', 'eps', 'zeta'].map(w => find(badge(w), n => n.type === 'svg')?.node.props['data-glyph'] ?? null)).toEqual(['x', 'dia', 'dot'])
@@ -395,7 +396,7 @@ describe('session watch rail', () => {
     now.mockRestore()
     // Reopened, the status line drops its spinner again and the running units carry theirs.
     toggleWs('beta')
-    expect([spinners(metaRow('beta')), spinners(section(tree, 'beta'))]).toEqual([0, 2])
+    expect([spinners(metaRow('beta')), spinners(section(tree, 'beta'))]).toEqual([0, 4])
     const rule = (sel: string) => must(STYLES.split('\n').find(l => l.startsWith(`${sel} {`)), sel)
     // Layout (rule shape only; the geometry runs in Chromium): the shared badge keeps its 20px pill; in the status row it is
     // a flat 12px word that may wrap, its glyph hangs in the gutter under the chevron, and Units x/y sits at the row's end.

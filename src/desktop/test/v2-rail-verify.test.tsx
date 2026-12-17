@@ -131,7 +131,7 @@ describe('rail verification clarity', () => {
     }
   })
 
-  test('states: still running marks on served running items (the unit header holds the one spinner); waiting full-strength vs not started muted; red only for a newest-round failure', () => {
+  test('states: spinners on served running items, all on one rotation; waiting full-strength vs not started muted; red only for a newest-round failure', () => {
     const running = lanes(card('cb', 'verify-code', 'ready', null, 'grok', 900), card('db', 'verify-behavior', 'running', null, 'grok', 0, NOW - 37_000))
     const live = detailUnit({ state: 'running', panel: panelOf(running, 'pending'), rounds: [...EARLIER, round(5, [build('b5'), ...running], null)], stage_flow: flow('running', 'pass') })
     const plain = detailUnit({ panel: null, merge_gate: null, actions: [], checks: CHECKS.filter(c => c.group !== 'ci'), stage_flow: flow('pending', 'pending'),
@@ -143,9 +143,11 @@ describe('rail verification clarity', () => {
       expect(find(stageLi(before, 'ai_verification'), n => n.props['data-tone'] === 'bad' || n.props['data-tone'] === 'warn')).toBeNull()
       const m = open(live, width)
       const ai = stageLi(m, 'ai_verification')
-      const marks = (n: unknown) => findAll(n, byAttr('data-glyph', 'run')).length
-      expect([spinners(body(m)), marks(get(ai, hasCls('fc2-sp-row'))), marks(get(ai, hasCls('fc2-sp-live'))), marks(body(m))]).toEqual([0, 1, 1, 2])
-      expect(spinners(get(m.render(), hasCls('fc2-u')))).toBe(1)
+      const names = (n: unknown) => findAll(n, byAttr('data-glyph', 'spinner')).map(h => h.node.props['aria-label'] ?? h.node.props['aria-hidden'])
+      expect([names(get(ai, hasCls('fc2-sp-row'))), names(get(ai, hasCls('fc2-sp-live'))), spinners(body(m)), findAll(body(m), byAttr('data-glyph', 'run'))])
+        .toEqual([['AI Verification running'], ['true'], 2, []])
+      const unitSpins = findAll(get(m.render(), hasCls('fc2-u')), byAttr('data-glyph', 'spinner'))
+      expect([unitSpins.length, new Set(unitSpins.map(h => JSON.stringify(h.node.props['style']))).size]).toEqual([3, 1])
       // The queued lane has a recorded duration but neither a spinner nor a ticking timer.
       const queued = get(ai, n => n.props['data-id'] === 'cb')
       expect([spinners(queued), get(queued, hasCls('fc2-timer')).props['data-live'], normText(queued)]).toEqual([0, 'false', 'Code Check Queued 15m 0s'])
@@ -161,6 +163,19 @@ describe('rail verification clarity', () => {
     expect(STYLES).toContain('.fc2-sp-stage[data-tone="hold"] .fc2-sp-name { color: var(--fc2-fg-0); font-weight: 500; }')
     expect(STYLES).toContain('.fc2-sp-stage[data-tone="idle"] .fc2-sp-state { color: var(--fc2-fg-1); font-weight: 400; }')
     expect(STYLES).toMatch(/prefers-reduced-motion: reduce\) \{[^}]*\{[^}]*\}\s*\.fc2-spin \{ animation: none; \}/)
+  })
+
+  test('summary cells: a running check card and running CI spin; queued, verdict and other gate cells keep their glyphs', () => {
+    const solo = (c: Rec) => ({ ...c, panel_id: null })
+    const unit = (behavior: Rec, ci: Rec) => detailUnit({ state: 'running', panel: null, actions: [], merge_gate: { ...GATE, state: 'running', cells: [ci, ...GATE.cells.slice(1)] }, stage_flow: flow('running', 'running'),
+      rounds: [round(1, [build('b5'), solo(card('ca', 'verify-code', 'done', 'pass', 'gpt', 134)), solo(behavior)], null)] })
+    const cells = (m: Mounted, code: string) => findAll(get(stageLi(m, code), hasCls('fc2-sp-cells')), hasCls('fc2-cell'))
+      .map(h => [normText(h.node), ...findAll(h.node, n => typeof n.props['data-glyph'] === 'string').map(g => g.node.props['data-glyph'])])
+    const running = open(unit(card('db', 'verify-behavior', 'running', null, 'grok', 0, NOW - 37_000), { key: 'ci', label: 'CI', state: 'info', value: 'Running' }), 320)
+    expect([cells(running, 'ai_verification'), cells(running, 'merge_gate')]).toEqual([[['Code Check Pass', 'dot'], ['Behavior Check Running', 'spinner']],
+      [['CI Running', 'spinner'], ['Reviews Approved', 'dot'], ['Branch Up to date', 'dot']]])
+    const queued = open(unit(card('db', 'verify-behavior', 'ready', null, 'grok', null), { key: 'ci', label: 'CI', state: 'bad', value: 'Rejected' }), 320)
+    expect([cells(queued, 'ai_verification'), cells(queued, 'merge_gate')[0]]).toEqual([[['Code Check Pass', 'dot'], ['Behavior Check Queued', 'ring']], ['CI Rejected', 'x']])
   })
 
   test('only a running lane ticks: queued lanes with stale served anchors keep their recorded time (genuine 0 included) or —, folded and open', () => {
@@ -252,7 +267,7 @@ describe('rail verification clarity', () => {
     }
   })
 
-  test('sweep: no Failed, Consensus Reject or Review rejection in any text, title or aria-label; one spinner per running unit', () => {
+  test('sweep: no Failed, Consensus Reject or Review rejection in any text, title or aria-label; spinners only in running units', () => {
     const BANNED = /Failed|Consensus Reject|Review rejection/u
     const verifying = lanes(card('cb', 'verify-code', 'running', null, 'grok', 0, NOW - 9_000), card('db', 'verify-behavior', 'running', null, 'grok', 0, NOW - 37_000))
     const runningChecks = CHECKS.map(c => (c.group === 'harness' ? { ...c, state: 'running' } : c))
@@ -264,6 +279,8 @@ describe('rail verification clarity', () => {
       rejected: detailUnit({ state: 'attention', badge: 'Rejected', status_line: 'Rejected · a lane disagrees', panel: panelOf(QUEUED, 'reject', { has_disagreement: true }), stage_flow: flow('fail', 'pass') }),
       failingCi: detailUnit({ merge_state: 'held', merge_gate: failingCi, checks: [...CHECKS, { ...check('ci', 'e2e'), state: 'fail' }], stage_flow: flow('pass', 'fail') }),
     }
+    // Every running stage, check, lane and the header spin; nothing spins in a unit that is not running.
+    const SPINS: Record<string, number> = { verifying: 6, building: 9, rejected: 0, failingCi: 0 }
     for (const [name, u] of Object.entries(scenes)) {
       const m = open(u, 320)
       for (const code of ['build', 'mechanical_verification', 'ai_verification', 'merge_gate']) openStage(m, code)
@@ -271,7 +288,7 @@ describe('rail verification clarity', () => {
       const said = findAll(tree, () => true).flatMap(h => [h.node.props['title'], h.node.props['aria-label']]).filter(v => typeof v === 'string')
       expect([name, [normText(tree), ...said].filter(t => BANNED.test(String(t)))]).toEqual([name, []])
       const units = findAll(tree, hasCls('fc2-u'))
-      expect([name, units.map(h => [h.node.props['data-state'], spinners(h.node)])]).toEqual([name, [[u['state'], u['state'] === 'running' ? 1 : 0]]])
+      expect([name, units.map(h => [h.node.props['data-state'], spinners(h.node)])]).toEqual([name, [[u['state'], SPINS[name]]]])
     }
   })
 

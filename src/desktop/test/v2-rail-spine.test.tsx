@@ -306,8 +306,8 @@ describe('unit Signal Spine', () => {
     const ai = get(get(tree, byAttr('id', 'fc2-ub-alpha-pr_3a_2')), n => n.props['data-stage'] === 'ai_verification' && n.type === 'li')
     const lanes = get(ai, hasCls('fc2-lanes'))
     expect(normText(lanes)).toMatch(/^Code Check Running 1m \d+s Behavior Check Pass 30s$/)
-    // The running lane carries the still running mark: the unit's one spinner is on its header.
-    expect([findAll(lanes, byAttr('data-glyph', 'spinner')).length, findAll(lanes, byAttr('data-glyph', 'run')).length]).toEqual([0, 1])
+    // The running lane spins (decorative: its visible word names the state); the decided lane does not.
+    expect([findAll(lanes, byAttr('data-glyph', 'spinner')).map(h => h.node.props['aria-hidden']), findAll(lanes, byAttr('data-glyph', 'run')).length]).toEqual([['true'], 0])
   })
 
   test('served Refresh gate (Merge Gate) runs in place; Re-check panel stays in the Inspector (never in the rail); nothing navigates', async () => {

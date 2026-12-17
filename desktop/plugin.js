@@ -1836,16 +1836,6 @@ var SHAPES = {
     cy: 5.5,
     r: 3.6
   }),
-  run: [/* @__PURE__ */ jsx("circle", {
-    className: "fc2-g-s",
-    cx: 5.5,
-    cy: 5.5,
-    r: 3.6
-  }, "c"), /* @__PURE__ */ jsx("circle", {
-    cx: 5.5,
-    cy: 5.5,
-    r: 1.5
-  }, "d")],
   dot: /* @__PURE__ */ jsx("circle", {
     cx: 5.5,
     cy: 5.5,
@@ -1876,9 +1866,31 @@ var SHAPES = {
 };
 var SPIN_PERIOD_MS = 1200;
 var a11y = (label) => ({ role: label ? "img" : undefined, "aria-label": label || undefined, "aria-hidden": label ? undefined : "true" });
+var passPhase = null;
+function spinPhase() {
+  if (passPhase === null) {
+    passPhase = `-${Math.floor((globalThis.performance?.now?.() ?? 0) % SPIN_PERIOD_MS)}ms`;
+    queueMicrotask(() => {
+      passPhase = null;
+    });
+  }
+  return passPhase;
+}
+function lockPhase(el) {
+  for (const anim of el?.getAnimations?.() ?? []) {
+    const now = anim.timeline?.currentTime;
+    const delay = anim.effect?.getTiming().delay ?? 0;
+    if (typeof now === "number")
+      anim.startTime = now - ((now + delay) % SPIN_PERIOD_MS + SPIN_PERIOD_MS) % SPIN_PERIOD_MS;
+  }
+}
 function Spinner({ label }) {
-  const delay = useMemo(() => `-${Math.floor((globalThis.performance?.now?.() ?? 0) % SPIN_PERIOD_MS)}ms`, []);
+  const delay = useMemo(spinPhase, []);
   return /* @__PURE__ */ jsxs("svg", {
+    ref: lockPhase,
+    onAnimationStart: (e) => {
+      lockPhase(e.currentTarget);
+    },
     className: "fc2-g fc2-spin",
     "data-glyph": "spinner",
     viewBox: "0 0 10 10",
@@ -2174,19 +2186,19 @@ function FramingGlyph({ status, label }) {
     })
   });
 }
-function StateGlyph({ state, label, still = false }) {
+function StateGlyph({ state, label }) {
   const v = STATE_VIEW[state] ?? STATE_VIEW.pending;
   return /* @__PURE__ */ jsx5("span", {
     className: "fc2-spine-step",
     "data-tone": v.tone,
     "data-state": state,
     children: /* @__PURE__ */ jsx5(Glyph, {
-      kind: still && v.glyph === "spin" ? "run" : v.glyph,
-      label
+      kind: v.glyph,
+      label: label ?? null
     })
   });
 }
-function Spine({ states, labels, still = false }) {
+function Spine({ states, labels }) {
   const views = states.map((s) => STATE_VIEW[s] ?? STATE_VIEW.pending);
   const name = views.map((v, i) => `${labels[i] ?? `Stage ${i + 1}`} ${v.word}`).join(", ");
   return /* @__PURE__ */ jsx5("span", {
@@ -2194,8 +2206,7 @@ function Spine({ states, labels, still = false }) {
     role: "img",
     "aria-label": name,
     children: states.map((s, i) => /* @__PURE__ */ jsx5(StateGlyph, {
-      state: s,
-      still
+      state: s
     }, String(i)))
   });
 }
@@ -11441,6 +11452,14 @@ function ToneGlyph({ tone, label }) {
     })
   });
 }
+var RunningGlyph = () => /* @__PURE__ */ jsx45("span", {
+  className: "fc2-tone",
+  "data-tone": "info",
+  children: /* @__PURE__ */ jsx45(Glyph, {
+    kind: "spin",
+    label: null
+  })
+});
 function Cell({ glyph, label, value, tone }) {
   return /* @__PURE__ */ jsxs38("span", {
     className: "fc2-cell",
@@ -11501,14 +11520,7 @@ var phaseOrder = (phases) => {
 var byModel = (lanes) => [...lanes].sort((a, b) => a.model.localeCompare(b.model));
 function LaneGlyph2({ lane, taxonomy, check }) {
   if (lane.status === "running")
-    return /* @__PURE__ */ jsx46("span", {
-      className: "fc2-tone",
-      "data-tone": "info",
-      children: /* @__PURE__ */ jsx46(Glyph, {
-        kind: "run",
-        label: null
-      })
-    });
+    return /* @__PURE__ */ jsx46(RunningGlyph, {});
   if (lane.verdict)
     return /* @__PURE__ */ jsx46(ToneGlyph, {
       tone: verdictTone(taxonomy, lane.verdict)
@@ -11617,8 +11629,7 @@ function CheckList({ ctx, checks }) {
       children: [
         /* @__PURE__ */ jsx47(StateGlyph, {
           state: c.state,
-          label: `${c.name} ${stageStateWord(c.state)}`,
-          still: true
+          label: `${c.name} ${stageStateWord(c.state)}`
         }, "g"),
         /* @__PURE__ */ jsx47("code", {
           className: "fc2-mono",
@@ -11715,8 +11726,7 @@ function stateView(unit, s, taxonomy) {
   const word = say(WORDS[s.status] ?? stageStateWord(s.status));
   return { glyph: /* @__PURE__ */ jsx47(StateGlyph, {
     state: s.status,
-    label: name(word),
-    still: true
+    label: name(word)
   }), word, tone: s.status };
 }
 var HARNESS_ORDER = ["fail", "running", "warn", "pending"];
@@ -11728,16 +11738,14 @@ function MechCells({ unit }) {
     harness.length > 0 ? /* @__PURE__ */ jsx47(Cell, {
       glyph: /* @__PURE__ */ jsx47(StateGlyph, {
         state,
-        label: `Harness ${stageStateWord(state)}`,
-        still: true
+        label: `Harness ${stageStateWord(state)}`
       }),
       label: "Harness",
       value: `${harness.filter(isPass).length}/${harness.length}`
     }, "h") : null,
     ...checksOf(unit, "formal").map((c) => /* @__PURE__ */ jsx47(Cell, {
       glyph: /* @__PURE__ */ jsx47(StateGlyph, {
-        state: c.state,
-        still: true
+        state: c.state
       }),
       label: c.name,
       value: stageStateWord(c.state)
@@ -11751,10 +11759,15 @@ function CheckCells({ unit, taxonomy }) {
     const v = verdicts[phase];
     const last = lanes.filter((l) => l.phase === phase).at(-1);
     const word = v !== undefined ? verdictLabel(taxonomy, v) : last ? laneWord(last, taxonomy, true) : null;
+    const glyph = v === undefined && last ? /* @__PURE__ */ jsx47(LaneGlyph2, {
+      lane: last,
+      taxonomy,
+      check: true
+    }) : /* @__PURE__ */ jsx47(ToneGlyph, {
+      tone: v === undefined ? "muted" : verdictTone(taxonomy, v)
+    });
     return /* @__PURE__ */ jsx47(Cell, {
-      glyph: /* @__PURE__ */ jsx47(ToneGlyph, {
-        tone: v === undefined ? "muted" : verdictTone(taxonomy, v)
-      }),
+      glyph,
       label: phaseName(taxonomy, phase),
       value: word
     }, phase);
@@ -11789,7 +11802,7 @@ function PanelSummary({ unit, taxonomy }) {
 }
 function GateCells({ unit }) {
   return (unit.merge_gate?.cells ?? []).map((c) => /* @__PURE__ */ jsx47(Cell, {
-    glyph: /* @__PURE__ */ jsx47(ToneGlyph, {
+    glyph: c.state === "info" ? /* @__PURE__ */ jsx47(RunningGlyph, {}) : /* @__PURE__ */ jsx47(ToneGlyph, {
       tone: c.state
     }),
     label: c.label,
@@ -15023,8 +15036,7 @@ function Line2({ ctx, unit, taxonomy }) {
     children: [
       /* @__PURE__ */ jsx58(Spine, {
         states: unit.spine,
-        labels: stageLabels(taxonomy),
-        still: unit.state === "running"
+        labels: stageLabels(taxonomy)
       }, "s"),
       badge === "" ? null : /* @__PURE__ */ jsx58("span", {
         className: "fc2-urow-badge",

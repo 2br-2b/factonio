@@ -62,13 +62,12 @@ function MergedOn({ ms }: { ms: number | null | undefined }) {
   return <time className="fc2-urow-date" dateTime={at.toISOString()} title={`Merged ${FULL.format(at)}`}>{DAY.format(at)}</time>
 }
 
-/** Line 2, on every unit: the four-stage spine, the served badge word, the change and the served merge date. A running
- * unit's one spinner sits in its header, so its spine marks a running stage still. */
+/** Line 2, on every unit: the four-stage spine, the served badge word, the change and the served merge date. */
 function Line2({ ctx, unit, taxonomy }: { ctx: PluginContext; unit: UnitSummaryV2; taxonomy: TaxonomyResponse | null }) {
   const badge = text(unit.badge)
   const line = text(unit.status_line)
   return <div className="fc2-urow-sub">
-    <Spine key="s" states={unit.spine} labels={stageLabels(taxonomy)} still={unit.state === 'running'} />
+    <Spine key="s" states={unit.spine} labels={stageLabels(taxonomy)} />
     {badge === '' ? null : <span key="b" className="fc2-urow-badge" data-tone={unit.tone ?? undefined} title={line || undefined}>{badge}</span>}
     {unit.change ? <ChangeRef key="c" ctx={ctx} change={unit.change} title={unit.title} /> : null}
     <MergedOn key="d" ms={unit.change?.merged_ms} />

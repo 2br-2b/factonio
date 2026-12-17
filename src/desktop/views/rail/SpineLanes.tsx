@@ -3,8 +3,7 @@
 // label; a rejecting verdict reads `Rejected`) or the served card status; time, age and absence never select a state.
 import { taxonomyLabel } from '../../api/v2'
 import type { Tone } from '../../components/Badge'
-import { ToneGlyph } from '../../components/Cell'
-import { Glyph } from '../../components/Glyph'
+import { RunningGlyph, ToneGlyph } from '../../components/Cell'
 import { groupBy } from '../../pure/formatters'
 import type { CardV2, TaxonomyResponse, UnitDetailV2 } from '../../types/api.generated'
 import { CardTime, liveAnchor } from '../workstreams/Rounds'
@@ -65,10 +64,9 @@ export const phaseOrder = (phases: Iterable<string>): string[] => {
 /** One stable presentation order: by displayed model, the same in every group, whatever the lane's result. */
 const byModel = (lanes: readonly LaneView[]) => [...lanes].sort((a, b) => a.model.localeCompare(b.model))
 
-/** Decorative (the visible word names the state): the still running mark on a served running card (its unit's header
- * carries the spinner), the verdict's tone, a finished non-check card's done dot, else a muted ring. */
-function LaneGlyph({ lane, taxonomy, check }: { lane: LaneView; taxonomy: Tax; check: boolean }) {
-  if (lane.status === 'running') return <span className="fc2-tone" data-tone="info"><Glyph kind="run" label={null} /></span>
+/** Decorative (the visible word names the state): the spinner on a served running card, the verdict's tone, a finished non-check card's done dot, else a muted ring. */
+export function LaneGlyph({ lane, taxonomy, check }: { lane: LaneView; taxonomy: Tax; check: boolean }) {
+  if (lane.status === 'running') return <RunningGlyph />
   if (lane.verdict) return <ToneGlyph tone={verdictTone(taxonomy, lane.verdict)} />
   return <ToneGlyph tone={!check && lane.status === 'done' ? 'ok' : 'muted'} />
 }

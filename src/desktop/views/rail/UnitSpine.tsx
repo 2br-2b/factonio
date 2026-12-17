@@ -1,8 +1,8 @@
 // The rail's Signal Spine: an open unit's need line, its four served stage rows (state word, chips, cells, a live
 // strip while running, in trouble or holding undecided panel lanes) with flat stage details under their rows and the
-// `Unit in dashboard ↗` link, in one column at every width. Running stages, checks and lanes carry the still running
-// mark: the unit's one spinner is on its header or line 2. Renders served fields and served actions only (no client
-// tally); round history, models and the panel re-check stay in the Inspector.
+// `Unit in dashboard ↗` link, in one column at every width. Running stages, checks and lanes carry the spinner.
+// Renders served fields and served actions only (no client tally); round history, models and the panel re-check stay
+// in the Inspector.
 import type { PluginContext } from '@hermes/plugin-sdk'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { actionId } from '../../api/actions'
@@ -12,14 +12,14 @@ import { gateHref, inspectorHref } from '../../api/routes'
 import { useEffect, useRef, useState } from '../../api/runtime'
 import { taxonomyLabel } from '../../api/v2'
 import { ActionControl } from '../../components/ActionControl'
-import { Cell, ToneGlyph } from '../../components/Cell'
+import { Cell, RunningGlyph, ToneGlyph } from '../../components/Cell'
 import { CopyCommand } from '../../components/CopyCommand'
 import { Glyph } from '../../components/Glyph'
 import { GATE_SETTLED, StateGlyph, gateIdle, stageStateWord } from '../../components/Spine'
 import { fmtAgo, fmtDur, plural, shortSha } from '../../pure/formatters'
 import type { ActionV2, CheckV2, InboxItemV2, StageV2, UnitDetailV2 } from '../../types/api.generated'
 import { NavLink } from './NavLink'
-import { LaneGroups, LaneRow, aiLanes, cardLane, isBuild, laneWord, newestCards, phaseName, verdictLabel, verdictTone } from './SpineLanes'
+import { LaneGlyph, LaneGroups, LaneRow, aiLanes, cardLane, isBuild, laneWord, newestCards, phaseName, verdictLabel, verdictTone } from './SpineLanes'
 import type { LaneView, Tax } from './SpineLanes'
 
 export type StageCode = StageV2['stage']
@@ -51,7 +51,7 @@ function CheckList({ ctx, checks }: { ctx: PluginContext; checks: readonly Check
   if (checks.length === 0) return null
   return <ul className="fc2-ck-list">
     {checks.map(c => <li key={`${c.group}/${c.name}`} className="fc2-ck" data-state={c.state} data-name={c.name}>
-      <StateGlyph key="g" state={c.state} label={`${c.name} ${stageStateWord(c.state)}`} still />
+      <StateGlyph key="g" state={c.state} label={`${c.name} ${stageStateWord(c.state)}`} />
       <code key="n" className="fc2-mono">{c.name}</code>
       <span key="x" className="fc2-ck-x">
         {c.duration_seconds == null ? null : <span key="d">{fmtDur(c.duration_seconds)}</span>}
@@ -128,7 +128,7 @@ function stateView(unit: UnitDetailV2, s: StageV2, taxonomy: Tax): StateView {
     return { glyph: <span className="fc2-spine-step" data-tone="muted" data-state="pending"><Glyph kind={waiting ? 'half' : 'ring'} label={name(word)} /></span>, word, tone: waiting ? 'hold' : 'idle' }
   }
   const word = say(WORDS[s.status] ?? stageStateWord(s.status))
-  return { glyph: <StateGlyph state={s.status} label={name(word)} still />, word, tone: s.status }
+  return { glyph: <StateGlyph state={s.status} label={name(word)} />, word, tone: s.status }
 }
 
 /** Harness: one summary cell (glyph, `<passed>/<total>`); then each Formal outcome. */
@@ -139,13 +139,13 @@ function MechCells({ unit }: { unit: UnitDetailV2 }) {
   const harness = checksOf(unit, 'harness')
   const state = harnessState(harness)
   return [
-    harness.length > 0 ? <Cell key="h" glyph={<StateGlyph state={state} label={`Harness ${stageStateWord(state)}`} still />} label="Harness" value={`${harness.filter(isPass).length}/${harness.length}`} /> : null,
-    ...checksOf(unit, 'formal').map(c => <Cell key={`f/${c.name}`} glyph={<StateGlyph state={c.state} still />} label={c.name} value={stageStateWord(c.state)} />),
+    harness.length > 0 ? <Cell key="h" glyph={<StateGlyph state={state} label={`Harness ${stageStateWord(state)}`} />} label="Harness" value={`${harness.filter(isPass).length}/${harness.length}`} /> : null,
+    ...checksOf(unit, 'formal').map(c => <Cell key={`f/${c.name}`} glyph={<StateGlyph state={c.state} />} label={c.name} value={stageStateWord(c.state)} />),
   ]
 }
 
 /** Without a panel: Code Check / Behavior Check, the newest round's served verdict per phase, else the newest check
- * card's served status in words. */
+ * card's served status in words and glyph (a running card spins). */
 function CheckCells({ unit, taxonomy }: { unit: UnitDetailV2; taxonomy: Tax }) {
   const verdicts = unit.rounds.at(-1)?.verdicts ?? {}
   const lanes = aiLanes(unit)
@@ -153,7 +153,8 @@ function CheckCells({ unit, taxonomy }: { unit: UnitDetailV2; taxonomy: Tax }) {
     const v = verdicts[phase]
     const last = lanes.filter(l => l.phase === phase).at(-1)
     const word = v !== undefined ? verdictLabel(taxonomy, v) : last ? laneWord(last, taxonomy, true) : null
-    return <Cell key={phase} glyph={<ToneGlyph tone={v === undefined ? 'muted' : verdictTone(taxonomy, v)} />} label={phaseName(taxonomy, phase)} value={word} />
+    const glyph = v === undefined && last ? <LaneGlyph lane={last} taxonomy={taxonomy} check /> : <ToneGlyph tone={v === undefined ? 'muted' : verdictTone(taxonomy, v)} />
+    return <Cell key={phase} glyph={glyph} label={phaseName(taxonomy, phase)} value={word} />
   })
 }
 
@@ -172,9 +173,9 @@ function PanelSummary({ unit, taxonomy }: { unit: UnitDetailV2; taxonomy: Tax })
   ]
 }
 
-/** CI, Reviews, Branch: the served Merge Gate cells and their served words. */
+/** CI, Reviews, Branch: the served Merge Gate cells and their served words; an `info` cell (CI `Running`) spins. */
 function GateCells({ unit }: { unit: UnitDetailV2 }) {
-  return (unit.merge_gate?.cells ?? []).map(c => <Cell key={c.key} glyph={<ToneGlyph tone={c.state} />} label={c.label} value={c.value} tone={c.state} />)
+  return (unit.merge_gate?.cells ?? []).map(c => <Cell key={c.key} glyph={c.state === 'info' ? <RunningGlyph /> : <ToneGlyph tone={c.state} />} label={c.label} value={c.value} tone={c.state} />)
 }
 
 /** The one-line cells under a stage row: Harness, Formal / consensus or per-check words / CI, Reviews, Branch. */
