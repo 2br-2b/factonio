@@ -2,12 +2,13 @@ import type { PluginContext } from '@hermes/plugin-sdk'
 import type { Disclosure } from '../../api/host'
 import { useState } from '../../api/runtime'
 import { Badge, TONE_GLYPH, pausedGlyph } from '../../components/Badge'
+import { DoneSection, isDone, splitDone } from '../../components/DoneSection'
 import type { InboxItemV2, TaxonomyResponse, UnitSummaryV2, WorkstreamDetailResponse, WorkstreamSummaryV2 } from '../../types/api.generated'
 import type { ScreenQuery } from '../../components/ScreenState'
 import { WorkstreamDecisions } from './Decisions'
 import { FramingRows, framingRunning } from './FramingRows'
 import type { FramingPhase } from './FramingRows'
-import { unitId, unitOpenRule, useWorkstreamDetail, workstreamOpenRule } from './railData'
+import { doneId, doneOpenRule, unitId, unitOpenRule, useWorkstreamDetail, workstreamOpenRule } from './railData'
 import { UnitRow } from './UnitRow'
 import { domId } from './UnitSpine'
 import { WorkstreamMenu, noUnitsCopy } from './WorkstreamMenu'
@@ -51,11 +52,11 @@ function Meta({ ws, open }: { ws: WorkstreamSummaryV2; open: boolean }) {
   </div>
 }
 
-type UnitsProps = SectionProps & { detail: ScreenQuery<WorkstreamDetailResponse>; paused: boolean }
+type UnitsProps = SectionProps & { units: readonly UnitSummaryV2[]; detail: ScreenQuery<WorkstreamDetailResponse>; paused: boolean }
 
-function Units({ ctx, ws, items, taxonomy, open, detail, paused, shown }: UnitsProps) {
+function Units({ ctx, ws, units, items, taxonomy, open, detail, paused, shown }: UnitsProps) {
   return <ul className="fc2-rws-units">
-    {ws.units.map(u => {
+    {units.map(u => {
       const id = unitId(ws.workstream, u.key)
       const [status, fallback] = unitOpenRule(u)
       return <UnitRow key={u.key} ctx={ctx} workstream={ws.workstream} unit={u} id={id} detail={detail} paused={paused} item={items.find(i => i.id === u.need?.item_id)}
@@ -64,18 +65,34 @@ function Units({ ctx, ws, items, taxonomy, open, detail, paused, shown }: UnitsP
   </ul>
 }
 
+/** The served units not done, then the trailing `Done · N` (its open state a status-keyed override at its mix). */
+function UnitGroups(p: Omit<UnitsProps, 'units'>) {
+  const { rest, done } = splitDone(p.ws.units)
+  const [mix, fallback] = doneOpenRule(p.ws)
+  const id = doneId(p.ws.workstream)
+  const open = p.open.isOpen(id, mix, fallback)
+  return [
+    rest.length > 0 ? <Units key="u" {...p} units={rest} /> : null,
+    mix === 'none' ? null : <DoneSection key="d" id={domId('done', p.ws.workstream)} count={done.length} open={open} onToggle={() => p.open.set(id, mix, fallback, !open)}>
+      <Units {...p} units={done} />
+    </DoneSection>,
+  ]
+}
+
 /**
  * An open section, from the list summary: Define and Design, the unit rows or the empty copy, then its Decisions. The
- * one workstream detail query (shared by its rows) is enabled only while one of its units or framing rows is open:
- * closed rows never read it.
+ * one workstream detail query (shared by its rows) is enabled only while one of its visible units (a collapsed Done
+ * hides its own) or framing rows is open: closed or hidden rows never read it.
  */
 function Body(p: SectionProps) {
   const [framing, setFraming] = useState<FramingPhase | null>(null)
-  const anyOpen = framing !== null || p.ws.units.some(u => unitOpen(p.open, p.ws.workstream, u))
+  const doneShown = p.open.isOpen(doneId(p.ws.workstream), ...doneOpenRule(p.ws))
+  const visible = doneShown ? p.ws.units : p.ws.units.filter(u => !isDone(u))
+  const anyOpen = framing !== null || visible.some(u => unitOpen(p.open, p.ws.workstream, u))
   const { query, paused } = useWorkstreamDetail(p.ctx, p.ws.workstream, anyOpen)
   return <div className="fc2-rws-body">
     <FramingRows key="r" ws={p.ws} items={p.items} taxonomy={p.taxonomy} detail={query.data} open={framing} onOpen={setFraming} />
-    {p.ws.units.length > 0 ? <Units key="u" {...p} detail={query} paused={paused} />
+    {p.ws.units.length > 0 ? <UnitGroups key="u" {...p} detail={query} paused={paused} />
       : framingRunning(p.ws) ? null : <p key="e" className="fc2-rws-sum">{noUnitsCopy(p.ws.framing)}</p>}
     <WorkstreamDecisions key="d" ctx={p.ctx} workstream={p.ws.workstream} count={p.ws.human_decision_count} id={domId('wd', p.ws.workstream)} />
   </div>

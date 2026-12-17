@@ -256,6 +256,9 @@ textarea.fc2-in { width: 100%; min-height: 64px; resize: vertical; }
 .fc2-unit-row:focus-visible { outline: 2px solid var(--fc2-focus); outline-offset: -2px; }
 .fc2-unit-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fc2-unit-state { flex: none; font-size: var(--fc2-t12); color: var(--fc2-fg-2); }
+.fc2-ws .fc2-done, .fc2-sec .fc2-done { border-top: 1px solid var(--fc2-line); }
+:is(.fc2-ws, .fc2-sec) .fc2-done .fc2-disc-btn { width: 100%; min-height: 28px; padding: 0 8px; color: var(--fc2-fg-2); font-size: var(--fc2-t12); font-weight: 600; }
+:is(.fc2-ws, .fc2-sec) .fc2-done .fc2-disc-body { padding: 0; }
 .fc2-more { align-self: center; margin-top: 4px; }
 
 /* == fc2:inspector == */
@@ -751,6 +754,10 @@ button.fc2-nav-row { width: 100%; border: 0; background: none; font: inherit; fo
 /* The paper body: unit cards 3px inside the outline (the gutter the card spent), the Decisions foot full width. */
 .fc2-rws-body { padding: 3px 3px 6px; }
 .fc2-rws-units { margin: 0; padding: 0; list-style: none; }
+/* Done · N: the trailing group of served merged / closed units, a quiet disclosure under the rest. */
+.fc2-rws-body .fc2-done { margin-top: 4px; }
+.fc2-rws-body .fc2-done .fc2-disc-btn { width: 100%; min-height: 26px; padding: 0 7px; color: var(--fc2-fg-2); font-size: var(--fc2-t12); font-weight: 600; }
+.fc2-rws-body .fc2-done .fc2-disc-body { padding: 0; }
 .fc2-urow { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--fc2-r2); background: none; color: var(--fc2-fg-0); font: inherit; font-size: var(--fc2-t13); text-align: left; cursor: pointer; transition: background-color var(--fc2-dur) var(--fc2-ease); }
 .fc2-urow:hover { background: var(--fc2-bg-2); }
 .fc2-urow-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }

@@ -126,7 +126,9 @@ describe('rail unit header and copy', () => {
 
   test('level shapes: a workstream card is a head plate (title row: toggle, then menu; status row) over its body; every unit, open or shut, is one card keyed by served activity', () => {
     const list = LIST([unit('pr:1', 'Merged', { activity: 'merged' }), unit('pr:2', 'Rejected', { activity: 'attention', tone: 'bad' })])
-    const tree = mountRail({ list: { ...list, workstreams: [{ ...ws(list.workstreams[0]?.units ?? []), status: 'waiting', status_label: 'Waiting', status_reason: 'Between units', tone: 'muted' }] } }).render()
+    const m = mountRail({ list: { ...list, workstreams: [{ ...ws(list.workstreams[0]?.units ?? []), status: 'waiting', status_label: 'Waiting', status_reason: 'Between units', tone: 'muted' }] } })
+    fire(find(get(m.render(), byAttr('data-section', 'done')), hasCls('fc2-disc-btn')))
+    const tree = m.render()
     const kids = (n: { props: Record<string, unknown> }) => (Array.isArray(n.props['children']) ? n.props['children'] : [n.props['children']]).filter(Boolean) as { props: Record<string, unknown> }[]
     // Section order: the head plate, then the body; the plate holds the title row then the status row (served words, Units x/y).
     expect([alpha(tree).props['data-status'], kids(alpha(tree)).map(k => k.props['className'])]).toEqual(['waiting', ['fc2-rws-cap', 'fc2-rws-body']])
@@ -135,9 +137,9 @@ describe('rail unit header and copy', () => {
     const head = get(cap, hasCls('fc2-rws-head'))
     expect([find(head, hasCls('fc2-rws-meta')), find(head, byAttr('data-action', 'ws-menu')) !== null]).toEqual([null, true])
     expect(normText(get(cap, hasCls('fc2-rws-meta')))).toBe('Waiting · Between units Units 0/2')
-    // Units: shut (merged) and open (attention) are the same card (`.fc2-u`), each carrying its served state and activity.
-    expect(findAll(get(alpha(tree), hasCls('fc2-rws-units')), n => n.type === 'li').map(h => [h.node.props['className'], h.node.props['data-unit'], h.node.props['data-open'], h.node.props['data-activity']]))
-      .toEqual([['fc2-u', 'pr:1', 'false', 'merged'], ['fc2-u', 'pr:2', 'true', 'attention']])
+    // Units: shut (merged, under an expanded Done) and open (attention) are the same card (`.fc2-u`), each carrying its served state and activity.
+    expect(findAll(alpha(tree), n => n.type === 'li' && n.props['className'] === 'fc2-u').map(h => [h.node.props['className'], h.node.props['data-unit'], h.node.props['data-open'], h.node.props['data-activity']]))
+      .toEqual([['fc2-u', 'pr:2', 'true', 'attention'], ['fc2-u', 'pr:1', 'false', 'merged']])
     // A backend without `activity` serves no attribute, so no tint applies.
     const older = mountRail({ list: LIST([unit('pr:3', 'Queued', { activity: undefined })]) }).render()
     expect(get(older, n => n.type === 'li' && n.props['data-unit'] === 'pr:3').props['data-activity']).toBeUndefined()

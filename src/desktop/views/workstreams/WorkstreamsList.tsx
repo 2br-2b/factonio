@@ -9,11 +9,12 @@ import { Seg } from '../../components/Seg'
 import { plural } from '../../pure/formatters'
 import type { TaxonomyResponse, WorkstreamListResponse, WorkstreamSummaryV2 } from '../../types/api.generated'
 import { AuditLink } from '../rail/NavLink'
+import { domId } from '../rail/UnitSpine'
 import { WorkstreamMenu, noUnitsCopy } from '../rail/WorkstreamMenu'
 import { listQuery, useOlderPages, useRepoOptions, useTaxonomy, useWorkstreamList } from './data'
 import type { ListFilters } from './data'
 import type { Go, WsRoute } from './route'
-import { UnitRow, unitStageLabels } from './UnitRow'
+import { UnitList, unitStageLabels } from './UnitRow'
 
 const ALL = 'all'
 
@@ -40,7 +41,7 @@ function WorkstreamCard({ ctx, w, labels, go, current }: { ctx: PluginContext; w
     </header>
     <AuditLink key="a" count={w.audit_count} workstream={w.workstream} />
     {w.units.length > 0
-      ? <ul key="u" className="fc2-units">{w.units.map(u => <UnitRow key={u.key} unit={u} labels={labels} current={here && current.unit === u.key} onOpen={() => go({ ws: w.workstream, unit: u.key, stage: null })} />)}</ul>
+      ? <UnitList key="u" units={w.units} labels={labels} doneId={domId('wldone', w.workstream)} current={key => here && current.unit === key} onOpen={key => go({ ws: w.workstream, unit: key, stage: null })} />
       : <p key="u" className="fc2-help fc2-ws-pad">{noUnitsCopy(w.framing)}</p>}
   </article>
 }

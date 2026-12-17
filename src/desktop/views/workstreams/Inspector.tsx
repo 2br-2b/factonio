@@ -21,6 +21,7 @@ import { InterventionCard } from '../inbox/InterventionCard'
 import { UnitDecisionPages } from '../rail/Decisions'
 import { StepTime, framingStepsOf } from '../rail/FramingRows'
 import { AuditLink } from '../rail/NavLink'
+import { domId } from '../rail/UnitSpine'
 import { WorkstreamMenu, noUnitsCopy } from '../rail/WorkstreamMenu'
 import { useTaxonomy, useWorkstreamDetail } from './data'
 import { PauseBlock, PauseButton, PausedNote, usePausePanel } from './PauseSummary'
@@ -29,7 +30,7 @@ import type { Go, WsRoute } from './route'
 import { RoundsHistory } from './Rounds'
 import { SpecialistReviews } from './SpecialistReviews'
 import { Actions, STAGE_ACTION_KINDS, StagePanel, stageSub } from './StagePanels'
-import { UnitRow, unitStageLabels } from './UnitRow'
+import { UnitList, unitStageLabels } from './UnitRow'
 
 interface Step { readonly stage: string; readonly label: string; readonly reached: boolean; readonly glyph: ReactNode; readonly sub: ReactNode }
 
@@ -291,7 +292,7 @@ function UnitsSection({ detail, go, labels }: { detail: WorkstreamDetailResponse
   if (detail.units.length === 0) return detail.mode === INVESTIGATE ? null : <p className="fc2-help">{noUnitsCopy(detail.framing)}</p>
   return <section className="fc2-sec" aria-labelledby="fc2-units-h" data-section="units">
     <h3 key="h" id="fc2-units-h" className="fc2-sec-head">{'Units'}</h3>
-    <ul key="l" className="fc2-units">{detail.units.map(u => <UnitRow key={u.key} unit={u} labels={labels} onOpen={() => go({ unit: u.key, stage: null })} />)}</ul>
+    <UnitList key="l" units={detail.units} labels={labels} doneId={domId('ovdone', detail.workstream)} current={() => false} onOpen={key => go({ unit: key, stage: null })} />
   </section>
 }
 
