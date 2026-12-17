@@ -19,7 +19,7 @@ export const TAB_ALIASES: Readonly<Record<string, PageTab>> = {
 export const INSPECTOR_STAGES = ['define', 'design', 'build', 'mechanical_verification', 'ai_verification', 'merge_gate'] as const
 export const LEDGER_PRESETS = ['mine', 'human', 'merges', 'overrides', 'flagged', 'all'] as const
 export const LEDGER_REPO_SCOPES = ['all', 'registered', 'other'] as const
-export const INSIGHT_RANGES = ['7d', '30d', 'all'] as const
+export const INSIGHT_RANGES = ['24h', '7d', '30d', 'all'] as const
 export const REPO_SECTIONS = ['list', 'policy'] as const
 
 /** Every documented `/factonio` query parameter, in the order `pageHref` writes them. */

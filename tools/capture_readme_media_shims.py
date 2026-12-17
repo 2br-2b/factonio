@@ -397,7 +397,9 @@ export function useQuery({ queryKey, queryFn, enabled = true }) {
     }
   }
   const hit = cache.get(key);
-  return { data: hit.data, isLoading: hit.isLoading, isError: hit.isError, error: hit.error ?? null, dataUpdatedAt: hit.updated };
+  // Like the host's `refetch`: run `queryFn` again on the next render, keeping the cached data meanwhile.
+  const refetch = () => { cache.set(key, { ...cache.get(key), version: -1 }); __rerender(); return Promise.resolve(); };
+  return { data: hit.data, isLoading: hit.isLoading, isError: hit.isError, error: hit.error ?? null, dataUpdatedAt: hit.updated, refetch };
 }
 
 export function useQueryClient() {
@@ -409,14 +411,11 @@ export function useQueryClient() {
       cache.set(key, { data: next, version: state.__version, isLoading: false, isError: false, updated: Date.now() });
       __rerender();
     },
+    // Like the host's: matching queries refetch on their next render and keep their cached data meanwhile.
     invalidateQueries({ queryKey } = {}) {
-      if (!queryKey) {
-        cache.clear();
-      } else {
-        const prefix = JSON.stringify(queryKey).slice(0, -1);
-        for (const k of [...cache.keys()]) {
-          if (k.startsWith(prefix)) cache.delete(k);
-        }
+      const prefix = queryKey ? JSON.stringify(queryKey).slice(0, -1) : '';
+      for (const [k, hit] of [...cache.entries()]) {
+        if (k.startsWith(prefix)) cache.set(k, { ...hit, version: -1 });
       }
       __rerender();
       return Promise.resolve();

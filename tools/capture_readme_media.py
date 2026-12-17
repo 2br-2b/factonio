@@ -7,7 +7,7 @@ Usage:
     # ... through the host's real React reconciler instead of the shim (after `bun install`):
     python3 tools/capture_readme_media.py --serve-only --port 18432 --react real
 
-    # Capture the README PNGs plus every QA preview; each intervention scene's data-qa-overflow must be empty:
+    # Capture the README PNGs plus every QA preview; each intervention and Insights scene's data-qa-overflow must be empty:
     python3 tools/capture_readme_media.py --capture --only sidebar,dashboard,inbox --out /tmp/media --qa-dir /tmp/media/qa
 
     # Build GIFs from captured frame directories (requires ffmpeg):
@@ -43,6 +43,7 @@ _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
+from capture_readme_media_insights import INSIGHTS_SCENES
 from capture_readme_media_interventions import INTERVENTION_SCENES, MISSING_ITEMS
 from capture_readme_media_mock import SHARED_MOCK_DATA_JS
 from capture_readme_media_verify import VERIFY_SCENES
@@ -360,6 +361,10 @@ STATIC_CAPTURES = {
     "sidebar": ("sidebar.html", 1100, 1760),
     "settings": ("settings.html", 980, 1660),
 }
+# target -> further committed captures (file name, harness page, viewport) written to docs/images beside `<target>.png`.
+PUBLISHED_EXTRA_CAPTURES = {
+    "dashboard": (("insights.png", "dashboard.html?tab=insights", 1440, 1160),),
+}
 # target -> QA-only variants (file name, harness page, viewport) written to --qa-dir, never docs/images.
 QA_STATIC_CAPTURES = {
     "sidebar": (
@@ -405,6 +410,15 @@ INTERVENTION_QA = {
     "dashboard": tuple((f"dashboard-{name}.png", f"dashboard.html?{query}", 1440, 1600) for name, query in _IV_QUERIES)
     + tuple((f"dashboard-missing-{name}.png", f"dashboard.html?scene=missing&tab=work&item={item}", 1440, 1600) for name, item in MISSING_ITEMS),
 }
+# The Insights scenes: Performance wide and dark, narrow and light, then each `?scene=insights-<name>` (an older
+# backend's legacy Insights, pending, empty, call data unavailable, a retryable failure, a failed live refresh over
+# loaded plots); also read for `data-qa-overflow`.
+INSIGHTS_QA = {
+    "dashboard": (("dashboard-insights.png", "dashboard.html?tab=insights", 1440, 2200),
+                  ("dashboard-insights-390-light.png", "dashboard.html?tab=insights&theme=light", 390, 3600),
+                  ("dashboard-insights-legacy.png", "dashboard.html?tab=insights&scene=insights-legacy&range=24h", 1440, 1400),
+                  *((f"dashboard-insights-{s}.png", f"dashboard.html?tab=insights&scene=insights-{s}", 1440, 2200) for s in INSIGHTS_SCENES[1:])),
+}
 _QA_OVERFLOW_RE = re.compile(r'\bdata-qa-overflow="([^"]*)"')
 
 
@@ -437,8 +451,8 @@ def qa_overflow(chrome: str, pages: Sequence[QaPage], base: str | None = None) -
 
 
 def _capture_interventions(chrome: str, base: str, targets: list[str], qa_dir: Path) -> dict[str, str | None]:
-    """Capture every intervention scene variant of `targets` into `qa_dir`; return each one's `data-qa-overflow`."""
-    pages = [v for t in targets for v in INTERVENTION_QA.get(t, ())]
+    """Capture every intervention and Insights scene variant of `targets` into `qa_dir`; return each one's `data-qa-overflow`."""
+    pages = [v for t in targets for v in (*INTERVENTION_QA.get(t, ()), *INSIGHTS_QA.get(t, ()))]
     for name, page, width, height in pages:
         capture_url(chrome, f"{base}/__harness/{page}", qa_dir / name, width, height, scale=2)
         print(f"Wrote QA preview {qa_dir / name}")
@@ -456,6 +470,10 @@ def _capture_static(chrome: str, base: str, out_dir: Path, targets: list[str], q
             dest = out_dir / f"{target}.png"
             capture_url(chrome, f"{base}/__harness/{page}", dest, width, height, scale=2)
             print(f"Wrote {dest} ({dest.stat().st_size} bytes)")
+    for name, page, width, height in (v for t in targets for v in PUBLISHED_EXTRA_CAPTURES.get(t, ())):
+        dest = out_dir / name
+        capture_url(chrome, f"{base}/__harness/{page}", dest, width, height, scale=2)
+        print(f"Wrote {dest} ({dest.stat().st_size} bytes)")
     qa_variants = [v for t in targets for v in QA_STATIC_CAPTURES.get(t, ())] if qa_dir is not None else []
     for name, page, width, height in qa_variants:
         qa_dest = (qa_dir or out_dir) / name
@@ -613,10 +631,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--qa-dir",
         type=Path,
         default=None,
-        help="Optional scratch directory for the QA previews (GIF keyframes, architecture.svg, the intervention scenes); its "
+        help="Optional scratch directory for the QA previews (GIF keyframes, architecture.svg, the intervention and Insights scenes); its "
              "qa-overflow.json lists each scene's data-qa-overflow, and a non-empty one exits 1.",
     )
-    parser.add_argument("--serve-only", action="store_true", help="Serve the live HTML harness for browser inspection/capture.")
+    parser.add_argument("--serve-only", action="store_true",
+                        help="Serve the live HTML harness for browser inspection/capture. Insights states: dashboard.html?tab=insights&scene="
+                             f"insights-{{{','.join(INSIGHTS_SCENES)}}}; every page lists its mocked API requests in window.__harnessRequests.")
     parser.add_argument("--port", type=int, default=18432, help="Loopback port (default: 18432).")
     parser.add_argument("--react", choices=("shim", "real"), default="shim",
                         help="--serve-only renderer: the zero-dependency shim (default) or the host's real React (bun install first).")
