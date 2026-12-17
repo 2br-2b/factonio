@@ -309,6 +309,15 @@ def card_refusal(conn: sqlite3.Connection, workstream: str, resume_of: Optional[
     return None
 
 
+def forge_refusal(workstream: str, action: str) -> Optional[str]:
+    """The forge gate of publish, land and restack (`register_forge_gate`): the refusal naming the pause decision
+    while ``workstream`` is paused, else ``None``; `StateUnknown` by the creation gate's own state read. Reads only:
+    it never holds, creates or records anything."""
+    with board_errors(workstream), open_board_ro() as conn:
+        state = read_state(conn, workstream)
+    return pause_refusal(workstream, state["decision"]["id"], action) if state["paused"] else None
+
+
 def resume_card_refusal(conn: sqlite3.Connection, workstream: str, state: Mapping[str, Any],
                         card: Mapping[str, Any]) -> Optional[str]:
     """Why a Card the owner's resume of the paused ``state`` asks for is refused, ``None`` when it may exist: the

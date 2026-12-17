@@ -1,4 +1,5 @@
-"""Pure Core: Workstream pause state, the owner's resume plan and the forge operations a pause reports (zero I/O).
+"""Pure Core: Workstream pause state, the owner's resume plan, the forge operations a pause reports and whether a
+worker's command writes to a forge (zero I/O).
 
 The Decision Trail is the authority: a Workstream is paused while its newest ``pause_workstream`` /
 ``resume_workstream`` row is a pause, or a resume whose pause still has an open hold Card (`pause_state`).
@@ -9,6 +10,7 @@ missing; nothing here reads a stored plan. The shell is `orchestrator.pause` / `
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from ..foundation.validators import is_full_sha
@@ -452,6 +454,26 @@ def forge_operations(rows: Sequence[Mapping[str, Any]], since: str) -> list[dict
     return out
 
 
+_GIT_PUSH_RE = re.compile(r"\bgit\b[\s\S]*?\b(?:push|send-pack)\b", re.IGNORECASE)
+_FORGE_CLI_RE = re.compile(r"\b(gh|glab)\b", re.IGNORECASE)
+_SUBCOMMANDS_RE = re.compile(r"""[\s"',\[]*([a-z][\w-]*)[\s"',]+([a-z][\w-]*)""", re.IGNORECASE)
+
+
+def forge_write_intent(text: str, read_only: Mapping[str, Collection[tuple[str, str]]]) -> bool:
+    """Whether a shell command or code string may write to a forge: ``git`` with a later ``push`` / ``send-pack``, or
+    a ``gh`` / ``glab`` call whose next two words are not a pair ``read_only`` lists for that CLI (the adapter passes
+    `evals.barrier_argv.FORGE_CLI_READ_ONLY`). Raw-text, word-boundary matching, so quoting, argv lists and shell
+    operators hide nothing; it over-blocks by design."""
+    if _GIT_PUSH_RE.search(text):
+        return True
+    for match in _FORGE_CLI_RE.finditer(text):
+        sub = _SUBCOMMANDS_RE.match(text, match.end())
+        pair = (sub.group(1).lower(), sub.group(2).lower()) if sub else None
+        if pair not in read_only.get(match.group(1).lower(), ()):
+            return True
+    return False
+
+
 def build_handoff(handoffs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
     """The newest of a Build's run handoffs (oldest first) that names a branch, a Change or a head."""
     return next((m for m in reversed(handoffs) if m.get("branch") or m.get("head_sha") or m.get("pr_number")), {})
@@ -494,7 +516,7 @@ def unknown_result(result: Mapping[str, Any], why: str) -> dict[str, Any]:
 __all__ = [
     "FORGE_DECISIONS", "HOLD_RELEASED_RESULT", "NO_LONGER_DUE", "PAUSE_BLOCK_PREFIX", "PAUSE_WORKSTREAM_DECISION",
     "RESUME_WORKSTREAM_DECISION", "RESUMING_RESULT", "SUPERSEDED_REASON", "TERMINAL_STATUSES", "VERIFY_CARD_PHASES", "build_handoff", "build_target", "card_phase", "forge_window_start",
-    "forge_operations", "hold_pause", "incomplete_result", "is_hold", "open_hold_pauses", "open_holds",
+    "forge_operations", "forge_write_intent", "hold_pause", "incomplete_result", "is_hold", "open_hold_pauses", "open_holds",
     "released_pauses", "settled_state", "invalidated_reason", "missing_reviewers", "unknown_result",
     "round_ids_of", "is_landed", "mv_failed_keys", "needs_live_head", "newest_builds", "pause_refusal",
     "pause_state", "pending_step", "counted", "recorded_head", "resume_plan", "resumed_pause_id", "round_card_ids",

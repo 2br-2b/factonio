@@ -1483,5 +1483,19 @@ class TestOwnerOnlyAndCli(unittest.TestCase):
                       f"Resume: hermes factonio resume {WS}", out.getvalue().splitlines())
 
 
+_FORGE_CLASSES = ("TestPausedForgeGates", "TestPausedWorkerPushGuard")
+
+
+def __getattr__(name: str) -> Any:
+    """The spec's dotted names `tests.test_workstream_pause.TestPausedForgeGates` / `.TestPausedWorkerPushGuard`
+    resolve to the Unit 2 classes in `tests.test_workstream_pause_forge`; module discovery never lists them here, so
+    the full suite runs them once."""
+    if name in _FORGE_CLASSES:
+        from tests import test_workstream_pause_forge
+
+        return getattr(test_workstream_pause_forge, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 if __name__ == "__main__":
     unittest.main()

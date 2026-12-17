@@ -303,7 +303,7 @@ class TestPublishPrObeysPublishAuthorization(unittest.TestCase):
                                                     "approval": "exact_head"})
 
     def test_publish_authorization_refusals_stop_the_push(self):
-        with isolated_hermes_home(), _git_env():
+        with isolated_hermes_home(stores=True), _git_env():
             fx = PublishFixture(Path(os.environ["HERMES_HOME"]), verified_base=None)
             res, gh, spy = self._publish(fx)
             self.assertEqual((res["check"], res["pushed"], gh.calls), ("local_verification", False, []))

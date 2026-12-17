@@ -217,7 +217,7 @@ class TestTempfileSeam(unittest.TestCase):
         from factonio import repos
         from tests.test_stacked_prs import StackFixture, _child_gh, _git_env, _register
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             fx.squash_merge_parent()

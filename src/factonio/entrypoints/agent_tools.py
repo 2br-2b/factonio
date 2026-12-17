@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from collections.abc import Mapping
-from typing import Any, Callable, Optional, cast
+from typing import Any, Callable, Iterator, Optional, cast
 
 from ..config.config import (
     PLUGIN_ID,
@@ -32,9 +32,11 @@ from ..metrics import capture_metrics_snapshot
 from ..orchestrator import define_guardrails, spawn_build_card
 from ..orchestrator.retry_limit import RetryLimitReached
 from ..repos import inspect_change_gate, inspect_stack_gate, land_change, publish_pr, restack_pr, restack_stack
-from ..foundation.store_kanban import resolve_env_workstream
+from ..foundation.store_kanban import forge_gate_refusal, resolve_env_workstream
 from ..foundation.vocabulary import contains_holdout_reference, scrub_public
 from ..trail import log_decision
+from ..evals.barrier_argv import FORGE_CLI_READ_ONLY
+from ..verification.pause import forge_write_intent
 from .agent_tools_common import json_err, json_ok, passthrough, present, strict_int, ToolSpec
 from .agent_tools_intervention import handoff_directive, note_drift_refusal, REQUEST_INTERVENTION_TOOL
 from .agent_tools_retry import (
@@ -472,10 +474,52 @@ def completion_directive(ctx: Any, tool_name: str, args: Any) -> Optional[dict[s
     return verify_handoff_gate(args)
 
 
+# The shell and code tools whose raw text the paused-Workstream push guard reads.
+PAUSE_GUARDED_TOOLS = frozenset({"terminal", "execute_code", "process_manage"})
+
+
+def _texts(value: Any) -> Iterator[str]:
+    """Every string inside a tool's arguments (keys and nested values), each as raw text."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield from _texts(key)
+            yield from _texts(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _texts(item)
+
+
+def paused_push_directive(args: Any) -> Optional[dict[str, Any]]:
+    """Block a Kanban worker's shell or code call that may write to a forge (`forge_write_intent`) while its Card's
+    Workstream is paused or its pause state is unknown; ``None`` otherwise, and outside a Kanban worker. Any error
+    blocks."""
+    if not (os.environ.get("HERMES_KANBAN_TASK") or "").strip():
+        return None
+    try:
+        workstream = resolve_env_workstream()
+        if workstream is None or not forge_write_intent("\n".join(_texts(args)), FORGE_CLI_READ_ONLY):
+            return None
+        refusal = forge_gate_refusal(workstream, "pushing or writing to the forge")
+        if refusal is None:
+            return None
+    except Exception as exc:
+        refusal = f"the paused-workstream push guard failed closed: {scrub_public(str(exc))}."
+    return {"action": "block", "message": (
+        f"BLOCKED: {refusal} Commit locally, keep that local commit and do not push. Then report back: complete your "
+        "Card with local-only metadata (branch, head_sha), or, when your Card requires a published Change, call "
+        'kanban_block with kind "needs_input" and reason "workstream_paused: <branch>@<sha>".')}
+
+
 def make_pre_tool_call_hook(ctx: Any) -> Callable[..., Optional[dict[str, Any]]]:
     """The ``pre_tool_call`` hook ``register`` binds to ``ctx`` (fast ``None`` for non-gated tools)."""
 
     def pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> Optional[dict[str, Any]]:
+        if tool_name in PAUSE_GUARDED_TOOLS:
+            push = paused_push_directive(args)
+            if push is not None:
+                return push
         if tool_name in POLICY_GATED_TOOLS or tool_name == RECORD_RETRY_DECISION:
             return _owner_gate(ctx, tool_name, args)
         drift = role_drift_gate(tool_name)

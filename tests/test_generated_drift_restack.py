@@ -136,7 +136,7 @@ class TestClassifyGeneratedPaths(unittest.TestCase):
     def test_reads_attributes_from_the_source_ref_only(self):
         from factonio.repos.git_ops import classify_generated_paths
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = self._repo(home)
             paths = [b"dist/a.js", b"upper.js", b"bare.js", b"unset.js", b"false.js", b"README.md",
                      b"dist/we\xffird name.js", b"dist/tab\there\"q\".js"]
@@ -160,7 +160,7 @@ class TestClassifyGeneratedPaths(unittest.TestCase):
     def test_git_failure_and_malformed_output_fail_closed(self):
         from factonio.repos import git_ops
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = self._repo(home)
             self.assertEqual(git_ops.classify_generated_paths(repo, "no/such/ref", [b"dist/a.js"]), (set(), False))
             self.assertEqual(git_ops.classify_generated_paths(home / "missing", "HEAD", [b"dist/a.js"]),
@@ -201,7 +201,7 @@ class TestClassifyGeneratedPaths(unittest.TestCase):
         from factonio.foundation import git_cli
         from factonio.repos import git_ops
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = self._repo(home)
             sha = _git(repo, "rev-parse", "HEAD")
             seen: dict[str, Any] = {}
@@ -236,7 +236,7 @@ class TestClassifyGeneratedPaths(unittest.TestCase):
 
         paths = [b"dist/a.js", b"README.md", b"sub/x.js", b"sub/y.js"]
         expected = ({b"dist/a.js", b"sub/y.js"}, True)
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = self._repo(home)
             _commit(repo, {"sub/.gitattributes": "*.js linguist-generated\nx.js -linguist-generated\n"}, "nested")
             self.assertEqual(classify_generated_paths(repo, "HEAD", paths), expected)
@@ -268,7 +268,7 @@ class TestClassifyGeneratedPaths(unittest.TestCase):
         from factonio.repos.git_ops import classify_generated_paths
 
         paths = [b"dist/a.js", b"README.md", b"bare.js", b"unset.js"]
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = self._repo(home)
             wt = home / "wt"
             _git(repo, "worktree", "add", "-q", "-b", "other", str(wt))
@@ -283,7 +283,7 @@ class TestClassifyGeneratedPaths(unittest.TestCase):
 @unittest.skipUnless(shutil.which("git"), "git is required")
 class TestAssessTrunkDriftGenerated(unittest.TestCase):
     def _drift(self, pr: dict[Any, str], trunk: dict[Any, str], base: Optional[dict[Any, str]] = None) -> Any:
-        self._home_cm = isolated_hermes_home()
+        self._home_cm = isolated_hermes_home(stores=True)
         home = self._home_cm.__enter__()
         self.addCleanup(self._home_cm.__exit__, None, None, None)
         env = _git_env()
@@ -633,7 +633,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
         return _trail_rows("restack_change")[0]
 
     def test_generated_only_conflict_without_command_aborts_cleanly(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"})
             repo.register(None)
             snap = self._snapshot(repo)
@@ -652,7 +652,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
             self.assertEqual({k: row["evidence"][k] for k in GENERATED_KEYS}, {k: res[k] for k in GENERATED_KEYS})
 
     def test_mixed_conflict_with_command_aborts_without_running_it(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1", "b": "B1"}], trunk={"b": "B2"})
             repo.register(repo.command())
             snap = self._snapshot(repo)
@@ -667,7 +667,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
             self._assert_untouched(repo, snap, gh)
 
     def test_multi_commit_generated_only_conflict_is_rebuilt_and_forces_reverify(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}, {"a": "A2"}], trunk={"b": "B2"})
             repo.register(repo.command())
             snap = self._snapshot(repo)
@@ -705,7 +705,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
             "skip-worktree": "skip-worktree flags on: ['src/b.txt']",
         }
         for behavior, message in cases.items():
-            with self.subTest(behavior=behavior), isolated_hermes_home() as home, _git_env():
+            with self.subTest(behavior=behavior), isolated_hermes_home(stores=True) as home, _git_env():
                 repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"},
                                       trunk_extra={".gitignore": "*.junk\n"})
                 repo.register(repo.command(None, behavior))
@@ -719,7 +719,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
                 self._assert_untouched(repo, snap, gh)
 
     def test_self_staging_generator_recovers_conflicts_and_rebuilds_tip(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}, {"a": "A2"}], trunk={"b": "B2"})
             repo.register(repo.command(None, "stage-gen"))
             res, _ = repo.restack()
@@ -727,7 +727,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
             self.assertEqual((res["generated_rebuilt"], res["reverify_required"], res["pushed"]), (True, True, True))
             self.assertEqual(repo.show(res["new_head_sha"], "dist/bundle.js"), "A2|B2")
             self.assertEqual(repo.origin_ref("feat"), res["new_head_sha"])
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"}, mode="multi")
             repo.register(repo.command("multi-v2", "stage-gen"))
             res, _ = repo.restack()
@@ -742,7 +742,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
                    "GH_TOKEN": "ghp_fake", "GITHUB_TOKEN": "ghs_fake", "AWS_SECRET_ACCESS_KEY": "aws-fake",
                    "HERMES_DELEGATED_CHILD_CONTEXT": "1"}
         allowed = {"LC_ALL": "C.UTF-8", "FACTONIO_BASE_REF": "origin/main", "TZ": "UTC"}
-        with isolated_hermes_home() as home, _git_env(), mock.patch.dict(os.environ, {**secrets, **allowed}):
+        with isolated_hermes_home(stores=True) as home, _git_env(), mock.patch.dict(os.environ, {**secrets, **allowed}):
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"})
             repo.register(repo.command(None, "env"))
             res, _ = repo.restack()
@@ -757,7 +757,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
         from tests.test_stacked_prs import _restack_dirs, _worktree_count
 
         for extra, ok in ((("noisy",), True), (("noisy", "fail"), False)):
-            with self.subTest(extra=extra), isolated_hermes_home() as home, _git_env():
+            with self.subTest(extra=extra), isolated_hermes_home(stores=True) as home, _git_env():
                 repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"})
                 repo.register(repo.command(None, *extra))
                 dirs = _restack_dirs()
@@ -771,7 +771,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
                 self.assertEqual(self._trail()["result"], "reverify_required" if ok else "conflict")
 
     def test_clean_rebase_with_generated_overlap_forces_reverify_without_command(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"}, mode="multi")
             repo.register(None)
             res, _ = repo.restack()
@@ -784,7 +784,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
             self.assertEqual(self._trail()["result"], "reverify_required")
 
     def test_clean_rebase_with_generated_overlap_rebuilds_and_amends_tip(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"}, mode="multi")
             repo.register(repo.command("multi-v2"))
             res, _ = repo.restack()
@@ -799,7 +799,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
 
     def test_rebase_dropping_every_pr_commit_never_amends_the_target_commit(self):
         for mode in ("plain", "onto"):
-            with self.subTest(mode=mode), isolated_hermes_home() as home, _git_env():
+            with self.subTest(mode=mode), isolated_hermes_home(stores=True) as home, _git_env():
                 repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"a": "A1", "b": "B2"}, mode="multi")
                 repo.register(repo.command("multi-v2"))
                 old_base = _git(repo.origin, "rev-parse", f"{repo.main_head}~1") if mode == "onto" else None
@@ -817,7 +817,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
     def test_unresolvable_target_fails_tip_rebuild_closed_without_running_it(self):
         from factonio.repos.restack import _rebuild_at_tip
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"}, mode="multi")
             result = {"noop": False, "generated_rebuilt": True}
             error = _rebuild_at_tip(repo.local, "origin/missing", repo.command("multi-v2"), {b"dist/bundle.js"}, result)
@@ -825,7 +825,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
             self.assertEqual((result["generated_rebuilt"], repo.runs()), (False, 0))
 
     def test_clean_rebase_rebuild_without_output_change_keeps_tip(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"}, mode="multi")
             repo.register(repo.command())
             res, _ = repo.restack()
@@ -836,7 +836,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
     def test_attribute_lookup_failure_and_step_bound_abort_without_publishing(self):
         from factonio.repos import generated
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}, {"a": "A2"}], trunk={"b": "B2"})
             repo.register(repo.command())
             snap = self._snapshot(repo)
@@ -860,7 +860,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
     def test_tip_rebuild_failure_fails_closed_without_push(self):
         for behavior in ("fail", "touch-src", "stray", "stage-src", "commit", "ignored", "stage-rm",
                          "assume-unchanged", "skip-worktree"):
-            with self.subTest(behavior=behavior), isolated_hermes_home() as home, _git_env():
+            with self.subTest(behavior=behavior), isolated_hermes_home(stores=True) as home, _git_env():
                 repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"}, mode="multi",
                                       trunk_extra={".gitignore": "*.junk\n"})
                 repo.register(repo.command(None, behavior))
@@ -874,7 +874,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
                 self.assertEqual(self._trail()["result"], "error")
 
     def test_disjoint_restack_stays_continuous_and_never_runs_command(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={}, mode="multi", trunk_extra={"u.txt": "x\n"})
             repo.register(repo.command())
             res, _ = repo.restack()
@@ -886,7 +886,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
 
     def test_non_utf8_generated_conflict_paths_are_reported_as_display_strings(self):
         weird = b"dist/sp ace\xff.js"
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"}, pr_extra={weird: "pr\n"},
                                   trunk_extra={weird: "trunk\n"})
             repo.register(None)
@@ -908,7 +908,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
         return repo
 
     def test_modify_delete_generated_conflict_is_regenerated(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = self._du_repo(home)
             self.assertNotIn(b"dist/bundle.js", repo.tree(repo.main_head))
             snap = self._snapshot(repo)
@@ -930,7 +930,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
             self.assertEqual(self._trail()["result"], "reverify_required")
 
     def test_modify_delete_generated_conflict_can_stay_deleted(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = self._du_repo(home, "no-bundle")
             res, _ = repo.restack()
             self.assertTrue(res["ok"], res)
@@ -951,7 +951,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
             "skip-worktree": "skip-worktree flags on: ['src/b.txt']",
         }
         for behavior, message in cases.items():
-            with self.subTest(behavior=behavior), isolated_hermes_home() as home, _git_env():
+            with self.subTest(behavior=behavior), isolated_hermes_home(stores=True) as home, _git_env():
                 repo = self._du_repo(home, behavior)
                 snap = self._snapshot(repo)
                 res, gh = repo.restack()
@@ -965,7 +965,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
     def test_non_utf8_modify_delete_generated_conflict_paths(self):
         weird = b"dist/sp ace\xff.js"
         for extra, present in ((("weird",), True), ((), False)):
-            with self.subTest(extra=extra), isolated_hermes_home() as home, _git_env():
+            with self.subTest(extra=extra), isolated_hermes_home(stores=True) as home, _git_env():
                 repo = self._du_repo(home, *extra, weird=weird)
                 res, _ = repo.restack()
                 json.dumps(res)
@@ -994,7 +994,7 @@ class TestRestackGeneratedRecovery(unittest.TestCase):
     def test_invalid_persisted_command_refuses_before_rebasing(self):
         from factonio.config.config import list_repos, save_settings
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = GenRestackRepo(home, pr=[{"a": "A1"}], trunk={"b": "B2"})
             repo.register(None)
             repos = list_repos()

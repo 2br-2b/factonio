@@ -45,6 +45,7 @@ from .git_ops import (
     sync_local_default_branch,
 )
 from .forge import FORGE_ERRORS, entry_checkout, repo_forge, repo_forge_id, repo_identity
+from .pause_gate import forge_pause_refusal
 from .pr_gate import (
     enqueue_gate_hold,
     inspect_forge_gate,
@@ -236,7 +237,7 @@ def merge_pr(
     lost = store_loss_refusal(health)
     if lost is not None and not isinstance(outcome, dict):
         outcome = {"ok": False, "merged": False, "queued": False, "refused": True, "check": "verify_state",
-                   "error": f"PR #{pr_number} failed the Verify gate: {lost}"}
+                   "blocked_by": "state_unknown", "error": f"PR #{pr_number} failed the Verify gate: {lost}"}
     res = outcome if isinstance(outcome, dict) else _merge_pr(
         repo_spec, pr_number, expected_head_sha=expected_head_sha, method=resolved, delete_branch=delete_branch,
         workstream=workstream, allow_patch_continuity=allow_patch_continuity, allow_stacked_merge=allow_stacked_merge,
@@ -785,6 +786,25 @@ def _release_landed(res: dict[str, Any], entry: dict[str, Any], cid: Any, sha: s
         res["error"] = f"{res['error']}; {warning}" if res["error"] else f"landed, but {warning}"
 
 
+def _paused_land(repo_spec: str, cid: Any, paused: dict[str, Any], *, forge: str, entry: Optional[dict[str, Any]],
+                 delete_branch: bool, record_trail: bool, card_id: Optional[str], actor: str) -> dict[str, Any]:
+    """A landing refused by the pause gate (`forge_pause_refusal`) before any Git or forge call, with its one
+    refused ``land_change`` row against the paused Workstream (never written into a missing or broken Trail, nor for
+    a ``state_unknown`` refusal, whose row would become the Workstream's Trail history and read as known)."""
+    res: dict[str, Any] = {
+        "ok": False, "merged": False, "queued": False, "refused": True, "forge": forge, "change_id": cid,
+        "repo": (entry or {}).get("repo") or _canonical_repo(repo_spec), "head_sha": None, "landed_sha": None,
+        "method": None, "delete_branch": delete_branch, "url": None, "error": paused["error"],
+        "workstream": paused["workstream"], "check": paused.get("blocked_by") or "workstream_paused",
+        **({"blocked_by": paused["blocked_by"]} if "blocked_by" in paused else {}),
+    }
+    if record_trail and "blocked_by" not in paused and land_store_health()["trail.db"] is None:
+        record_land(repo_spec, cid, res, expected_head_sha=None, method=None, delete_branch=delete_branch,
+                    allow_patch_continuity=False, allow_stacked_merge=False, workstream=paused["workstream"],
+                    card_id=card_id, actor=actor)
+    return res
+
+
 def land_change(
     repo_spec: str,
     change_id: Any,
@@ -816,10 +836,19 @@ def land_change(
     ``expected_base_branch`` (GitLab / local only) refuses landing onto any other destination. A local branch is
     refused before any Git update while ``trail.db`` is unwritable, and a landing whose row then fails to record
     returns ``merged`` with ``ok: False`` and ``trail_recorded: False`` (settlement pending, never re-land).
-    ``merge_policy`` / ``approved_head_sha``: the consent facts of `merge_pr`, on every forge."""
+    ``merge_policy`` / ``approved_head_sha``: the consent facts of `merge_pr`, on every forge. While the Workstream
+    (``workstream``, else each one that recorded or published the Change: `recording_workstreams`) is paused, or its
+    state is unknown, it refuses before any Git or forge call (``check: workstream_paused`` / ``state_unknown``)."""
     entry = get_repo(repo_spec)
     forge = repo_forge_id(entry)
     cid = validate_change_id(change_id, forge=forge)
+    # A lost store refuses below as unknown state (`store_loss_refusal`); otherwise the pause is checked first.
+    lost_store = any(land_store_health().values())
+    paused = None if lost_store else forge_pause_refusal(
+        workstream, (entry or {}).get("repo") or _canonical_repo(repo_spec), cid, "landing")
+    if paused is not None:
+        return _paused_land(repo_spec, cid, paused, forge=forge, entry=entry, delete_branch=bool(delete_branch),
+                            record_trail=record_trail, card_id=card_id, actor=actor)
     if forge == "github":
         if expected_base_branch is not None:
             raise ValueError("expected_base_branch is not supported on the github forge")
@@ -841,7 +870,7 @@ def land_change(
     lost = store_loss_refusal(health)
     if lost is not None:
         _refusal(res, lost)
-        res["check"] = "verify_state"
+        res.update(check="verify_state", blocked_by="state_unknown")
     elif allow_patch_continuity:
         _refusal(res, f"allow_patch_continuity is not supported on the {forge} forge; re-verify the live head")
     elif forge == "local" and record_trail and not trail_writable():
