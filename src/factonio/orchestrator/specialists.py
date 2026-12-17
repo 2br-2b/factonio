@@ -2,13 +2,15 @@
 
 `specialist_plan` validates the stored policy, resolves every reviewer's model and renders every body before any Card
 exists; `spawn_specialist_cards` creates one isolated `factonio:verify-specialist` Card per reviewer (required first)
-after the built-in Cards, catching each creation error as that reviewer's ``start_error``. Gate decisions on the
+after the built-in Cards, in the round's own board transaction: a reviewer's own creation error is its
+``start_error``, while a gate refusal or a store failure stops the round. Gate decisions on the
 resulting roster belong to later Units; nothing here reads a verdict or writes policy.
 """
 
 from __future__ import annotations
 
 import shlex
+import sqlite3
 from typing import Any, Callable, Mapping, Optional
 
 from ..config.config.specialists import (
@@ -22,7 +24,8 @@ from ..config.config.specialists import (
     stored_policy,
     validate_policy,
 )
-from ..foundation.store_kanban import require_reasoning_effort_support
+from ..foundation.store_kanban import CardCreationRefused, CardStateUnknown, require_reasoning_effort_support
+from ..foundation.vocabulary import StateUnknown
 from ..trail import scrub_public
 from ..verification.panel import parse_unit_slug
 from ..verification.panel_parts.stamps import parse_specialist_stamp, specialist_stamp_line
@@ -144,7 +147,8 @@ def _start_error(exc: BaseException) -> str:
 def _create(ctx: Mapping[str, Any], conn: Any, entry: Mapping[str, Any], create_card: CreateCard) -> str:
     # The title is display only (never classified: the skill decides the phase) and never starts with `[verify`.
     return create_card(ctx, conn, title=f"[specialist:{entry['reviewer']['id']}] {ctx['pr_ref']}",
-                       body=entry["body"], skill=SPECIALIST_SKILL, model=entry["model"])
+                       body=entry["body"], skill=SPECIALIST_SKILL, model=entry["model"],
+                       lane=f"specialist:{entry['reviewer']['id']}")
 
 
 def _subscribe(ctx: Mapping[str, Any], conn: Any, card_id: str) -> bool:
@@ -155,28 +159,24 @@ def _subscribe(ctx: Mapping[str, Any], conn: Any, card_id: str) -> bool:
         return False
 
 
-def spawn_specialist_cards(ctx: Mapping[str, Any], plan: Mapping[str, Any], create_card: CreateCard) -> dict[str, Any]:
-    """Create one Card per planned reviewer, in plan order, and return ``{"roster", "specialists",
-    "specialist_cards", "subscribed"}``. A failed creation (or board connection) never stops the round: that reviewer
-    is recorded with ``card_id: None`` and a scrubbed ``start_error`` (status ``not_started``). Every created Card is
-    subscribed; ``subscribed`` is ``False`` when any created Card's subscription failed (the Card stays ``pending``)."""
-    from hermes_cli.kanban_db_connect import connect_closing
-
+def spawn_specialist_cards(ctx: Mapping[str, Any], conn: Any, plan: Mapping[str, Any],
+                           create_card: CreateCard) -> dict[str, Any]:
+    """Create one Card per planned reviewer on the round's board ``conn``, in plan order, and return ``{"roster",
+    "specialists", "specialist_cards"}`` (`subscribe_specialists` adds ``subscribed`` once the round committed). A
+    reviewer whose creation fails for its own reason is recorded with ``card_id: None`` and a scrubbed
+    ``start_error`` (status ``not_started``); the creation gate's refusal or a store failure stops the whole round
+    instead (a ``state_unknown`` naming the reviewer), so no round is recorded without its reviewers."""
     outcomes: dict[int, tuple[Optional[str], Optional[str]]] = {}
-    subscribed = True
-    try:
-        with connect_closing(board=ctx["board"]) as conn:
-            for i, entry in enumerate(plan["entries"]):
-                try:
-                    created = _create(ctx, conn, entry, create_card)
-                except Exception as exc:  # per-reviewer isolation: the built-in Cards already exist
-                    outcomes[i] = (None, _start_error(exc))
-                    continue
-                outcomes[i] = (created, None)
-                subscribed = _subscribe(ctx, conn, created) and subscribed
-    except Exception as exc:  # the board itself failed: every reviewer not yet attempted is not started
-        for i in range(len(plan["entries"])):
-            outcomes.setdefault(i, (None, _start_error(exc)))
+    for i, entry in enumerate(plan["entries"]):
+        try:
+            outcomes[i] = (_create(ctx, conn, entry, create_card), None)
+        except (StateUnknown, CardCreationRefused):
+            raise
+        except (sqlite3.Error, OSError) as exc:
+            raise CardStateUnknown(f"the board kanban.db failed creating the Card of specialist reviewer "
+                                   f"{entry['reviewer']['id']} ({exc})", ctx["workstream"]) from exc
+        except Exception as exc:  # per-reviewer isolation: the reviewer is recorded not started
+            outcomes[i] = (None, _start_error(exc))
     rows = []
     for i, entry in enumerate(plan["entries"]):
         card_id, error = outcomes[i]
@@ -189,6 +189,13 @@ def spawn_specialist_cards(ctx: Mapping[str, Any], plan: Mapping[str, Any], crea
               "base_branch": plan["base_branch"], "reviewers": rows}
     public = {"policy_revision": plan["policy_revision"], "reviewers": [
         {"id": r["id"], "role": r["role"], "card_id": r["card_id"],
-         "status": "pending" if r["card_id"] else "not_started", "model": r["model"]} for r in rows]}
+         "status": "pending" if r["card_id"] else "not_started", "model": r["model"],
+         **({"start_error": r["start_error"]} if r["start_error"] else {})} for r in rows]}
     return {"roster": roster, "specialists": public,
-            "specialist_cards": [r["card_id"] for r in rows if r["card_id"]], "subscribed": subscribed}
+            "specialist_cards": [r["card_id"] for r in rows if r["card_id"]]}
+
+
+def subscribe_specialists(ctx: Mapping[str, Any], conn: Any, out: Mapping[str, Any]) -> bool:
+    """Subscribe every created specialist Card (after its round committed): ``False`` when any subscription failed
+    (the Card stays ``pending``)."""
+    return all([_subscribe(ctx, conn, card) for card in out["specialist_cards"]])

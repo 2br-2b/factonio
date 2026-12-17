@@ -118,7 +118,8 @@ def _unresolved_attention_count(
     governing_by_workstream: Optional[Mapping[str, Optional[Sequence[Mapping[str, Any]]]]] = None,
     coverage_by_workstream: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
 ) -> int:
-    """Cards that are blocked, in triage, or carry an unresolved reject / inconclusive (each counted once).
+    """Unit and Framing Cards (`raises_attention`) that are blocked, in triage, or carry an unresolved reject /
+    inconclusive (each counted once).
 
     Cards are grouped by ``workstream or ""``; ``cards`` are already non-archived (filtered in SQL). A
     non-``needs_input`` block or triage card superseded inside its unit is resolved, every card of a

@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ..config.config import get_repo, resolve_land_method
 from ..foundation.registries import resolve_repo_forge_id
@@ -162,6 +162,15 @@ def escalation_rule_key(key: EscalationKey) -> str:
     """
     digest = hashlib.sha256(json.dumps(list(key), separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
     return f"{key[0]}:{key[1]}:{key[2]}@{key[3]}:{digest}:{secrets.token_hex(12)}"
+
+
+def approve_directive(key: EscalationKey, message: str,
+                      register: Callable[[str, EscalationKey], None]) -> dict[str, Any]:
+    """The ``approve`` directive for ``key``: registers its non-authorizing pending escalation under a fresh
+    `escalation_rule_key` that the human's answer is matched against."""
+    rule_key = escalation_rule_key(key)
+    register(f"plugin_rule:{rule_key}", key)
+    return {"action": "approve", "message": message, "rule_key": rule_key}
 
 
 def approval_message(key: EscalationKey) -> str:

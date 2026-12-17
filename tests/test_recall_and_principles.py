@@ -14,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -111,7 +111,7 @@ class TestRecallReadOnly(unittest.TestCase):
     def test_absent_store_is_empty_and_never_created(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             res = trail.recall_decisions(repo="acme/sample", query="caching")
             self.assertEqual(set(res), self.KEYS)
             self.assertTrue(res["ok"])
@@ -138,7 +138,7 @@ class TestRecallReadOnly(unittest.TestCase):
             p.write_bytes(b"this is not a sqlite database" * 64)
 
         for label, make in (("directory", make_dir), ("dangling symlink", make_dangling), ("garbage", make_garbage)):
-            with self.subTest(label), isolated_hermes_home():
+            with self.subTest(label), isolated_hermes_home(fresh=True):
                 db = trail.trail_db_path()
                 make(db)
                 res = trail.recall_decisions(repo="acme-sample", query="caching")
@@ -155,7 +155,7 @@ class TestRecallReadOnly(unittest.TestCase):
     def test_never_migrates_an_unversioned_store(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "legacy" / "trail.db"
             db.parent.mkdir()
             with contextlib.closing(sqlite3.connect(db)) as conn:
@@ -183,7 +183,7 @@ class TestRecallSelection(unittest.TestCase):
     def test_categories_correction_dedup_and_repo_scope(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             rows = _seed()
             res = trail.recall_decisions(repo="acme-sample", query="Add write-through caching for responses")
             self.assertTrue(res["ok"])
@@ -214,7 +214,7 @@ class TestRecallSelection(unittest.TestCase):
     def test_exclude_workstream(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             _seed()
             current = trail.log_decision("escaped_regression", workstream="acme-sample-new", repo_slug="acme-sample",
                                          phase="escape", why="this workstream", result="recorded")
@@ -229,7 +229,7 @@ class TestRecallSelection(unittest.TestCase):
     def test_limit_caps_and_interleaves_categories(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             for n in range(6):
                 trail.log_decision("escaped_regression", workstream=f"old-{n}", repo_slug="acme-sample",
                                    phase="escape", why=f"escape {n}", result="recorded")
@@ -250,7 +250,7 @@ class TestRecallSelection(unittest.TestCase):
     def test_query_matches_rank_first_and_holdout_is_redacted(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.log_decision("verify_blackbox", workstream="old-a", repo_slug="acme-sample", phase="verify",
                                why="Login form failed", result="reject")
             match = trail.log_decision("verify_blackbox", workstream="old-b", repo_slug="acme-sample", phase="verify",
@@ -272,7 +272,7 @@ class TestRecallRenderers(unittest.TestCase):
     def test_markdown_is_bounded_and_text_lists_items(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             for n in range(30):
                 trail.log_decision("verify_diff", workstream=f"old-{n}", repo_slug="acme-sample", phase="verify",
                                    why=("long reasoning " * 40) + str(n), result="reject")
@@ -296,7 +296,7 @@ class TestRecallRenderers(unittest.TestCase):
     def test_empty_renderers(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             res = trail.recall_decisions(repo="acme-sample")
             self.assertIn("No prior institutional memory matched", trail.render_recall_markdown(res))
             self.assertIn("No prior institutional memory matched", trail.render_recall_text(res))
@@ -306,7 +306,7 @@ class TestStartWorkstreamRecall(unittest.TestCase):
     def test_no_matches_leaves_definition_body_unchanged(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream("acme/sample", "Add caching", mode="feature", issue_number=1)
             self.assertEqual(res["recall_count"], 0)
@@ -315,7 +315,7 @@ class TestStartWorkstreamRecall(unittest.TestCase):
     def test_definition_cards_get_bounded_recall_section(self):
         from factonio.orchestrator import RECALL_SECTION_MAX_CHARS, start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             from factonio.config.config import get_repo
 
             _register(home)
@@ -342,7 +342,7 @@ class TestStartWorkstreamRecall(unittest.TestCase):
     def test_direct_implementation_skips_recall(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             _seed()
             for kwargs in ({"mode": "quick"}, {"mode": "bug", "skip_define": True}):
@@ -355,7 +355,7 @@ class TestStartWorkstreamRecall(unittest.TestCase):
         from factonio import trail
         from factonio.orchestrator import make_workstream, start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             first = start_workstream("acme/sample", "Add write-through caching", issue_number=5)
             self.assertEqual(first["workstream"], make_workstream("acme-sample", issue_number=5))
@@ -368,30 +368,38 @@ class TestStartWorkstreamRecall(unittest.TestCase):
             self.assertEqual(other["recall_count"], 3)
             self.assertIn("same workstream memory", _task(other["task_id"]).body)
 
-    def test_unreadable_trail_never_blocks_start(self):
-        from factonio import trail
+    def test_a_failed_recall_never_blocks_start_but_an_unreadable_trail_refuses_it(self):
+        from unittest import mock
+
+        from factonio import orchestrator, trail
+        from factonio.foundation.vocabulary import StateUnknown
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
-            trail.trail_db_path().mkdir(parents=True)
-            res = start_workstream("acme/sample", "Add caching", mode="feature")
+            with mock.patch.object(orchestrator.start, "recall_decisions", side_effect=OSError("recall store")):
+                res = start_workstream("acme/sample", "Add caching", mode="feature")
             self.assertTrue(res["ok"])
             self.assertEqual(res["recall_count"], 0)
             self.assertNotIn("Prior Institutional Memory", _task(res["task_id"]).body)
+            trail.trail_db_path().unlink()
+            trail.trail_db_path().mkdir()  # #476: no Card, not even a Workstream's first, without a readable Trail
+            with self.assertRaisesRegex(StateUnknown, "state_unknown"):
+                start_workstream("acme/sample", "Add more caching", mode="feature")
 
 
 class TestTrailRecallCli(unittest.TestCase):
     def test_recall_formats_limit_and_exit_codes(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             run = _cli()
             code, out = run("trail", "--recall", "--repo", "acme-sample", "--json")
             self.assertEqual(code, 0, out)
             self.assertEqual(json.loads(out)["items"], [])
             self.assertFalse(os.path.lexists(trail.trail_db_path()))
 
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             rows = _seed()
             code, out = run("trail", "--recall", "--repo", "acme-sample", "--query", "write-through caching", "--json")
             self.assertEqual(code, 0, out)
@@ -420,7 +428,7 @@ class TestTrailRecallCli(unittest.TestCase):
             code, out = run("trail", "--json")
             self.assertEqual(json.loads(out)["filters"]["limit"], 50)
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             trail.trail_db_path().mkdir(parents=True)
             code, out = run("trail", "--recall", "--json")
             self.assertEqual(code, 1, out)
@@ -442,7 +450,7 @@ class TestRecallSupersessionChains(unittest.TestCase):
     def test_multi_hop_chain_surfaces_terminal_correction_only(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             a = trail.log_decision("pick_queue", workstream="old", repo_slug="acme-sample", phase="define",
                                    why="alpha: use redis lists", result="adopted")
             b = trail.log_decision("pick_queue", workstream="old", repo_slug="acme-sample", phase="define",
@@ -464,7 +472,7 @@ class TestRecallSupersessionChains(unittest.TestCase):
     def test_branching_chain_lists_every_current_leaf(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             a = trail.log_decision("pick_db", workstream="old", repo_slug="acme-sample", why="alpha", result="adopted")
             b = trail.log_decision("pick_db", workstream="old", repo_slug="acme-sample", why="beta",
                                    result="adopted", supersedes_id=a["id"])
@@ -485,7 +493,7 @@ class TestRecallSupersessionChains(unittest.TestCase):
     def test_cyclic_lineage_terminates(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.log_decision("seed", workstream="old", repo_slug="acme-sample", why="schema", result="recorded")
             cols = "id, ts, workstream, repo_slug, phase, card_id, actor, decision, why, evidence_json, result, supersedes_id"
             with closing(sqlite3.connect(trail.trail_db_path())) as conn:
@@ -507,7 +515,7 @@ class TestRecallCorrectionScope(unittest.TestCase):
     def test_excluded_workstream_correction_is_never_emitted(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             a = trail.log_decision("pick_auth", workstream="old", repo_slug="probe/repo", phase="define",
                                    why="use sessions", result="adopted")
             b = trail.log_decision("pick_auth", workstream="excluded", repo_slug="probe/repo", phase="define",
@@ -537,7 +545,7 @@ class TestRecallCorrectionScope(unittest.TestCase):
     def test_chain_through_excluded_workstream_reaches_in_scope_terminal(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             a = trail.log_decision("pick_auth", workstream="old", repo_slug="probe/repo", why="alpha", result="adopted")
             b = trail.log_decision("pick_auth", workstream="excluded", repo_slug="probe/repo", why="beta-excluded",
                                    result="adopted", supersedes_id=a["id"])
@@ -552,7 +560,7 @@ class TestRecallCorrectionScope(unittest.TestCase):
     def test_other_repo_correction_is_never_emitted(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             a = trail.log_decision("pick_cache", workstream="one-i1", repo_slug="scope/one", phase="define",
                                    why="use memcached", result="adopted")
             b = trail.log_decision("pick_cache", workstream="two-i1", repo_slug="scope/two", phase="define",
@@ -579,7 +587,7 @@ class TestRecallHoldoutBarrier(unittest.TestCase):
         from factonio import trail
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             trail.log_decision(
                 "verify_blackbox", workstream="repo-old\n/runs/old/holdout/secret-case.md",
@@ -618,7 +626,7 @@ class TestRecallHoldoutBarrier(unittest.TestCase):
         from factonio import trail
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             _seed()
             leaky = "## Prior Institutional Memory (Recall)\n\n- see /runs/x/holdout/leak.md\n"
@@ -655,7 +663,7 @@ class TestRecallControlObfuscation(unittest.TestCase):
 
         for path in self.OBFUSCATED:
             self.assertTrue(trail.contains_holdout_reference(f"see {path}"), repr(path))
-            with self.subTest(path=repr(path)), isolated_hermes_home() as home:
+            with self.subTest(path=repr(path)), isolated_hermes_home(stores=True) as home:
                 _register(home)
                 trail.log_decision(
                     "escaped_regression", workstream=f"acme-old {path}", repo_slug="acme-sample", phase="escape",
@@ -729,7 +737,7 @@ class TestRecallSpacedHoldoutPaths(unittest.TestCase):
         from factonio.orchestrator import start_workstream
 
         for path in self.PATHS:
-            with self.subTest(path=repr(path)), isolated_hermes_home() as home:
+            with self.subTest(path=repr(path)), isolated_hermes_home(stores=True) as home:
                 _register(home)
                 esc = trail.log_decision(
                     "escaped_regression", workstream="acme-old", repo_slug="acme-sample", phase="escape",
@@ -812,7 +820,7 @@ class TestRecallAnsiEscapeSequences(unittest.TestCase):
         from factonio.orchestrator import start_workstream
 
         for path in self.PATHS:
-            with self.subTest(path=repr(path)), isolated_hermes_home() as home:
+            with self.subTest(path=repr(path)), isolated_hermes_home(stores=True) as home:
                 _register(home)
                 esc = trail.log_decision(
                     "escaped_regression", workstream="acme-old", repo_slug="acme-sample", phase="escape",
@@ -876,7 +884,7 @@ class TestRecallRepoAliases(unittest.TestCase):
         from factonio.orchestrator import start_workstream
 
         for label in ("owner_repo", "slug", "both"):
-            with self.subTest(label), isolated_hermes_home() as home:
+            with self.subTest(label), isolated_hermes_home(stores=True) as home:
                 ids: set[str] = set()
                 if label in ("owner_repo", "both"):
                     # Logged before registration, so the documented `owner/repo` identifier is stored verbatim.
@@ -903,7 +911,7 @@ class TestRecallRepoAliases(unittest.TestCase):
     def test_distinct_repositories_stay_isolated(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             one = self._history("scope/one", "one-i1")
             two = self._history("scope/two", "two-i1")
             trail.log_decision("pick_arena_store", workstream="two-i2", repo_slug="scope-two", phase="define",

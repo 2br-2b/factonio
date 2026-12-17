@@ -37,11 +37,16 @@ if UNSUPPORTED_PLATFORM_ERROR is None:
         on_otlp_worker_exited,
     )
     from .runtime.watchdog import run_watchdog_tick
+    from .metrics.worker_observation import ObservationHooks
     from .repos import worktree_hooks
+    from .orchestrator import pause as workstream_pause
     from .trail import add_written_listener
     from .adapters import register_builtin_adapters
+    from .foundation.store_kanban import register_card_gate, register_forge_gate
 
     register_builtin_adapters()
+    register_card_gate(workstream_pause.card_refusal, workstream_pause.record_board)
+    register_forge_gate(workstream_pause.forge_refusal)
 
     PLUGIN_DIR = Path(__file__).resolve().parents[2]
 
@@ -55,6 +60,7 @@ SKILL_NAMES: tuple[str, ...] = (
     "verify-formal",
     "verify-specialist",
     "onboard",
+    "assess",
 )
 
 ORCHESTRATOR_PROMPT_SECTION = """## Factonio Software Factory
@@ -79,7 +85,7 @@ RETRO_BLUEPRINT_PROMPT = """Run a Factonio `/correct` retrospective. Do not chan
 
 1. Gather evidence from BOTH sources:
    - Kanban Phase metrics: `factonio_status` (all=true) and the Desktop `/metrics` data (Phase medians/P90, Code Check vs Behavior Check pass rates, rework, Escaped Regression rate).
-   - The append-only Decision Trail `trail.db` (e.g. `hermes factonio trail --json --limit 500` or `--markdown`): gate outcomes, Retries, superseded decisions, Attack the Premise probes, and `escape` rows.
+   - The append-only Decision Trail `trail.db` (e.g. `hermes factonio trail --json --limit 500` or `--markdown`): gate outcomes, Retries, superseded decisions, Retry-limit assessments and owner decisions (`spawn_assessment`, `retry_limit_decision`; historical `attack_the_premise` rows too), and `escape` rows.
    - Long-term KPI trends from `trail.db` `metric_snapshots` (captured automatically on merges, panel consensus, and retros; they survive `kanban.db` resets; e.g. `hermes factonio metrics --history --json`): compare pass rates, first-pass rate, Escaped Regression rate, and rework across snapshots.
    - Evidence gaps (e.g. read-only `hermes factonio trail --audit --json`): treat `missing_evidence`, `weak_evidence`, `unclosed_escalation`, and `gate_loosening` findings as candidate mistake classes too.
    - The Rule-to-Enforcer ledger, only when present: read the `## Rule-to-Enforcer Ledger` table in an affected Repository's `AGENTS.md` (columns: Rule | Enforcer | Rung | Occurrences | Last seen). It lists prose-only watch items strictly; never restate already-enforced CI/test rules in `AGENTS.md`. A missing table is not a finding; never propose creating one.
@@ -260,6 +266,24 @@ def _register_worktree_hooks(ctx: Any) -> None:
     ctx.register_hook("on_kanban_worker_exited", worktree_hooks.on_worker_exited)
 
 
+def _register_worker_observation(ctx: Any, observer: Any = None) -> None:
+    """Best-effort worker model-call observer, all or nothing: a host without one of its public hooks leaves it off
+    (rather than miscounting), never failing load."""
+    try:
+        from hermes_cli.plugins import VALID_HOOKS
+
+        if not {"pre_llm_call", "post_compaction", "post_api_request"}.issubset(VALID_HOOKS):
+            return
+        hooks = ObservationHooks(ctx, observer)
+        handles = (ctx.register_hook("pre_llm_call", hooks.callback("pre_llm_call")),
+                   ctx.register_hook("post_compaction", hooks.callback("post_compaction")),
+                   ctx.register_hook("post_api_request", hooks.callback("post_api_request")))
+        if all(handle is not None and getattr(handle, "active", True) for handle in handles):
+            hooks.activate()
+    except Exception as exc:
+        logger.debug("factonio worker observation skipped: %s", type(exc).__name__)
+
+
 def _register_blueprints(ctx: Any) -> None:
     """Automation Blueprints; a host without blueprint support skips them individually."""
     for spec in _BLUEPRINT_SPECS:
@@ -299,7 +323,7 @@ def _register_unsupported_platform(ctx: Any, message: str) -> None:
 
 def register(ctx: Any) -> None:
     """Register Factonio's auxiliary model slots, skills, tools, merge/publish policy gate, CLI, watchdog, summary hooks,
-    live OTLP export hooks, card-exit worktree housekeeping hooks and blueprints."""
+    live OTLP export hooks, card-exit worktree housekeeping hooks, the worker model-call observer and blueprints."""
     if UNSUPPORTED_PLATFORM_ERROR is not None:
         _register_unsupported_platform(ctx, UNSUPPORTED_PLATFORM_ERROR)
         return
@@ -316,4 +340,5 @@ def register(ctx: Any) -> None:
     _register_summary_hooks(ctx)
     _register_otlp_hooks(ctx)
     _register_worktree_hooks(ctx)
+    _register_worker_observation(ctx)
     _register_blueprints(ctx)

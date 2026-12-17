@@ -1,10 +1,10 @@
 // The open Unit's lanes: served cards (or a panel's served lanes matched to their served card timers), each named by
-// its phase (model names stay in the Inspector), in one stable order. Words come from the served verdict (taxonomy
+// its phase (model names stay in the Inspector), in served order. Words come from the served verdict (taxonomy
 // label; a rejecting verdict reads `Rejected`) or the served card status; time, age and absence never select a state.
 import { taxonomyLabel } from '../../api/v2'
 import type { Tone } from '../../components/Badge'
-import { ToneGlyph } from '../../components/Cell'
-import { Glyph } from '../../components/Glyph'
+import { RunningGlyph, ToneGlyph } from '../../components/Cell'
+import type { ReactNode } from 'react'
 import { groupBy } from '../../pure/formatters'
 import type { CardV2, TaxonomyResponse, UnitDetailV2 } from '../../types/api.generated'
 import { CardTime, liveAnchor } from '../workstreams/Rounds'
@@ -62,13 +62,10 @@ export const phaseOrder = (phases: Iterable<string>): string[] => {
   return [...CHECKS.filter(p => seen.includes(p)), ...seen.filter(p => !CHECKS.includes(p))]
 }
 
-/** One stable presentation order: by displayed model, the same in every group, whatever the lane's result. */
-const byModel = (lanes: readonly LaneView[]) => [...lanes].sort((a, b) => a.model.localeCompare(b.model))
-
-/** Decorative (the visible word names the state): the still running mark on a served running card (its unit's header
- * carries the spinner), the verdict's tone, a finished non-check card's done dot, else a muted ring. */
+/** Decorative (the visible word names the state): the spinner on a served running card, the verdict's tone, a
+ * finished non-check card's done dot, else a muted ring. */
 function LaneGlyph({ lane, taxonomy, check }: { lane: LaneView; taxonomy: Tax; check: boolean }) {
-  if (lane.status === 'running') return <span className="fc2-tone" data-tone="info"><Glyph kind="run" label={null} /></span>
+  if (lane.status === 'running') return <RunningGlyph />
   if (lane.verdict) return <ToneGlyph tone={verdictTone(taxonomy, lane.verdict)} />
   return <ToneGlyph tone={!check && lane.status === 'done' ? 'ok' : 'muted'} />
 }
@@ -80,23 +77,36 @@ function LaneTime({ lane }: { lane: LaneView }) {
   return <CardTime active={lane.active} anchor={lane.anchor} running={running} />
 }
 
-/** One lane: glyph, its name (`model`: a Define / Design card's model; else its served phase), word and timer. */
-export function LaneRow({ lane, taxonomy, check, model = false }: { lane: LaneView; taxonomy: Tax; check: boolean; model?: boolean }) {
+/** Decorative glyph of a lane that is no longer current (an earlier run): its result's tone, never a running mark. */
+export const EarlierGlyph = ({ lane, taxonomy }: { lane: LaneView; taxonomy: Tax }) =>
+  <ToneGlyph tone={lane.verdict ? verdictTone(taxonomy, lane.verdict) : 'muted'} />
+
+interface LaneRowProps {
+  lane: LaneView; taxonomy: Tax; check: boolean
+  /** A Define / Design card names its model; else the row is named `name`, or its served phase. */
+  model?: boolean; name?: string | undefined
+  /** The quiet line folded under the row (its earlier runs in this round). */
+  sub?: ReactNode
+}
+
+/** One lane: glyph, its name, word and timer, then any folded line under it. */
+export function LaneRow({ lane, taxonomy, check, model = false, name, sub = null }: LaneRowProps) {
   const tone = lane.verdict ? verdictTone(taxonomy, lane.verdict) : lane.status === 'running' ? 'info' : undefined
   return <li className="fc2-ln" data-id={lane.id} data-status={lane.status}>
     <LaneGlyph key="g" lane={lane} taxonomy={taxonomy} check={check} />
-    {model ? <code key="m" className="fc2-mono fc2-ln-model">{lane.model}</code> : <span key="m" className="fc2-ln-name">{phaseName(taxonomy, lane.phase ?? '')}</span>}
+    {model ? <code key="m" className="fc2-mono fc2-ln-model">{lane.model}</code> : <span key="m" className="fc2-ln-name">{name ?? phaseName(taxonomy, lane.phase ?? '')}</span>}
     <span key="w" className="fc2-ln-word" data-tone={tone}>{laneWord(lane, taxonomy, check)}</span>
     <LaneTime key="t" lane={lane} />
+    {sub}
   </li>
 }
 
-/** Lanes in one aligned grid, one list per served phase, each named by its phase and sorted by model. */
+/** Lanes in one aligned grid, one list per served phase (check phases first), each in served order. */
 export function LaneGroups({ lanes, taxonomy, check }: { lanes: readonly LaneView[]; taxonomy: Tax; check: boolean }) {
   const groups = groupBy(lanes, l => l.phase ?? '')
   return <div className="fc2-lanes">
     {phaseOrder(groups.keys()).map(phase => <ul key={`l/${phase}`} className="fc2-lanes-l" aria-label={`${phaseName(taxonomy, phase)} lanes`}>
-      {byModel(groups.get(phase) ?? []).map(l => <LaneRow key={l.id} lane={l} taxonomy={taxonomy} check={check} />)}
+      {(groups.get(phase) ?? []).map(l => <LaneRow key={l.id} lane={l} taxonomy={taxonomy} check={check} />)}
     </ul>)}
   </div>
 }

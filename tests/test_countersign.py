@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import ANY
 from typing import Any
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 from tests.test_trail import _no_worker_env, _tools, _trail_api
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
@@ -143,13 +143,14 @@ class TestCountersignCore(unittest.TestCase):
         from factonio import trail
         from factonio.trail import countersign as cs
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             db = trail.trail_db_path()
             self.assertEqual(cs.find_countersigns("acme/sample", 7), [])
             self.assertFalse(db.exists(), "a missing trail.db is never created")
             for repo, change in (("sample", 7), ("acme/sample", 0), ("acme/sample", True), ("acme/sample", "HEAD")):
                 with self.subTest(repo=repo, change=change), self.assertRaises(ValueError):
                     cs.find_countersigns(repo, change)
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             first = self._countersign()
             revoked = self._countersign(supersedes_id=first["id"], result="revoked", actor="human")
             again = self._countersign(head_sha="b" * 40)

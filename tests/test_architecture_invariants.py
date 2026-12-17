@@ -13,6 +13,7 @@ and no verification-tool runs against the live checkout.
 from __future__ import annotations
 
 import ast
+import functools
 import io
 import itertools
 import json
@@ -27,6 +28,19 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC_PKG = ROOT / "src" / "factonio"
+
+
+@functools.cache
+def _parse(source: str) -> ast.Module:
+    """``ast.parse`` once per source text: the scanners only read trees, and re-parsing per rule kept this hook
+    near its timeout."""
+    return ast.parse(source)
+
+
+@functools.cache
+def _walk(node: ast.AST) -> tuple[ast.AST, ...]:
+    """``ast.walk`` (same order) once per node of the read-only trees `_parse` shares."""
+    return tuple(ast.walk(node))
 
 
 def _production_files() -> dict[str, Path]:
@@ -94,7 +108,7 @@ class _Scanner:
         self.mod = mod
         self.toplevel: set[int] = set()
         for stmt in tree.body:
-            nodes = ast.walk(stmt) if isinstance(stmt, (ast.If, ast.Try)) else [stmt]
+            nodes = _walk(stmt) if isinstance(stmt, (ast.If, ast.Try)) else [stmt]
             self.toplevel.update(id(n) for n in nodes)
         self.top: set[str] = set()
         self.lazy: set[str] = set()
@@ -139,9 +153,9 @@ class _Scanner:
 
 def _scan(mod: str) -> _Scan:
     """Internal import edges (``top`` / ``lazy``) and cross-module private name accesses."""
-    tree = ast.parse(MODULES[mod].read_text(encoding="utf-8"))
+    tree = _parse(MODULES[mod].read_text(encoding="utf-8"))
     scanner = _Scanner(mod, tree)
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.ImportFrom):
             scanner.import_from(node)
         elif isinstance(node, ast.Import):
@@ -149,7 +163,7 @@ def _scan(mod: str) -> _Scan:
         elif isinstance(node, ast.Assign):
             scanner.assign(node)
     # Aliases are complete only after every import is seen, so attribute reads are a second pass.
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Attribute):
             scanner.attribute(node)
     return _Scan(scanner.top, scanner.lazy, scanner.private)
@@ -233,7 +247,8 @@ class TestImportGraph(unittest.TestCase):
             "foundation.vocabulary": set(),
             "foundation.git_cli": set(),
             "foundation.validators": {"foundation.vocabulary"},
-            "foundation.store_kanban": {"foundation.vocabulary"},
+            "foundation.kanban_subscribe": set(),
+            "foundation.store_kanban": {"foundation.kanban_subscribe", "foundation.vocabulary"},
             "foundation.journey_contract": set(),
             "foundation.ports": {"foundation.journey_contract"},
             "foundation.registries": {"foundation.journey_contract", "foundation.ports", "foundation.validators",
@@ -332,7 +347,7 @@ class TestImportGraph(unittest.TestCase):
         self.assertEqual(runners, ["adapters.runners", *(f"adapters.runners.{n}" for n in
                                                          ("common", "devcontainer", "host", "mise"))])
         self.assertEqual({m: sorted(_io_imports(_source(m)) & {"subprocess"}) for m in runners}, dict.fromkeys(runners, []))
-        shell_kwargs = [m for m in runners for n in ast.walk(ast.parse(_source(m))) if isinstance(n, ast.Call)
+        shell_kwargs = [m for m in runners for n in _walk(_parse(_source(m))) if isinstance(n, ast.Call)
                         for k in n.keywords if k.arg == "shell"]
         self.assertEqual(shell_kwargs, [])
 
@@ -354,7 +369,7 @@ class TestSingleSources(unittest.TestCase):
     def test_single_full_sha_regex(self):
         definers = []
         for mod in MODULES:
-            for node in ast.walk(ast.parse(_source(mod))):
+            for node in _walk(_parse(_source(mod))):
                 is_compile = isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and getattr(
                     node.value.func, "attr", None
                 ) == "compile"
@@ -416,7 +431,7 @@ class TestSingleSources(unittest.TestCase):
         env_readers = sorted(m for m in MODULES if "HERMES_TENANT" in _source(m))
         self.assertEqual(env_readers, ["foundation.store_kanban"])
         tenant_kwargs = sorted({
-            m for m in MODULES for node in ast.walk(ast.parse(_source(m)))
+            m for m in MODULES for node in _walk(_parse(_source(m)))
             if isinstance(node, ast.Call) and any(k.arg == "tenant" for k in node.keywords)
         })
         self.assertEqual(tenant_kwargs, ["foundation.store_kanban"])
@@ -441,8 +456,8 @@ class TestSingleSources(unittest.TestCase):
                                                                           "repos.specialist_gate"])
         merge = _source("repos.publish_merge")
         for shell in ("_merge_pr", "_authorization_refusal"):
-            body = next(n for n in ast.walk(ast.parse(merge)) if isinstance(n, ast.FunctionDef) and n.name == shell)
-            self.assertIn("specialist_review", {_dotted(c.func) for c in ast.walk(body) if isinstance(c, ast.Call)},
+            body = next(n for n in _walk(_parse(merge)) if isinstance(n, ast.FunctionDef) and n.name == shell)
+            self.assertIn("specialist_review", {_dotted(c.func) for c in _walk(body) if isinstance(c, ast.Call)},
                           shell)
 
 
@@ -472,7 +487,7 @@ def _unguarded_json_loads(source: str) -> list[int]:
         for child in ast.iter_child_nodes(node):
             visit(child, guarded)
 
-    visit(ast.parse(source), False)
+    visit(_parse(source), False)
     return lines
 
 
@@ -525,7 +540,7 @@ def _hermes_imports(tree: ast.AST) -> tuple[dict[str, str], list[str]]:
     """``(local alias -> Hermes module or symbol, violations)`` over every absolute import in ``tree``."""
     aliases: dict[str, str] = {}
     found: list[str] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 found += _hermes_module_violations(a.name, node.lineno)
@@ -549,9 +564,9 @@ def _root_name(node: ast.AST) -> str | None:
 
 def _scan_hermes_core_hygiene(source: str) -> list[str]:
     """Underscore-prefixed Hermes core imports / attribute reads, ``agent.auxiliary_client`` and raw Kanban DML."""
-    tree = ast.parse(source)
+    tree = _parse(source)
     aliases, found = _hermes_imports(tree)
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Attribute) and _is_private(node.attr) and _root_name(node) in aliases:
             found.append(f"{node.lineno}: private Hermes attribute {aliases[str(_root_name(node))]}...{node.attr}")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -603,6 +618,66 @@ class TestHermesCoreHygiene(unittest.TestCase):
     def test_scanner_passes_public_apis_internal_privates_and_other_tables(self):
         for snippet in _HERMES_HYGIENE_CLEAN:
             self.assertEqual(_scan_hermes_core_hygiene(snippet), [], snippet)
+
+
+# One Card creation point (#476): only `store_kanban.create_workstream_task` reaches Hermes `kanban_db.create_task`
+# (attribute, import, alias or a ``getattr`` string), so its spawn-lock and pause checks cannot be bypassed, and only
+# `config.kanban_spawn_lock` marks a board's spawn lock as held.
+CARD_CREATION_OWNERS: dict[str, frozenset[str]] = {
+    "create_task": frozenset({"foundation.store_kanban"}),
+    "mark_spawn_lock_held": frozenset({"foundation.store_kanban", "config.config"}),
+}
+
+
+def _uses(source: str, name: str) -> list[int]:
+    return sorted({getattr(node, "lineno", 0) for node in _walk(_parse(source))
+                   if (isinstance(node, ast.Attribute) and node.attr == name)
+                   or (isinstance(node, ast.Name) and node.id == name)
+                   or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name)
+                   or (isinstance(node, ast.alias) and node.name.rpartition(".")[2] == name)
+                   or (isinstance(node, ast.Constant) and node.value == name)})
+
+
+# The pause state is read in one place (#476): only the gate's module and the owner actions read the Trail's pause rows,
+# only these modules reach the gate's state read (Card creation, owner pause / resume, status and the /v2 reads through
+# status's readers), and no hook `register()` installs is a pause callback, so nothing on a tick, claim or completion
+# reads or acts on it.
+PAUSE_STATE_READERS: dict[str, frozenset[str]] = {
+    "trail.pause": frozenset({"orchestrator.pause", "orchestrator.pause_actions", "orchestrator.pause_owner",
+                              "orchestrator.pause_resume"}),
+    "orchestrator.pause": frozenset({"", "orchestrator.pause_actions", "orchestrator.pause_resume", "orchestrator.panel",
+                                     "orchestrator.start", "orchestrator.verify"}),
+}
+
+
+class TestOneCardCreationPoint(unittest.TestCase):
+    def test_only_the_gate_and_the_owner_actions_read_the_pause_state(self):
+        for reader, allowed in PAUSE_STATE_READERS.items():
+            importers = {m for m, scan in SCANS.items() if reader in scan.top | scan.lazy}
+            self.assertEqual(sorted(importers - allowed), [], reader)
+            self.assertTrue(importers, reader)
+
+    def test_no_registered_hook_is_a_pause_callback(self):
+        calls = [n for n in _walk(_parse(_source(""))) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Attribute) and n.func.attr == "register_hook" and len(n.args) == 2]
+        callbacks = [ast.unparse(call.args[1]) for call in calls]
+        self.assertTrue(callbacks)
+        self.assertEqual([c for c in callbacks if "pause" in c], [])
+        self.assertNotIn("kanban_task_claimed", (ROOT / "plugin.yaml").read_text(encoding="utf-8"))
+
+    def test_only_store_kanban_calls_hermes_create_task(self):
+        for name, owners in CARD_CREATION_OWNERS.items():
+            found = {m or "__init__": lines for m in MODULES if m not in owners and (lines := _uses(_source(m), name))}
+            self.assertEqual(found, {}, name)
+            self.assertTrue(all(_uses(_source(m), name) for m in owners), name)
+
+    def test_scanner_flags_every_spelling(self):
+        for snippet in ("from hermes_cli import kanban_db\nkanban_db.create_task(c, title='x')",
+                        "import hermes_cli.kanban_db as kb\nkb.create_task", "from hermes_cli.kanban_db import create_task",
+                        "from hermes_cli.kanban_db import create_task as make", "getattr(kb, 'create_task')(c)"):
+            self.assertTrue(_uses(snippet, "create_task"), snippet)
+        for snippet in ("create_workstream_task(conn, workstream='w')", "doc = 'calls create_task once'"):
+            self.assertEqual(_uses(snippet, "create_task"), [], snippet)
 
 
 # Strict 5-layer DAG (spec "Shape A"): a module may import only from its own layer or below.
@@ -687,7 +762,7 @@ def _tracked_paths() -> list[str]:
 def _shim_violations(source: str) -> list[str]:
     """The root shim is exactly: docstring, ``from __future__ import annotations``,
     ``from .src.factonio import register`` and ``__all__ = ["register"]`` (no re-export, alias or other statement)."""
-    body = ast.parse(source).body
+    body = _parse(source).body
     kinds = [type(s).__name__ for s in body]
     if kinds != ["Expr", "ImportFrom", "ImportFrom", "Assign"]:
         return [f"statements {kinds}"]
@@ -795,6 +870,7 @@ PURE_CORE_RATCHET: dict[str, frozenset[str]] = {
     "verification.deferred_criteria": frozenset(),
     "verification.findings_ledger": frozenset(),
     "verification.rounds": frozenset(),
+    "verification.retry_assessment": frozenset(),
 }
 
 
@@ -804,7 +880,7 @@ UNSAFE_DESERIALIZERS = frozenset({"pickle", "marshal", "shelve", "dill", "cloudp
 def _all_imports(source: str) -> set[str]:
     """Top-level names of every absolute import in ``source`` (lazy imports included)."""
     found: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
+    for node in _walk(_parse(source)):
         if isinstance(node, ast.Import):
             found.update(a.name.split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
@@ -814,7 +890,7 @@ def _all_imports(source: str) -> set[str]:
 
 def _factonio_imports(source: str) -> list[int]:
     """Lines importing ``factonio`` absolutely or anything relatively (a relative import reaches the package)."""
-    return sorted(node.lineno for node in ast.walk(ast.parse(source))
+    return sorted(node.lineno for node in _walk(_parse(source))
                   if isinstance(node, ast.ImportFrom) and (node.level or (node.module or "").split(".")[0] == "factonio")
                   or isinstance(node, ast.Import) and any(a.name.split(".")[0] == "factonio" for a in node.names))
 
@@ -840,7 +916,7 @@ def _import_aliases(tree: ast.AST) -> dict[str, str]:
     """Local name -> dotted name for each aliased or ``from`` import binding (``import os as o`` -> ``os``; ``from
     ..git_cli import run_git as g`` -> ``..git_cli.run_git``; relative names keep their leading dots)."""
     aliases: dict[str, str] = {}
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             aliases.update({a.asname: a.name for a in node.names if a.asname})
         elif isinstance(node, ast.ImportFrom):
@@ -849,17 +925,18 @@ def _import_aliases(tree: ast.AST) -> dict[str, str]:
     return aliases
 
 
-def _resolved_calls(source: str) -> list[tuple[ast.Call, str]]:
+@functools.cache
+def _resolved_calls(source: str) -> tuple[tuple[ast.Call, str], ...]:
     """Every call in ``source`` with its callee's dotted name: the leading import alias resolved and any package
     prefix before a ``git_cli`` segment dropped (``factonio.git_cli.run_git`` -> ``git_cli.run_git``)."""
-    tree = ast.parse(source)
+    tree = _parse(source)
     aliases = _import_aliases(tree)
     out = []
-    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+    for call in (n for n in _walk(tree) if isinstance(n, ast.Call)):
         head, dot, rest = _dotted(call.func).partition(".")
         parts = f"{aliases.get(head, head)}{dot}{rest}".split(".")
         out.append((call, ".".join(parts[parts.index("git_cli"):] if "git_cli" in parts else parts)))
-    return out
+    return tuple(out)
 
 
 def _str_typed(node: ast.AST | None) -> bool:
@@ -888,8 +965,8 @@ def _report_io_calls(source: str) -> list[str]:
 def _spawn_violations(source: str) -> list[str]:
     """Process spawns that bypass `git_cli`: ``from os import`` of a spawn function, a process / ``os`` spawn call
     (``os`` aliases resolved), any ``shell=`` keyword and a shell-mode (string) `git_cli.run_process_captured`."""
-    tree = ast.parse(source)
-    found = [f"{n.lineno}: from os import {a.name}" for n in ast.walk(tree)
+    tree = _parse(source)
+    found = [f"{n.lineno}: from os import {a.name}" for n in _walk(tree)
              if isinstance(n, ast.ImportFrom) and n.module == "os" for a in n.names if _OS_SPAWN_NAME.match(a.name)]
     for call, name in _resolved_calls(source):
         if name in _PROCESS_CALLS or name.startswith(("os.exec", "os.spawn", "os.posix_spawn", "os.fork")):
@@ -937,7 +1014,7 @@ def _v2_denied(name: str) -> bool:
 def _v2_denied_refs(nodes: list[ast.AST]) -> set[str]:
     """Deny-listed names referenced (called or passed) anywhere under ``nodes``."""
     found = set()
-    for node in (n for root in nodes for n in ast.walk(root)):
+    for node in (n for root in nodes for n in _walk(root)):
         name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
         if name is not None and _v2_denied(name):
             found.add(name)
@@ -953,14 +1030,14 @@ def _v2_get_routes(tree: ast.Module) -> list[ast.FunctionDef]:
 
 def _v2_route_violations(source: str) -> dict[str, set[str]]:
     """``{route: deny-listed names}`` reached from each `/v2` GET route through same-module functions."""
-    tree = ast.parse(source)
+    tree = _parse(source)
     local = {f.name: f for f in tree.body if isinstance(f, ast.FunctionDef)}
     out = {}
     for route in _v2_get_routes(tree):
         seen, todo = {route.name}, [route]
         while todo:
             fn = todo.pop()
-            for name in {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)} & set(local) - seen:
+            for name in {n.id for n in _walk(fn) if isinstance(n, ast.Name)} & set(local) - seen:
                 seen.add(name)
                 todo.append(local[name])
         out[route.name] = _v2_denied_refs([local[n] for n in seen])
@@ -978,7 +1055,7 @@ class TestV2ReadModelsHaveNoSideEffects(unittest.TestCase):
                 deps = SCANS[mod].top | SCANS[mod].lazy
                 self.assertEqual(sorted(d for d in deps if d.startswith(V2_FORBIDDEN_IMPORTS)), [])
                 self.assertNotIn("subprocess", _all_imports(_source(mod)))
-                self.assertEqual(_v2_denied_refs([ast.parse(_source(mod))]), set())
+                self.assertEqual(_v2_denied_refs([_parse(_source(mod))]), set())
 
     def test_only_the_status_read_imports_the_build_progress_git_gatherer(self):
         importers = sorted(m for m, s in SCANS.items() if "metrics.build_progress_evidence" in s.top | s.lazy)
@@ -1266,10 +1343,12 @@ TEST_SUITE_DOMAIN: dict[str, str] = {
     **_domain("arena", "arena"),
     **_domain("cli", "cli_and_tools", "declarative_adapters", "owner_cli_e2e"),
     **_domain("dashboard-api", "dashboard_identity_and_settings", "mechanical_verify_dashboard", "v2_interventions",
-              "mechanical_verify_live_progress", "v2_foundation", "v2_insights", "v2_taxonomy",
+              "mechanical_verify_live_progress", "v2_foundation", "v2_insights", "insights_observation",
+              "insights_performance_summary", "insights_hook_isolation", "v2_taxonomy",
               "v2_repos_policy", "v2_trail_ledger", "v2_workstreams", "v2_inbox", "v2_evidence_draft",
-              "v2_unit_rail", "projection_store", "v2_specialists"),
-    **_domain("desktop-ui", "desktop_plugin", "desktop_rail_chromium"),
+              "v2_unit_rail", "projection_store", "v2_specialists", "v2_workstream_pause",
+              "v2_retry_history", "v2_retry_rounds"),
+    **_domain("desktop-ui", "desktop_plugin", "desktop_rail_chromium", "desktop_insights_chromium"),
     **_domain("eval", "eval_skills", "eval_portability", "eval_outcomes"),
     **_domain("formal-verification", "formal_verification", "formal_backend_contracts", "formal_starters"),
     **_domain("foundation", "architecture_invariants", "foundation_layer", "glossary_canonical_writers",
@@ -1285,15 +1364,17 @@ TEST_SUITE_DOMAIN: dict[str, str] = {
               "storage_diagnostics", "harness_schema_v4", "harness_schema_v4_core", "starter_helpers",
               "stateful_core_audit", "harness_gap_report", "feature_flags",
               "o11y_starters", "python_architecture_rules", "journey_contracts", "journey_loosening",
-              "harness_init_declared_starters", "host_contention", "mv_failure_evidence"),
+              "harness_init_declared_starters", "host_contention", "mv_failure_evidence", "checked_directory"),
     **_domain("issue-intake", "issue_intake"),
     **_domain("observability", "build_progress", "historical_merge_pr_compat", "merged_pr_unit_settlement", "metrics_history",
               "pre_pr_sequential_unit_folding", "publish_promote_and_trail_path_scrub", "recall_and_principles",
               "tenant_first_cards_pagination", "otlp_core", "otlp_export", "trail", "trail_package", "unified_trail_recording", "watchdog_liveness", "watchdog_metrics_api",
-              "status_watchdog_finding"),
+              "status_watchdog_finding", "workstream_card_attention"),
     **_domain("orchestrator", "define_executable_tests", "define_use_cases", "journey_receipts", "mechanical_verify_gate",
               "orchestrator_and_repos", "orchestrator_facade", "orchestrator_unit_guards", "verify_panel",
-              "workstream_modes", "workstream_done", "findings_ledger"),
+              "workstream_modes", "workstream_done", "workstream_pause", "workstream_pause_state", "workstream_pause_stores", "workstream_pause_gate",
+              "workstream_pause_resume", "workstream_pause_forge",
+              "findings_ledger", "verify_reports", "retry_limit", "non_code_findings"),
     **_domain("plugin", "plugin_registration"),
     **_domain("repo-tooling", "repo_integrity", "run_tests", "journey_dogfood", "owner_release_policy",
               "owner_release_workflows"),
@@ -1399,7 +1480,7 @@ def _dotted(node: ast.AST) -> str:
 
 
 def _strings(node: ast.AST) -> list[str]:
-    return [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    return [n.value for n in _walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
 def _call_strings(call: ast.Call) -> list[str]:
@@ -1421,7 +1502,7 @@ def _is_bundle(text: str) -> bool:
 
 
 def _calls(source: str) -> list[ast.Call]:
-    return [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call)]
+    return [n for n in _walk(_parse(source)) if isinstance(n, ast.Call)]
 
 
 def _bundle_path(node: ast.AST) -> bool:
@@ -1456,7 +1537,7 @@ def _bundle_process(call: ast.Call) -> bool:
         return any(s == "node" for s in _call_strings(call))
     if _dotted(call.func) not in _PROCESS_CALLS:
         return False
-    names = {n.id for n in ast.walk(call) if isinstance(n, ast.Name)}
+    names = {n.id for n in _walk(call) if isinstance(n, ast.Name)}
     return _spawns_node(call) or "PLUGIN_JS" in names or any(_is_bundle(s) for s in _call_strings(call))
 
 
@@ -1469,8 +1550,8 @@ def _process_violation(call: ast.Call) -> str | None:
 def _scan_desktop_bundle_refs(source: str) -> list[str]:
     """Lines building a `desktop/plugin.js` path, spawning ``node`` or running a shell string (AST only: plain
     string data is ignored)."""
-    tree = ast.parse(source)
-    found = {f"line {getattr(n, 'lineno', 0)}: desktop/plugin.js path" for n in ast.walk(tree) if _bundle_path(n)}
+    tree = _parse(source)
+    found = {f"line {getattr(n, 'lineno', 0)}: desktop/plugin.js path" for n in _walk(tree) if _bundle_path(n)}
     found |= {f"line {c.lineno}: {v}" for c in _calls(source) if (v := _process_violation(c))}
     return sorted(found, key=lambda s: (int(s.split()[1].rstrip(":")), s))
 
@@ -1481,7 +1562,7 @@ def _live_root(node: ast.AST | None) -> bool:
         return False
     return any((isinstance(n, ast.Name) and n.id in LIVE_ROOT_NAMES)
                or (isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in _LIVE_ROOT_STRINGS)
-               for n in ast.walk(node))
+               for n in _walk(node))
 
 
 def _runs_dogfood(strings: list[str]) -> bool:
@@ -1523,7 +1604,7 @@ def _in_process_dogfood(call: ast.Call) -> bool:
 def _live_defaults(tree: ast.AST) -> list[int]:
     """Lines of function definitions defaulting a parameter to the live checkout (``cwd: Path = PLUGIN_ROOT``)."""
     lines = []
-    for fn in ast.walk(tree):
+    for fn in _walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             defaults = [*fn.args.defaults, *(d for d in fn.args.kw_defaults if d is not None)]
             lines += [d.lineno for d in defaults if isinstance(d, ast.Name) and d.id in LIVE_ROOT_NAMES]
@@ -1535,7 +1616,7 @@ def _scan_live_dogfood_calls(source: str) -> list[str]:
     against the live checkout instead of a temp fixture."""
     found = {f"line {c.lineno}: live-checkout verification tool run" for c in _calls(source)
              if _process_dogfood(c) or _in_process_dogfood(c)}
-    found |= {f"line {n}: live-checkout default argument" for n in _live_defaults(ast.parse(source))}
+    found |= {f"line {n}: live-checkout default argument" for n in _live_defaults(_parse(source))}
     return sorted(found, key=lambda s: (int(s.split()[1].rstrip(":")), s))
 
 
@@ -1544,7 +1625,7 @@ _REAL_HOME_CALLS = frozenset({"Path.home", "pathlib.Path.home", "os.path.expandu
 
 def _import_alias_map(tree: ast.AST) -> dict[str, str]:
     aliases: dict[str, str] = {}
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 aliases[a.asname or a.name.split(".")[0]] = a.name
@@ -1563,10 +1644,10 @@ def _resolve_dotted(dotted: str, aliases: dict[str, str]) -> str:
 def _scan_real_home_calls(source: str) -> list[str]:
     """Lines calling ``Path.home()`` or ``os.path.expanduser()`` (even via import aliases) in tests instead of
     ``tests._env.isolated_hermes_home()``."""
-    tree = ast.parse(source)
+    tree = _parse(source)
     aliases = _import_alias_map(tree)
     found = set()
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Call):
             continue
         raw = _dotted(node.func)
@@ -1810,7 +1891,7 @@ FILE_NAME_WORDS = frozenset({"files", "names", "paths"})
 def _flows(func: ast.AST) -> list[tuple[ast.AST, ast.AST]]:
     """``(target, value)`` of every binding in ``func``: assignments, loops, comprehensions and walrus."""
     out: list[tuple[ast.AST, ast.AST]] = []
-    for n in ast.walk(func):
+    for n in _walk(func):
         if isinstance(n, ast.Assign):
             out += [(t, n.value) for t in n.targets]
         elif isinstance(n, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
@@ -1824,29 +1905,29 @@ def _scan_prose_file_names(source: str) -> list[str]:
     """Each prose-helper call fed (through any chain of local bindings) by a file-name list or key (`FILE_NAME_WORDS`
     as an identifier or string constant), and each ``facts`` / ``files`` field whose value calls a prose helper."""
     found = []
-    for func in (n for n in ast.walk(ast.parse(source)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+    for func in (n for n in _walk(_parse(source)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
         tainted = set(FILE_NAME_WORDS)
 
         def fed(node: ast.AST, tainted: set[str] = tainted) -> bool:
             return any(isinstance(n, ast.Name) and n.id in tainted or isinstance(n, ast.Constant)
-                       and n.value in FILE_NAME_WORDS for n in ast.walk(node))
+                       and n.value in FILE_NAME_WORDS for n in _walk(node))
 
         changed = True
         while changed:
-            new = {n.id for target, value in _flows(func) if fed(value) for n in ast.walk(target)
+            new = {n.id for target, value in _flows(func) if fed(value) for n in _walk(target)
                    if isinstance(n, ast.Name)} - tainted
             tainted |= new
             changed = bool(new)
-        for call in (n for n in ast.walk(func) if isinstance(n, ast.Call)):
+        for call in (n for n in _walk(func) if isinstance(n, ast.Call)):
             name = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", "")
             if name in PROSE_HELPERS and any(fed(a) for a in (*call.args, *(k.value for k in call.keywords))):
                 found.append(f"line {call.lineno}: {func.name} serves a file name through {name}")
-        fields = [(k.value, v) for d in ast.walk(func) if isinstance(d, ast.Dict) for k, v in zip(d.keys, d.values, strict=True)
+        fields = [(k.value, v) for d in _walk(func) if isinstance(d, ast.Dict) for k, v in zip(d.keys, d.values, strict=True)
                   if isinstance(k, ast.Constant)]
-        fields += [(k.arg, k.value) for c in ast.walk(func) if isinstance(c, ast.Call) for k in c.keywords]
+        fields += [(k.arg, k.value) for c in _walk(func) if isinstance(c, ast.Call) for k in c.keywords]
         found += [f"line {v.lineno}: {func.name} builds {key} from a prose helper" for key, v in fields
                   if key in ("facts", "files") and any(isinstance(c, ast.Call) and getattr(
-                      c.func, "id", getattr(c.func, "attr", "")) in PROSE_HELPERS for c in ast.walk(v))]
+                      c.func, "id", getattr(c.func, "attr", "")) in PROSE_HELPERS for c in _walk(v))]
     return found
 
 

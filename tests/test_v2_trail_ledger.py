@@ -247,7 +247,7 @@ class TestLedgerApi(unittest.TestCase):
     def test_absent_store_is_an_empty_page_and_is_never_created(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             body = _get(_client()).json()
             self.assertEqual(body, {"items": [], "next_cursor": None, "has_more": False, "total_count": 0,
                                     "facets": {"by_category": {}, "by_repo": {}, "by_result_tone": {},
@@ -366,7 +366,7 @@ class TestLedgerApi(unittest.TestCase):
     def test_unreadable_stores_are_503(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             client = _client()
             path = trail.trail_db_path()
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -596,7 +596,7 @@ class TestDecisionsApi(unittest.TestCase):
     def test_unwritable_store_and_corrupt_registry_are_503(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             client = _client()
             (home / "plugin-data" / "factonio").mkdir(parents=True, exist_ok=True)
             (home / "plugin-data" / "factonio" / "repos.json").write_text("[", encoding="utf-8")

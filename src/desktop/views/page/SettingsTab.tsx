@@ -16,7 +16,7 @@ const SECTIONS = [{ value: 'list', label: 'Repositories' }, { value: 'policy', l
  */
 export function SettingsTab({ ctx }: TabProps) {
   const route = useRoute()
-  const section: Section = route.section ?? 'list'
+  const section: Section = route.section === 'policy' ? 'policy' : 'list'
   const drawer = route.harness ? route.repo : null
   const { status } = useStatusQuery(ctx)
   const go = (next: Section) => navigatePage({ tab: 'settings', section: next === 'policy' ? 'policy' : null })

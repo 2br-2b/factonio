@@ -36,7 +36,6 @@ LIGHT_TOKENS = {"color-scheme": "light", "--ui-base": "#1f2328", "--ui-accent": 
                 "--ui-bg-sidebar": "#f6f8fa", "--ui-bg-elevated": "color-mix(in srgb, #ffffff 28%, #fcfcfc)", "--ui-success": "#12a66d", "--dt-destructive": "#cf222e"}
 CAPTURE_SHIM_SCRIPT = r"""
 import { registerHooks } from 'node:module'
-const SHIMS = JSON.parse(process.env.FC_SHIMS)
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (Object.hasOwn(SHIMS, specifier)) return { url: 'shim:' + specifier, shortCircuit: true, format: 'module' }
@@ -62,9 +61,9 @@ React.__rerender(); counts.push(runs); deps.a = 2; React.__rerender(); counts.pu
 out.themes = JSON.parse(process.env.FC_SEARCHES).map(search => { const location = { search }, document = { documentElement: { dataset: {} } }; eval(process.env.FC_THEME_JS); return document.documentElement.dataset.theme ?? null })
 // The capture harness /v2 fixtures, bootPlugin's REST log (`window.__fcRestLog`) and the sidebar's `?status=` / `?v2=` faults (`railFault`).
 const mock = await import('mock-data')
-out.v2 = Object.fromEntries([...Object.entries(mock.V2_SCHEMAS).map(([path, model]) => [path, [model, mock.v2Fixture(path)]]), ...mock.laneSceneFixtures(), ...mock.verifySceneFixtures(), ...mock.interventionSceneFixtures(), ['status=legacy /status', ['StatusResponse', mock.RAIL_LEGACY_STATUS]]])
+out.v2 = Object.fromEntries([...Object.entries(mock.V2_SCHEMAS).map(([path, model]) => [path, [model, mock.v2Fixture(path)]]), ...mock.laneSceneFixtures(), ...mock.verifySceneFixtures(), ...mock.interventionSceneFixtures(), ...mock.cardsSceneFixtures(), ...mock.retrySceneFixtures(), ...mock.insightsSceneFixtures(), ['status=legacy /status', ['StatusResponse', mock.RAIL_LEGACY_STATUS]]])
 const { ctx } = await mock.bootPlugin(() => 'scene')
-out.restLog = [await ctx.rest('/repos/acme/harness/audit', { method: 'POST', body: {} }), await ctx.rest('/v2/refresh', { method: 'POST', body: {} }), window.__fcRestLog.map(({ at, ...r }) => [typeof at, r])]
+out.restLog = [await ctx.rest('/repos/acme/harness/audit', { method: 'POST', body: {} }), await ctx.rest('/v2/refresh', { method: 'POST', body: {} }), window.__fcRestLog.map(({ at, ...r }) => [typeof at, r]), window.__harnessRequests === window.__fcRestLog]
 const settled = (p) => Promise.race([p.then(() => 'ok', e => `err ${e.status}`), new Promise(r => setTimeout(() => r('pending'), 20))]), paths = ['/status', '/v2/workstreams?scope=session', '/v2/inbox', '/v2/workstreams/ws1', '/v2/meta/taxonomy']
 out.faults = { legacy: mock.RAIL_LEGACY_STATUS.capabilities.filter(c => c === 'v2_workstreams' || c === 'v2_inbox') }; for (const m of ['pending/', 'legacy/', 'error/', '/missing', '/error']) { globalThis.__fcRestFault = mock.railFault(...m.split('/')); out.faults[m] = (await Promise.all(paths.map(p => settled(ctx.rest(p))))).join('|') }; out.faults.logged = window.__fcRestLog.length
 process.stdout.write(JSON.stringify(out))
@@ -84,8 +83,9 @@ def _shim_probe() -> dict:
     """Import the committed bundle under the README capture harness shims (once per run)."""
     mod = _capture_module("capture_readme_media")
     shims = {"react": mod.REACT_SHIM_JS, "react/jsx-runtime": mod.JSX_RUNTIME_SHIM_JS, "@hermes/plugin-sdk": mod.PLUGIN_SDK_SHIM_JS, "mock-data": mod.SHARED_MOCK_DATA_JS}
-    env = {"PATH": os.environ.get("PATH", ""), "FC_PLUGIN_URL": PLUGIN_JS.as_uri(), "FC_SHIMS": json.dumps(shims), "FC_SEARCHES": json.dumps(THEME_SEARCHES), "FC_THEME_JS": mod.THEME_BOOT_JS}
-    proc = subprocess.run(["node", "--input-type=module"], input=CAPTURE_SHIM_SCRIPT, capture_output=True, text=True, timeout=60, env=env)
+    env = {"PATH": os.environ.get("PATH", ""), "FC_PLUGIN_URL": PLUGIN_JS.as_uri(), "FC_SEARCHES": json.dumps(THEME_SEARCHES), "FC_THEME_JS": mod.THEME_BOOT_JS}
+    # The shims go in on stdin (`const SHIMS`): one environment string is capped at 128 KiB and the mock data outgrew it.
+    proc = subprocess.run(["node", "--input-type=module"], input=f"const SHIMS = {json.dumps(shims)}\n{CAPTURE_SHIM_SCRIPT}", capture_output=True, text=True, timeout=60, env=env)
     if proc.returncode != 0:
         raise AssertionError(f"capture shim probe failed ({proc.returncode}):\n{proc.stderr}\n{proc.stdout}")
     return json.loads(proc.stdout)
@@ -157,7 +157,7 @@ class TestCaptureStaticTargets(unittest.TestCase):
 
     def test_static_targets_capture_their_own_page_and_viewport(self):
         self.assertEqual(self._run(["dashboard", "settings", "sidebar"]), [("http://h/__harness/dashboard.html", "dashboard.png", 1440, 1160, 2),
-                         ("http://h/__harness/sidebar.html", "sidebar.png", 1100, 1760, 2), ("http://h/__harness/settings.html", "settings.png", 980, 1660, 2)])
+                         ("http://h/__harness/sidebar.html", "sidebar.png", 1100, 1760, 2), ("http://h/__harness/settings.html", "settings.png", 980, 1660, 2), ("http://h/__harness/dashboard.html?tab=insights", "insights.png", 1440, 1160, 2)])
 
     def test_sidebar_and_workflow_scenes_render_the_v2_rail_without_v1_card_fixtures(self):
         mod = _capture_module("capture_readme_media_rail")
@@ -178,7 +178,7 @@ class TestCaptureStaticTargets(unittest.TestCase):
             "sidebar-260-archive.png", "sidebar-280-archive.png", "sidebar-320-archive.png", "sidebar-480-archive.png", "sidebar-560-archive.png", "sidebar-320-calm.png",
             "sidebar-560-calm.png", "sidebar-320-blocking.png", "sidebar-560-blocking.png", "sidebar-320-calm-light.png", "sidebar-320-blocking-light.png", *(f"sidebar-320-verify-{n}.png" for n in ("pending", "running", "pass", "disagreement", "failure", "missing", "plain", "fastpath")), "sidebar-260-verify-pending.png", "sidebar-560-verify-pending.png", "sidebar-320-verify-pending-light.png", "architecture.png", *(f"sidebar-{w}-{n}.png" for n in IV_SHOTS for w in (320, 260))])
         dash = self._run(["dashboard"], qa_dir=True)
-        self.assertEqual([c[1] for c in dash], ["dashboard.png", "dashboard-calm.png", "dashboard-blocking.png", "dashboard-blocking-light.png", "dashboard-ledger-ready-light.png", "architecture.png", *(f"dashboard-{n}.png" for n in IV_SHOTS), *(f"dashboard-missing-{n}.png" for n in ("invalid", "schema", "withheld", "older"))])
+        self.assertEqual([c[1] for c in dash], ["dashboard.png", "insights.png", "dashboard-calm.png", "dashboard-blocking.png", "dashboard-blocking-light.png", "dashboard-ledger-ready-light.png", "architecture.png", *(f"dashboard-{n}.png" for n in IV_SHOTS), *(f"dashboard-missing-{n}.png" for n in ("invalid", "schema", "withheld", "older")), "dashboard-insights.png", "dashboard-insights-390-light.png", *(f"dashboard-insights-{n}.png" for n in ("legacy", "loading", "empty", "calls-unavailable", "error", "refresh-error"))])
         self.assertIn(("http://h/__harness/sidebar.html?pane=260&scene=recovery&check=present", "sidebar-260-recovery-present.png", 1040, 2400, 2), calls)
         self.assertIn(("http://h/__harness/dashboard.html?tab=ledger&draft=ready&theme=light", "dashboard-ledger-ready-light.png", 1440, 1160, 2), dash)
         self.assertIn(("http://h/__harness/sidebar.html?pane=320&scene=calm&popover=1&theme=light", "sidebar-320-calm-light.png", 1100, 1560, 2), calls)
@@ -240,7 +240,7 @@ class TestCaptureHarnessReactShim(unittest.TestCase):
                 self.assertEqual([(g["state"], g["stale"]) for g in merged], [("pass", False)] * len(merged))  # settled, as merge_gate_view serves it
         self.assertTrue(any(u["state"] == "merged" for m, p in _shim_probe()["v2"].values() if m == "WorkstreamDetailResponse" for u in p["units"]))
         log = [["number", {"method": "POST", "path": "/repos/acme/harness/audit", "body": {}}], ["number", {"method": "POST", "path": "/v2/refresh", "body": {}}]]
-        self.assertEqual(_shim_probe()["restLog"], ["scene", {"summaries_kicked": True, "gate_refresh_kicked": False}, log])
+        self.assertEqual(_shim_probe()["restLog"], ["scene", {"summaries_kicked": True, "gate_refresh_kicked": False}, log, True])
         lanes = {p.split(" ")[0]: (v[1]["summary"]["need_you_count"], v[1]["summary"]["maintenance_count"]) for p, v in _shim_probe()["v2"].items() if p.endswith(" /v2/inbox?scope=global")}
         self.assertEqual(lanes, {"calm/sidebar": (0, 5), "calm/dashboard": (0, 5), "blocking/sidebar": (4, 5), "blocking/dashboard": (4, 5), "iv-decision/not_checked": (3, 0), "iv-recovery/not_checked": (1, 0), "iv-recovery/present": (1, 0), "iv-recovery/unavailable": (1, 0), "iv-recovery-cleared/not_checked": (1, 0), "iv-long/not_checked": (1, 0), "iv-missing/not_checked": (5, 0)})
         self.assertEqual(_shim_probe()["faults"], {"pending/": "pending|ok|ok|ok|ok", "legacy/": "ok|ok|ok|ok|ok", "error/": "err 500|ok|ok|ok|ok", "/missing": "ok|err 404|err 404|ok|ok", "/error": "ok|err 500|err 500|ok|ok", "logged": 27, "legacy": []})

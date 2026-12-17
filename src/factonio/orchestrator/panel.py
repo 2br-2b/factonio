@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from ..config.config import (
     load_settings,
@@ -14,7 +14,8 @@ from ..config.config import (
 from ..metrics import capture_metrics_snapshot, thread_cards
 from ..metrics.build_progress_evidence import build_progress_for_cards
 from ..metrics.card_activity import default_runs_root
-from ..foundation.store_kanban import resolve_kanban_db_path
+from ..foundation.store_kanban import StoreChangedError, resolve_kanban_db_path
+from ..foundation.vocabulary import StateUnknown
 from ..runtime.watchdog import status_findings
 from ..summaries import enqueue_best_effort
 from ..trail import query_decisions_by_name, record_transition
@@ -224,13 +225,62 @@ def settings_value(key: str, resolve_default: Callable[[], str]) -> dict[str, An
         return {f"settings_{key}": None, f"settings_{key}_error": str(exc)}
 
 
+def pause_fields(workstream: Optional[str], board: Optional[str]) -> dict[str, Any]:
+    """``paused`` and ``pause`` (`orchestrator.pause.governed_pause_snapshot` plus ``pending_decisions``, counted on
+    the governing board its Cards are read on) of one named Workstream; ``paused: None`` and ``pause_error`` when its
+    state is unknown (never reported as not paused)."""
+    if not workstream:
+        return {}
+    from .pause import governed_pause_snapshot
+    from .pause_owner import pending_on_board
+
+    try:
+        summary, governing = governed_pause_snapshot(workstream, board=board)
+    except (StateUnknown, ValueError, sqlite3.Error, OSError) as exc:
+        return {"paused": None, "pause": None, "pause_error": str(exc)}
+    if summary is not None:  # an unreadable store is an unknown count, never zero
+        summary["pending_decisions"] = pending_on_board(workstream, governing)
+    return {"paused": summary is not None, "pause": summary}
+
+
+def listed_paused(workstreams: Sequence[str], board: Optional[str] = None) -> dict[str, Optional[bool]]:
+    """``{workstream: paused}`` of a `/v2` list page as `pause_fields` reads each (``None`` for every one while a store
+    fails its checks), from one health-checked batch read (`pause.listed_states`) whatever the number of paused
+    Workstreams: no per-Workstream read and no pause summary. Reads only; never raises."""
+    names = list(dict.fromkeys(workstreams))
+    listed = _listed_states(names, board)
+    return {ws: None if listed is None else listed.get(ws) for ws in names}
+
+
+def detail_pause_fields(workstream: str, board: Optional[str] = None) -> dict[str, Any]:
+    """`pause_fields` of the `/v2` detail's Workstream: the list's read first (`listed_paused`: like every `/v2` read it
+    leaves no sidecar file), and the full read with its ``pause`` summary only when that reads paused, so list, detail
+    and status agree. Reads only; never raises."""
+    paused = listed_paused([workstream], board)[workstream]
+    return pause_fields(workstream, board) if paused else {"paused": paused, "pause": None}
+
+
+def _listed_states(names: list[str], board: Optional[str]) -> Optional[dict[str, Optional[bool]]]:
+    from .pause import listed_states
+
+    for _ in range(2):  # a write landing under an idle store's immutable read is read again once
+        try:
+            return listed_states(names, board=board) if names else {}
+        except StoreChangedError:
+            continue
+        except (StateUnknown, ValueError, sqlite3.Error, OSError):
+            return None
+    return None
+
+
 def workstream_status(
     *,
     workstream: Optional[str] = None,
     session_id: Optional[str] = None,
     board: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Return current Kanban cards, phase counts, and live high-rigor panel consensus for a workstream."""
+    """Return current Kanban cards, phase counts, and live high-rigor panel consensus for a workstream; with a named
+    ``workstream``, its read-only ``paused`` flag and ``pause`` summary too."""
     db_path = resolve_kanban_db_path(board)
     data = thread_cards(db_path, session_id=session_id, workstream=workstream)
     findings = status_findings(db_path, runs_root=default_runs_root())
@@ -250,9 +300,11 @@ def workstream_status(
             key=lambda p: (p.get("created_at") or 0, p.get("seq") or 0),
             reverse=True,
         )
+    pause = pause_fields(workstream, board)
     return {
         "ok": True,
         "workstream": workstream,
+        **pause,
         "settings_merge_policy": load_settings(use_root=True).get("default_merge_policy", "ask"),
         **settings_value("publish_policy", resolve_default_publish_policy),
         **settings_value("gate_verify_on_ci", resolve_default_gate_verify_on_ci),

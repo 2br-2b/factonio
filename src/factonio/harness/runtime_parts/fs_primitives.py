@@ -197,7 +197,7 @@ def _chmod_leaf_at(parent_fd: int, name: str, mode: int, directory: bool, add: b
             return
         new = (stat.S_IMODE(st.st_mode) | mode) if add else mode
         if o_path:
-            os.chmod(f"/proc/self/fd/{fd}", new)
+            os.chmod(f"/dev/fd/{fd}", new)
         else:
             os.fchmod(fd, new)
     finally:

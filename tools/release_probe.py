@@ -38,7 +38,7 @@ DESCENDANT_SHA = "d" * 40
 DIVERGED_SHA = "e" * 40
 WRONG_SHA = "9" * 40
 RUN_ID = 4242
-INERT_TOKEN = "inert-probe-placeholder"  # not a credential: the inert connection below never leaves the process
+INERT_PLACEHOLDER = "inert-probe-placeholder"  # not a credential: the inert connection below never leaves the process
 
 ENUMS = {
     "main": ("same", "descendant", "diverged", "unknown"),
@@ -258,7 +258,7 @@ class InertConnection:
 
 def transport(github: FakeGitHub) -> publisher.GitHub:
     """The publisher's real transport (path containment, status and body handling) over ``github``."""
-    return publisher.GitHub(INERT_TOKEN, lambda: InertConnection(github))
+    return publisher.GitHub(INERT_PLACEHOLDER, lambda: InertConnection(github))
 
 
 def simulate(o: dict[str, Any]) -> publisher.Outcome:

@@ -1389,7 +1389,7 @@ class TestCardExitHooks(unittest.TestCase):
         from factonio.repos import worktree_hooks
 
         with mock.patch.dict(os.environ, {"HERMES_KANBAN_DB": " /pin/k.db "}), \
-                mock.patch.object(worktree_hooks, "_current_board", return_value="default"):
+                mock.patch.object(worktree_hooks, "current_board", return_value="default"):
             for board in ("default", None, ""):
                 self.assertEqual(worktree_hooks._resolve_hook_board(board), (None, Path("/pin/k.db")))
             self.assertEqual(worktree_hooks._resolve_hook_board("other"), ("other", None))

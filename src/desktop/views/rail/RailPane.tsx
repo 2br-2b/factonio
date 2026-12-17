@@ -7,6 +7,7 @@ import { pageHref } from '../../api/routes'
 import { useEffect, useRef, useState, useValue } from '../../api/runtime'
 import { parseV2Error, missingCapabilities } from '../../api/v2'
 import { CapabilityNotice } from '../../components/Capability'
+import { isDone } from '../../components/DoneSection'
 import { ScreenState } from '../../components/ScreenState'
 import type { ScreenQuery } from '../../components/ScreenState'
 import { Seg } from '../../components/Seg'
@@ -15,7 +16,7 @@ import { NavLink } from './NavLink'
 import { BeingHandled, Maintenance, NeedsStack, isMarked } from './NeedsStack'
 import { RailWorkstream } from './RailWorkstream'
 import type { ShownUnit } from './RailWorkstream'
-import { ACTIVE_STATUSES, DISCLOSURE_KEY, DISCLOSURE_MAX, reconcileDisclosure, unitId, unitOpenRule, useRailRead, useSessionInbox, useTaxonomy, workstreamOpenRule } from './railData'
+import { ACTIVE_STATUSES, DISCLOSURE_KEY, DISCLOSURE_MAX, doneId, doneOpenRule, reconcileDisclosure, unitId, unitOpenRule, useRailRead, useSessionInbox, useTaxonomy, workstreamOpenRule } from './railData'
 
 /** Open inbox items (`rail.items`), remembered across rail remounts (most recent kept). */
 const OPEN_MAX = 24
@@ -113,8 +114,8 @@ interface CockpitProps extends ListProps {
   onOtherChats: () => void
 }
 
-/** The status-keyed open/closed overrides (workstreams, units, stages) and the latest `Show unit`, which opens that
- * unit and its listed workstream in place (an override at their served status). */
+/** The status-keyed open/closed overrides (workstreams, Done groups, units, stages) and the latest `Show unit`, which
+ * opens that unit, its listed workstream and (for a done unit only) its Done group in place, all in one render. */
 function useUnits(ctx: PluginContext, data: WorkstreamListResponse) {
   const open = useDisclosure(ctx, DISCLOSURE_KEY, DISCLOSURE_MAX)
   reconcileDisclosure(open, data)
@@ -124,6 +125,7 @@ function useUnits(ctx: PluginContext, data: WorkstreamListResponse) {
     const unit = ws?.units.find(u => u.key === unitKey)
     if (ws !== undefined) open.set(workstream, ...workstreamOpenRule(ws), true)
     if (unit !== undefined) open.set(unitId(workstream, unitKey), ...unitOpenRule(unit), true)
+    if (ws !== undefined && unit !== undefined && isDone(unit)) open.set(doneId(workstream), ...doneOpenRule(ws), true)
     setShown({ workstream, id: unitId(workstream, unitKey), at: Date.now() })
   }
   return { open, shown, show }

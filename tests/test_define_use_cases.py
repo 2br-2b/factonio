@@ -273,7 +273,7 @@ class TestUseCasesThroughTheHook(unittest.TestCase):
         from tests.test_workstream_modes import _register
 
         with contextlib.ExitStack() as stack:
-            home = stack.enter_context(isolated_hermes_home())
+            home = stack.enter_context(isolated_hermes_home(stores=True))
             stack.enter_context(mock.patch.dict(os.environ, {"HERMES_PROFILE": ""}))
             for key in ("HERMES_TENANT", "HERMES_KANBAN_TASK"):
                 os.environ.pop(key, None)

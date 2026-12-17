@@ -596,14 +596,14 @@ class TestJourneyGuideExamples(unittest.TestCase):
                          {"first_useful_result": "chat.first-token", "completion": "chat.done"})
         self.assertTrue(all((c.scope, c.provider) == ("proxy", "simulated") and c.production_slo for c in chat))
 
-    def test_the_sidebar_example_is_the_documented_strict_two_second_max_on_every_journey(self) -> None:
+    def test_the_sidebar_example_is_the_documented_strict_three_second_max_on_every_journey(self) -> None:
         sidebar = _guide_hooks()["journeys-cold-sidebar"]
         example = json.loads((GUIDE.parent / "examples" / "journey-contracts" / "factonio-cold-sidebar.json")
                              .read_text(encoding="utf-8"))
         self.assertEqual(sidebar, example)
         contracts = validate_journeys(sidebar["report"]["journeys"])
         self.assertEqual({(c.statistic, c.target, c.target_comparison, c.ceiling) for c in contracts},
-                         {("max", 2000.0, "lt", None)})
+                         {("max", 3000.0, "lt", None)})
         self.assertEqual(sorted((c.id, c.concurrency) for c in contracts),
                          [("factonio.sidebar.cold.complete", 1), ("factonio.sidebar.cold.concurrent-batch", 8),
                           ("factonio.sidebar.cold.first-useful", 1)])

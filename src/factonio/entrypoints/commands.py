@@ -43,7 +43,7 @@ from ..repos import (
 from ..runtime.otlp_sinks import save_telemetry, send_lines, telemetry_status, telemetry_updates
 from ..trail import render_trail_markdown, trail_payload
 from ..foundation.validators import validate_full_sha
-from ..foundation.vocabulary import REPO_OPT_IN_FIELDS
+from ..foundation.vocabulary import REPO_OPT_IN_FIELDS, StateUnknown
 from .commands_admin import (
     build_arena_parser,
     build_cache_parser,
@@ -111,6 +111,7 @@ from .commands_repos import (
     retry_limit_kwargs,
     UPDATE_FIELDS,
 )
+from .commands_retry import build_retry_decision_parser, handle_retry_decision
 from .commands_specialists import build_specialists_parser, handle_specialists
 from .commands_workstreams import (
     build_archive_parser,
@@ -119,6 +120,7 @@ from .commands_workstreams import (
     build_countersign_parser,
     build_done_parser,
     build_land_change_parser,
+    build_pause_resume_parser,
     build_publish_change_parser,
     build_restack_parser,
     build_start_parser,
@@ -130,7 +132,9 @@ from .commands_workstreams import (
     handle_change_gate,
     handle_close_change,
     handle_done,
+    handle_pause,
     handle_restack,
+    handle_resume,
     handle_start,
     handle_status,
     handle_verify,
@@ -395,6 +399,14 @@ def _handle_land_change(args: Any, as_json: bool, plugin_dir: Path) -> None:
     exit_unless(res.get("merged") or res.get("queued"))
 
 
+def _parser_retry_decision(sub: Any) -> Any:
+    p = sub.add_parser(
+        "retry-decision",
+        help="Owner-only: record the one Retry-limit decision on a Unit's done assessment Card (--confirm).",
+    )
+    return build_retry_decision_parser(p)
+
+
 def _parser_countersign(sub: Any) -> Any:
     p = sub.add_parser(
         "countersign",
@@ -454,6 +466,22 @@ def _parser_archive(sub: Any) -> Any:
         help="Archive every Factonio Kanban Card of a Workstream (refuses while any Card is running).",
     )
     return build_archive_parser(p)
+
+
+def _parser_pause(sub: Any) -> Any:
+    p = sub.add_parser(
+        "pause",
+        help="Owner-only: pause one Workstream at its next transition (running Cards finish, nothing new starts).",
+    )
+    return build_pause_resume_parser(p, "Workstream to pause.")
+
+
+def _parser_resume(sub: Any) -> Any:
+    p = sub.add_parser(
+        "resume",
+        help="Owner-only: resume a paused Workstream from its current state (approves nothing).",
+    )
+    return build_pause_resume_parser(p, "Paused Workstream to resume.")
 
 
 def _parser_done(sub: Any) -> Any:
@@ -590,13 +618,16 @@ def _run_harness_approve(args: Any) -> dict[str, Any]:
     accept = bool(getattr(args, "accept_journey_loosening", False))
     if getattr(args, "why", None) is not None and not accept:
         raise ValueError("--why applies only to harness approve --accept-journey-loosening")
+    if getattr(args, "allow_paths", None) and not accept:
+        raise ValueError("--allow-path applies only to harness approve --accept-journey-loosening")
     if not accept:
         return approve_harness(args.repo, ref=getattr(args, "ref", None), revoke=bool(getattr(args, "revoke", False)))
     if getattr(args, "revoke", False):
         raise ValueError("--accept-journey-loosening cannot be combined with --revoke")
     if getattr(args, "ref", None) is None or getattr(args, "base_ref", None) is None:
         raise ValueError("harness approve --accept-journey-loosening requires --ref <full head SHA> and --base <ref>")
-    return accept_journey_loosening_change(args.repo, ref=args.ref, base_ref=args.base_ref, why=args.why)
+    return accept_journey_loosening_change(args.repo, ref=args.ref, base_ref=args.base_ref, why=args.why,
+                                           allowed_paths=getattr(args, "allow_paths", None))
 
 
 def _run_harness_migrate(args: Any) -> dict[str, Any]:
@@ -776,9 +807,12 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
     CommandSpec("publish-change", _parser_publish_change, _handle_publish_change),
     CommandSpec("land-change", _parser_land_change, _handle_land_change),
     CommandSpec("countersign", _parser_countersign, _handle_countersign),
+    CommandSpec("retry-decision", _parser_retry_decision, handle_retry_decision),
     CommandSpec("close-change", _parser_close_change, handle_close_change),
     CommandSpec("archive", _parser_archive, handle_archive),
     CommandSpec("done", _parser_done, _handle_done),
+    CommandSpec("pause", _parser_pause, handle_pause),
+    CommandSpec("resume", _parser_resume, handle_resume),
     CommandSpec("worktrees", _parser_worktrees, handle_worktrees),
     CommandSpec("cache", _parser_cache, handle_cache),
     CommandSpec("trail", _parser_trail, _handle_trail, json_help="Output the {decisions, summary, filters} JSON contract."),
@@ -798,7 +832,7 @@ _COMMANDS_BY_NAME: dict[str, CommandSpec] = {
 _USAGE = (
     "Usage: hermes factonio {init|add|update|remove|list|models|start|status|verify|panel|specialists|change-gate"
     "|publish-change"
-    "|land-change|countersign|close-change|archive|done|restack-change|worktrees|cache"
+    "|land-change|countersign|retry-decision|close-change|archive|done|pause|resume|restack-change|worktrees|cache"
     "|harness|eval|issues|trail|metrics|arena|telemetry|doctor} [--json]"
 )
 
@@ -819,7 +853,11 @@ def handle_cli(args: Any, plugin_dir: Path) -> None:
     if spec is None:
         print(_USAGE)
         return
-    spec.handler(args, bool(getattr(args, "json", False)), plugin_dir)
+    as_json = bool(getattr(args, "json", False))
+    try:
+        spec.handler(args, as_json, plugin_dir)
+    except StateUnknown as exc:  # every command's state_unknown refusal: ok false, blocked_by, exit 1
+        emit_error_and_exit(exc, as_json)
 
 
 def register_cli(ctx: Any, plugin_dir: Path) -> None:
@@ -828,7 +866,7 @@ def register_cli(ctx: Any, plugin_dir: Path) -> None:
         "factonio",
         help=(
             "Manage the Factonio pure-Hermes software factory "
-            "(init, add, update, models, start, status, verify, panel, specialists, change-gate, publish-change, land-change, countersign, close-change, archive, restack-change, worktrees, cache, "
+            "(init, add, update, models, start, status, verify, panel, specialists, change-gate, publish-change, land-change, countersign, retry-decision, close-change, archive, pause, resume, restack-change, worktrees, cache, "
             "harness, "
             "eval, issues, "
             "trail, metrics, arena, telemetry, doctor)."

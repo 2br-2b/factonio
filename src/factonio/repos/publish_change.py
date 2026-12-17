@@ -36,6 +36,7 @@ from .git_ops import (
 )
 from .forge import FORGE_ERRORS, entry_checkout, is_github, repo_forge, repo_forge_id, repo_identity
 from .pr_gate import comment_id
+from .pause_gate import forge_pause_refusal
 from .publish_verify import local_round_id, local_verification_refusal
 from .specialist_gate import review_applies, specialist_review, specialist_row_evidence
 from ..verification.land_gate import approval_status, publish_authorization
@@ -419,6 +420,31 @@ def _publish_finisher(
     return finish
 
 
+def _paused_refusal(result: dict[str, Any], paused: dict[str, Any], slug: list[str], *, card_id: Optional[str],
+                    actor: Optional[str]) -> dict[str, Any]:
+    """A publish refused by the pause gate (`forge_pause_refusal`), recorded against the paused Workstream. A
+    ``state_unknown`` refusal records nothing: a row would become the Workstream's Trail history and read as known."""
+    result["workstream"] = paused["workstream"]
+    if "blocked_by" not in paused:
+        finish = _publish_finisher(result, slug, workstream=paused["workstream"], card_id=card_id, actor=actor)
+        return finish("refused", "workstream_paused", paused["error"])
+    result.update(blocked_by=paused["blocked_by"], check=paused["blocked_by"], refused=True, error=paused["error"])
+    return result
+
+
+def _admitted_checkout(
+    finish: _Finish, result: dict[str, Any], spec: str, slug: list[str], *, workstream: Optional[str], branch: str,
+    card_id: Optional[str], actor: Optional[str],
+) -> tuple[Any, Optional[Path], str, Optional[dict[str, Any]]]:
+    """`_resolve_publish_checkout`, then the pause gate (`forge_pause_refusal`) on the resolved Repository."""
+    entry, cwd, full_repo, stop = _resolve_publish_checkout(finish, result, spec, slug)
+    if stop is None and cwd is not None:
+        paused = forge_pause_refusal(workstream, full_repo, branch, "publishing")
+        if paused is not None:
+            stop = _paused_refusal(result, paused, slug, card_id=card_id, actor=actor)
+    return entry, cwd, full_repo, stop
+
+
 def _resolve_publish_checkout(
     finish: _Finish, result: dict[str, Any], spec: str, slug: list[str],
 ) -> tuple[Any, Optional[Path], str, Optional[dict[str, Any]]]:
@@ -558,6 +584,8 @@ def publish_pr(
     ``publish_policy`` / ``approved_head_sha`` consent rules are `verification.land_gate.publish_authorization`'s
     decision (the owner CLI / Dashboard call is itself the approval: ``auto``; the policy-gated agent tool passes
     ``ask`` and the head its one-shot human approval names; any other policy refuses with ``check: publish_policy``).
+    While its Workstream (``workstream``, else each one whose Build Card recorded the branch) is paused, or its state
+    is unknown, it refuses before any Git or forge call (``check: workstream_paused`` / ``state_unknown``).
     """
     result: dict[str, Any] = {
         "ok": False,
@@ -588,7 +616,8 @@ def publish_pr(
     except ValueError as exc:
         return finish("refused", "invalid_input", str(exc))
 
-    entry, cwd, full_repo, stop = _resolve_publish_checkout(finish, result, spec, slug)
+    entry, cwd, full_repo, stop = _admitted_checkout(finish, result, spec, slug, workstream=workstream,
+                                                     branch=clean_branch, card_id=card_id, actor=actor)
     if stop is not None or cwd is None:
         return stop or result
     body_text, stop = _publish_body_text(finish, body, body_file, cwd)

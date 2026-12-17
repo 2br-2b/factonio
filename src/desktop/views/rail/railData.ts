@@ -6,6 +6,7 @@ import { useV2Query } from '../../api/live'
 import { useQuery } from '../../api/runtime'
 import type { Disclosure, RailScope } from '../../api/host'
 import { INSPECTOR_STAGES } from '../../api/routes'
+import { doneMix } from '../../components/DoneSection'
 import { getInbox, getWorkstream, getWorkstreams, parseV2Error, taxonomyOnce, taxonomyLabel, v2Key } from '../../api/v2'
 import type { InboxQuery, WorkstreamsQuery } from '../../api/v2'
 import type { InboxResponse, TaxonomyResponse, UnitSummaryV2, WorkstreamDetailResponse, WorkstreamListResponse, WorkstreamSummaryV2 } from '../../types/api.generated'
@@ -33,6 +34,15 @@ export const unitOpenRule = (u: Pick<UnitSummaryV2, 'activity'>) => {
   return [status, OPEN_ACTIVITIES.has(status)] as const
 }
 
+/** A workstream's `Done · N` identity: the leading control character keeps it apart from workstream, unit and stage ids. */
+export const doneId = (workstream: string) => `\u0001done\u0000${workstream}`
+/** `[override key status, default open]` of a workstream's Done group: its mix (`none`, `mixed`, `all`), never N or
+ * the workstream status, so a choice holds while the mix does and a mix change restores the new default. */
+export const doneOpenRule = (ws: Pick<WorkstreamSummaryV2, 'units'>) => {
+  const mix = doneMix(ws.units)
+  return [mix, mix === 'all'] as const
+}
+
 /** The four unit stages in served `spine` order (Build … Merge Gate). */
 const SPINE_STAGES: readonly string[] = INSPECTOR_STAGES.slice(2)
 
@@ -54,12 +64,13 @@ export const stageOpenRule = (u: Pick<UnitSummaryV2, 'spine'>, stage: string, de
 }
 
 /**
- * The one reconciliation of every override against a served list: each workstream (`status`), unit (`activity`) and
- * spine stage, whether it renders, is collapsed or is filtered out (no detail read). Runs on every list render.
+ * The one reconciliation of every override against a served list: each workstream (`status`), its Done group (mix),
+ * unit (`activity`) and spine stage, whether it renders, is collapsed or is filtered out (no detail read). Runs on every list render.
  */
 export function reconcileDisclosure(open: Pick<Disclosure, 'observe'>, data: WorkstreamListResponse): void {
   for (const ws of data.workstreams) {
     open.observe(ws.workstream, workstreamOpenRule(ws)[0])
+    open.observe(doneId(ws.workstream), doneOpenRule(ws)[0])
     for (const u of ws.units) {
       const id = unitId(ws.workstream, u.key)
       open.observe(id, unitOpenRule(u)[0])

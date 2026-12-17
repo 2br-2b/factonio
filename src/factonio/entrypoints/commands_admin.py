@@ -28,7 +28,7 @@ from ..trail import (
     render_metric_snapshots_text,
     render_trail_text,
 )
-from ..foundation.vocabulary import canonical_glossary_phase
+from ..foundation.vocabulary import StateUnknown, canonical_glossary_phase
 from .commands_common import bound, emit_error_and_exit, emit_json, exit_unless
 
 
@@ -196,6 +196,8 @@ def handle_arena(args: Any, as_json: bool, plugin_dir: Path) -> None:
     """`hermes factonio arena {spawn|status}`: exit 1 on a fail-closed spawn or an unknown arena."""
     try:
         res = _run_arena(args)
+    except StateUnknown:
+        raise  # rendered by `handle_cli`, like every command's state_unknown refusal
     except (ValueError, OSError) as exc:
         res = {"ok": False, "error": str(exc)}
     if as_json:

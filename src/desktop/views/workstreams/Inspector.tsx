@@ -6,10 +6,11 @@ import type { KeyboardEvent, ReactNode } from 'react'
 import { actionId } from '../../api/actions'
 import { openExternalUrl } from '../../api/host'
 import { useStatusQuery, useV2Query } from '../../api/live'
+import { useRoute } from '../../api/routes'
 import { useEffect, useState } from '../../api/runtime'
 import { getReport, hasCapability, parseV2Error, refreshWorkstream, v2Key } from '../../api/v2'
 import type { ReportResponse } from '../../api/v2'
-import { Badge } from '../../components/Badge'
+import { Badge, pausedGlyph } from '../../components/Badge'
 import { CapabilityGate } from '../../components/Capability'
 import { Glyph } from '../../components/Glyph'
 import { ScreenState } from '../../components/ScreenState'
@@ -21,13 +22,16 @@ import { InterventionCard } from '../inbox/InterventionCard'
 import { UnitDecisionPages } from '../rail/Decisions'
 import { StepTime, framingStepsOf } from '../rail/FramingRows'
 import { AuditLink } from '../rail/NavLink'
+import { domId } from '../rail/UnitSpine'
 import { WorkstreamMenu, noUnitsCopy } from '../rail/WorkstreamMenu'
 import { useTaxonomy, useWorkstreamDetail } from './data'
+import { PauseBlock, PauseButton, PausedNote, usePausePanel } from './PauseSummary'
+import type { PausePanel } from './PauseSummary'
 import type { Go, WsRoute } from './route'
 import { RoundsHistory } from './Rounds'
 import { SpecialistReviews } from './SpecialistReviews'
 import { Actions, STAGE_ACTION_KINDS, StagePanel, stageSub } from './StagePanels'
-import { UnitRow, unitStageLabels } from './UnitRow'
+import { UnitList, unitStageLabels } from './UnitRow'
 
 interface Step { readonly stage: string; readonly label: string; readonly reached: boolean; readonly glyph: ReactNode; readonly sub: ReactNode }
 
@@ -250,20 +254,35 @@ function ChangeState({ unit }: { unit: UnitDetailV2 }) {
   return CLOSED_STATES.has(state) ? <span className="fc2-change-state">{String(state)}</span> : null
 }
 
-/** Unit header: badge, change (and its served `merged` / `closed` state), repo. Workstream header: badge, repo, audit
- * link and the workstream menu (Archive). */
-function Header({ ctx, detail, unit }: { ctx: PluginContext; detail: WorkstreamDetailResponse; unit: UnitDetailV2 | null }) {
+/** Unit header: badge (and, beside it, the served `Paused` workstream status while paused), change (and its served
+ * `merged` / `closed` state), repo. Workstream header: badge, repo, audit link, `Pause` and the workstream menu. */
+function Header({ ctx, detail, unit, panel }: { ctx: PluginContext; detail: WorkstreamDetailResponse; unit: UnitDetailV2 | null; panel: PausePanel }) {
+  const repo = <span key="r" className="fc2-help">{detail.repo ?? 'No repository'}</span>
   return <header className="fc2-view-head fc2-insp-head">
     <h2 key="t" className="fc2-view-title">{unit?.title ?? detail.title}</h2>
-    <div key="m" className="fc2-insp-meta">
-      {unit === null ? <Badge key="b" tone={detail.tone}>{detail.status_label}</Badge> : <Badge key="b" tone={unit.tone ?? 'muted'}>{unit.badge}</Badge>}
-      {unit === null ? null : <ChangeLink key="c" ctx={ctx} unit={unit} />}
-      {unit === null ? null : <ChangeState key="cs" unit={unit} />}
-      <span key="r" className="fc2-help">{detail.repo ?? 'No repository'}</span>
-      {unit === null ? <AuditLink key="a" count={detail.audit_count} workstream={detail.workstream} /> : null}
-      {unit === null ? <WorkstreamMenu key={`menu:${detail.workstream}`} ctx={ctx} ws={detail} inWorkstreams /> : null}
-    </div>
+    {unit === null
+      ? <div key="m" className="fc2-insp-meta">
+        <Badge key="b" tone={detail.tone} glyph={pausedGlyph(detail.paused)}>{detail.status_label}</Badge>
+        {repo}
+        <AuditLink key="a" count={detail.audit_count} workstream={detail.workstream} />
+        <PauseButton key="p" ctx={ctx} detail={detail} panel={panel} />
+        <WorkstreamMenu key={`menu:${detail.workstream}`} ctx={ctx} ws={detail} inWorkstreams onPause={panel.open} />
+      </div>
+      : <div key="m" className="fc2-insp-meta">
+        <Badge key="b" tone={unit.tone ?? 'muted'}>{unit.badge}</Badge>
+        {detail.paused === true ? <Badge key="p" tone={detail.tone} glyph="pause">{detail.status_label}</Badge> : null}
+        <ChangeLink key="c" ctx={ctx} unit={unit} />
+        <ChangeState key="cs" unit={unit} />
+        {repo}
+      </div>}
   </header>
+}
+
+/** Under the header: the workstream's pause block, or on a unit of a paused workstream the note leading to it. */
+function PauseArea({ ctx, detail, unit, panel, go }: { ctx: PluginContext; detail: WorkstreamDetailResponse; unit: UnitDetailV2 | null; panel: PausePanel; go: Go }) {
+  const taxonomy = useTaxonomy(ctx)
+  if (unit === null) return <PauseBlock ctx={ctx} detail={detail} panel={panel} taxonomy={taxonomy} />
+  return detail.paused === true ? <PausedNote onOpen={() => go({ unit: null, stage: null })} /> : null
 }
 
 interface ContentProps { ctx: PluginContext; detail: WorkstreamDetailResponse; route: WsRoute; go: Go }
@@ -274,7 +293,7 @@ function UnitsSection({ detail, go, labels }: { detail: WorkstreamDetailResponse
   if (detail.units.length === 0) return detail.mode === INVESTIGATE ? null : <p className="fc2-help">{noUnitsCopy(detail.framing)}</p>
   return <section className="fc2-sec" aria-labelledby="fc2-units-h" data-section="units">
     <h3 key="h" id="fc2-units-h" className="fc2-sec-head">{'Units'}</h3>
-    <ul key="l" className="fc2-units">{detail.units.map(u => <UnitRow key={u.key} unit={u} labels={labels} onOpen={() => go({ unit: u.key, stage: null })} />)}</ul>
+    <UnitList key="l" units={detail.units} labels={labels} doneId={domId('ovdone', detail.workstream)} current={() => false} onOpen={key => go({ unit: key, stage: null })} />
   </section>
 }
 
@@ -301,9 +320,10 @@ function Stages({ ctx, detail, unit, go, steps, stage, framing, designItem }: St
 /** `Specialist reviews` (when the backend serves the capability and the unit a review), History, then decisions. */
 function UnitSections({ ctx, detail, unit, jump }: { ctx: PluginContext; detail: WorkstreamDetailResponse; unit: UnitDetailV2; jump: number }) {
   const served = hasCapability(useStatusQuery(ctx).status.data, 'specialist_reviewers')
+  const routed = useRoute().section === 'specialist_reviews'
   const review = served ? unit.specialist_review ?? null : null
   return <>
-    {review === null ? null : <SpecialistReviews key="sr" ctx={ctx} review={review} focus={jump} />}
+    {review === null ? null : <SpecialistReviews key="sr" ctx={ctx} review={review} focus={jump} routed={routed} />}
     <RoundsHistory key="hist" rounds={unit.rounds} />
     <UnitDecisions key="dec" ctx={ctx} ws={detail.workstream} unit={unit} />
   </>
@@ -328,6 +348,7 @@ function InspectorContent({ ctx, detail, route, go }: ContentProps) {
   // Counts `Go to Specialist reviews` presses: each one scrolls to and focuses the section.
   const [jump, setJump] = useState(0)
   const items = useGlobalInbox(ctx).inbox.data?.items ?? []
+  const panel = usePausePanel()
   if (route.unit !== null && unit === null) return <NotHere title="That unit is not in this workstream" go={go} />
   const item = items.find(i => i.workstream === detail.workstream && i.unit_key === (unit === null ? null : unit.key))
   const { framing, awaiting, designItem } = designOf(detail, unit, items, item)
@@ -336,7 +357,8 @@ function InspectorContent({ ctx, detail, route, go }: ContentProps) {
   const onReviews = () => setJump(n => n + 1)
   return <>
     <Breadcrumb key="bc" detail={detail} unit={unit} go={go} />
-    <Header key="h" ctx={ctx} detail={detail} unit={unit} />
+    <Header key="h" ctx={ctx} detail={detail} unit={unit} panel={panel} />
+    <PauseArea key="pause" ctx={ctx} detail={detail} unit={unit} panel={panel} go={go} />
     {awaiting ? <DesignPointer key="act" item={designItem} stage={stage} go={go} /> : <UnitAction key="act" ctx={ctx} detail={detail} unit={unit} item={item} onReviews={onReviews} />}
     <Stages key="stages" ctx={ctx} detail={detail} unit={unit} go={go} steps={steps} stage={stage} framing={framing} designItem={designItem} />
     {unit === null

@@ -3,7 +3,7 @@
 // capability gate, the session taxonomy cache and the throttled `POST /v2/refresh`.
 import type { PluginContext, PluginRestOptions, QueryKey } from '@hermes/plugin-sdk'
 import type {
-  EventsResponse, EvidenceDraftResponse, InboxResponse, InsightsResponse, InterventionDetailResponse, InterventionMessageV2, LedgerResponse, PolicyResponse, RepoDetailV2, RepoHarnessV2, ReposResponse,
+  EventsResponse, EvidenceDraftResponse, InboxResponse, InsightsPerformanceResponse, InsightsResponse, InterventionDetailResponse, InterventionMessageV2, LedgerResponse, PolicyResponse, RepoDetailV2, RepoHarnessV2, ReposResponse,
   StatusResponse, TaxonomyResponse, TrailDecisionResponseV2, V2RefreshResponse, WorkstreamDetailResponse, WorkstreamListResponse,
 } from '../types/api.generated'
 
@@ -96,7 +96,8 @@ export interface InboxQuery { scope?: 'global' | 'session'; session_id?: string;
 export interface InboxItemQuery { prior_before?: string | null; decisions_before?: string | null }
 /** `unit` (with `workstream`): only that unit's rows. */
 export interface TrailQuery { limit?: number; before?: string; preset?: string; since?: string; until?: string; repo?: string; repo_scope?: string; workstream?: string; unit?: string; q?: string }
-export interface InsightsQuery { range?: '7d' | '30d' | 'all'; repo?: string }
+/** `performance=1` (`v2_insights_performance`) adds `performance`, narrowed by the worker `phase` / `route`; `day` with `24h`. */
+export interface InsightsQuery { range?: '24h' | '7d' | '30d' | 'all'; repo?: string; performance?: '1'; day?: string; phase?: string; route?: string }
 export interface EventsQuery { since?: string; wait?: number }
 
 /** The only query parameters each `/v2` route documents; anything else is dropped before the request. */
@@ -106,7 +107,7 @@ export const QUERY_PARAMS = {
   inbox: ['scope', 'session_id', 'focus_session'],
   inboxItem: ['prior_before', 'decisions_before'],
   trail: ['limit', 'before', 'preset', 'since', 'until', 'repo', 'repo_scope', 'workstream', 'unit', 'q'],
-  insights: ['range', 'repo'],
+  insights: ['range', 'repo', 'performance', 'day', 'phase', 'route'],
 } as const satisfies Record<string, readonly string[]>
 
 const paramValue = (v: unknown): string | null => {
@@ -176,7 +177,7 @@ export const getRepos = (ctx: Rest) => ctx.rest<ReposResponse>('/v2/repos')
 export const getRepo = (ctx: Rest, slug: string) => ctx.rest<RepoDetailV2>(`/v2/repos/${seg(slug)}`)
 export const getRepoHarness = (ctx: Rest, slug: string) => ctx.rest<RepoHarnessV2>(`/v2/repos/${seg(slug)}/harness`)
 export const getPolicy = (ctx: Rest) => ctx.rest<PolicyResponse>('/v2/policy')
-export const getInsights = (ctx: Rest, query?: InsightsQuery) => ctx.rest<InsightsResponse>(withQuery('/v2/insights', QUERY_PARAMS.insights, query))
+export const getInsights = (ctx: Rest, query?: InsightsQuery) => ctx.rest<InsightsResponse | InsightsPerformanceResponse>(withQuery('/v2/insights', QUERY_PARAMS.insights, query))
 /** `{}` (app open) or `{workstream}`; the route rejects an empty or `null` body. */
 export const postRefresh = (ctx: Rest, workstream?: string) =>
   ctx.rest<V2RefreshResponse>('/v2/refresh', { method: 'POST', body: workstream === undefined ? {} : { workstream } })

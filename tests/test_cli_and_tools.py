@@ -1598,9 +1598,9 @@ class TestRailHeaderLayoutInChromium(unittest.TestCase):
                 self.assertLessEqual(name["right"], menu["left"])
                 self.assertEqual(menu["top"], head["top"])  # the menu ends the title row
                 self.assertLessEqual(menu["right"], r["rail"]["right"])  # never pushed out of the pane
-                if count:
-                    self.assertEqual((count["top"], count["bottom"]), (badge["top"], badge["bottom"]))
-                    self.assertLess(badge["right"], count["left"])
+                if count:  # at the row's end; a narrow pane in a wide font wraps it whole onto its own line under the words
+                    same = (count["top"], count["bottom"]) == (badge["top"], badge["bottom"]) and badge["right"] < count["left"]
+                    self.assertTrue(same or (r["pane"] < 320 and count["top"] >= badge["bottom"]), (badge, count))
                     self.assertLessEqual(count["right"], menu["right"])
 
     def test_every_menu_and_count_share_one_right_edge(self):
@@ -1627,12 +1627,12 @@ class TestRailHeaderLayoutInChromium(unittest.TestCase):
         wrapped = {(r["font"], r["pane"]) for r in self.rows if r["ws"] == "run-long" and r["name"]["bottom"] - r["name"]["top"] > 20}
         self.assertLessEqual({(f, p) for f in ("host", "Arial") for p in (260, 280, 320, 344)}, wrapped)  # wide panes may fit it
 
-    def test_each_status_reads_its_words_after_one_leading_glyph_and_only_in_progress_spins(self):
+    def test_each_status_reads_its_words_after_one_leading_glyph_and_only_collapsed_running_work_spins_open_children_do(self):
         spin, x, dot = ([[g, "true", True]] for g in ("spinner", "x", "dot"))
         want = {"run-short": spin, "run-badge": spin, "run-nounits": spin, "run-long": spin, "wait-badge": [], "attn-long": x, "done-badge": dot}
         words = {"in_progress": "In progress", "waiting": "Waiting · Between units", "attention": "Attention", "done": "Done"}
-        self.assertEqual({(r["ws"], json.dumps(r["spinners"]), r["badgeText"], r["nameText"] == r["toggleText"]) for r in self.rows},
-                         {(r["ws"], json.dumps(want[r["ws"]]), words[r["status"]], True) for r in self.rows})
+        self.assertEqual({(r["ws"], r["expanded"], json.dumps(r["spinners"]), r["badgeText"], r["nameText"] == r["toggleText"]) for r in self.rows},
+                         {(r["ws"], r["expanded"], json.dumps([] if want[r["ws"]] == spin and r["expanded"] == "true" else want[r["ws"]]), words[r["status"]], True) for r in self.rows})
 
     def test_a_served_status_never_squeezes_the_title(self):
         # Same title, any status: the title row is identical, so a reason or a spinner never takes width from it.
@@ -1884,7 +1884,7 @@ class TestRailOneColumnGeometryInChromium(unittest.TestCase):
 
     PANES = (260, 280, 320, 480, 559, 560, 561, 600)
     # A short viewport scrolls the rail vertically (its scrollbar narrows the content box); a tall one does not.
-    VIEWPORTS = ((1000, 700), (1340, 1560), (1600, 1000))
+    VIEWPORTS = ((1000, 560), (1340, 1560), (1600, 1000))
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1906,7 +1906,7 @@ class TestRailOneColumnGeometryInChromium(unittest.TestCase):
     def test_every_theme_viewport_and_pane_was_measured_and_the_short_viewport_scrolls(self):
         self.assertEqual({(r["theme"], tuple(r["viewport"]), r["pane"]) for r in self.rows},
                          {(t, v, p) for t in ("dark", "light") for v in self.VIEWPORTS for p in self.PANES})
-        self.assertTrue(all(r["scroll_y"] for r in self.rows if r["viewport"] == [1000, 700] and r["pane"] >= 559))
+        self.assertTrue(all(r["scroll_y"] for r in self.rows if r["viewport"] == [1000, 560] and r["pane"] >= 559))
 
     def test_the_rail_is_exactly_the_pane_and_nothing_clips_or_scrolls_sideways(self):
         for r in self.rows:
@@ -1919,7 +1919,7 @@ class TestRailOneColumnGeometryInChromium(unittest.TestCase):
                 self.assertEqual((r["wide"], r["layout"], r["peek_in_row"], r["lane_rows"]), (None, None, True, 4))
                 self.assertGreaterEqual(r["peek"]["y"], r["row"]["b"] - 0.5)
                 order = r["order"]
-                self.assertEqual(order[order.index("stage:ai_verification") + 1:order.index("stage:merge_gate")], ["detail-link"])
+                self.assertEqual(order[order.index("stage:ai_verification") + 1:order.index("stage:merge_gate")], ["open-dashboard"])  # the stage's icon, then its detail
 
 
 class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
@@ -1927,7 +1927,7 @@ class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
     lanes served stale execution anchors keep their recorded time (a genuine 0s too), folded and open; and failing
     Merge Gate evidence (CI Rejected, Reviews Changes requested, Branch Conflicts) reflows whole, never clipped or
     scrolling sideways, dark and light, from 260px past 560px in the one layout; every scene's rail, all stages open,
-    never says Failed / Consensus Reject / Review rejection and shows one spinner per running unit."""
+    never says Failed / Consensus Reject / Review rejection and spins only in running units."""
 
     PANES = (260, 280, 320, 480, 559, 560, 561)
     SWEEP = ("",) + tuple(f"verify-{n}" for n in ("pending", "running", "pass", "disagreement", "failure", "missing", "plain", "fastpath", "blocked", "stale", "legacy", "local"))
@@ -1979,12 +1979,12 @@ class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):
                 host = r["rail"]
                 self.assertTrue(all(host["x"] - 0.5 <= c["box"]["x"] and c["box"]["r"] <= host["r"] + 0.5 for c in r["gate_cells"]), r["gate_cells"])
 
-    def test_no_retired_word_and_one_spinner_per_running_unit_in_every_scene(self):
+    def test_no_retired_word_and_spinners_only_in_running_units_in_every_scene(self):
         self.assertEqual(len(self.sweep), 2 * 3 * len(self.SWEEP))
         for r in self.sweep:
             with self.subTest(react=r["react"], scene=r["scene"], pane=r["pane"]):
                 self.assertEqual(r["banned"], [])
-                self.assertEqual([u for u in r["units"] if u[2] != (u[1] == "running")], [])
+                self.assertEqual([u for u in r["units"] if (u[2] > 0) != (u[1] == "running")], [])
                 self.assertEqual(r["more"], "View all in dashboard\u2197" if r["scene"] == "verify-local" else None)
         self.assertTrue(any(u[1] == "running" for r in self.sweep for u in r["units"]))
 

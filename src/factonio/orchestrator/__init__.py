@@ -77,6 +77,7 @@ from ..harness import (
     run_mechanical_verify_local,
 )
 from ..metrics import capture_metrics_snapshot, merged_prs_from_trail, thread_cards, workstream_modes_from_trail
+from ..projections.workstreams import needs_you_total as needs_you_total  # seam: the pause owner actions' count
 from ..foundation.store_kanban import (
     auto_subscribe_task,
     find_idempotent_task,
@@ -138,7 +139,9 @@ from .common import (
 from .contracts import IMPL_PREFLIGHT_COMMANDS, FormalContractEntry
 from .design import spawn_design_card
 from .guards import workstream_closure_status
-from .panel import evaluate_verification_panel, workstream_status
+from .panel import detail_pause_fields, evaluate_verification_panel, listed_paused, pause_fields, workstream_status
+from .pause_actions import pause_workstream
+from .pause_resume import resume_workstream
 from .mechanical_verify import run_mechanical_verify
 from .start import RECALL_SECTION_MAX_CHARS, start_workstream
 from .verify import spawn_verification_pair
@@ -151,10 +154,15 @@ __all__ = [
     "FormalContractEntry",
     "IMPL_PREFLIGHT_COMMANDS",
     "RECALL_SECTION_MAX_CHARS",
+    "detail_pause_fields",
     "evaluate_verification_panel",
+    "listed_paused",
     "local_only_delivery_section",
     "logger",
     "mode_contract_section",
+    "pause_fields",
+    "pause_workstream",
+    "resume_workstream",
     "run_mechanical_verification",
     "run_mechanical_verify",
     "spawn_design_card",

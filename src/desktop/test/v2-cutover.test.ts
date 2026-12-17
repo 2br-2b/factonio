@@ -19,7 +19,7 @@ const RETIRED_READ_RES: readonly RegExp[] = [
 /** Every route literal production code may name; `method` (named on the same line) pins a route whose GET is retired. */
 const ALLOWED: readonly { re: RegExp; method?: string }[] = [
   { re: /^\/status$/ }, { re: /^\/v2(?:\/|$)/ }, { re: /^\/workstreams\/\{\}\/report$/ },
-  { re: /^\/workstreams\/\{\}\/(?:archive|done)$/ }, { re: /^\/repos\/\{\}\/harness\/audit$/ },
+  { re: /^\/workstreams\/\{\}\/(?:archive|done|pause|resume)$/ }, { re: /^\/repos\/\{\}\/harness\/audit$/ },
   // GET /repos/{slug} is a retired read; only the owner PATCH may name it.
   { re: /^\/repos\/\{\}$/, method: 'PATCH' },
   // Host navigation targets, never requested from the Factonio backend.
@@ -64,7 +64,7 @@ describe('v1 read-route cutover', () => {
   test('every retired v1 read route is recognised; the /v2, status, report and owner write routes are not', () => {
     const retired = ['/cards', '/cards?workstream=x', '/workstreams', '/workstreams?limit=5', '/trail', '/trail/audit', '/trail/${id}', '/metrics', '/metrics/history', '/models', '/repos', '/repos/${seg(slug)}', '/doctor']
     expect(retired.filter(p => !isRetiredRead(routeOf(p)))).toEqual([])
-    const kept = ['/status', '/v2/inbox', '/v2/workstreams', '/v2/trail', '/v2/trail/decisions', '/v2/refresh', '/v2/repos/${s}', '/workstreams/${ws}/report', '/workstreams/${ws}/archive', '/workstreams/${ws}/done', '/repos/${s}/harness/audit']
+    const kept = ['/status', '/v2/inbox', '/v2/workstreams', '/v2/trail', '/v2/trail/decisions', '/v2/refresh', '/v2/repos/${s}', '/workstreams/${ws}/report', '/workstreams/${ws}/archive', '/workstreams/${ws}/done', '/workstreams/${ws}/pause', '/workstreams/${ws}/resume', '/repos/${s}/harness/audit']
     expect(kept.filter(p => isRetiredRead(routeOf(p)))).toEqual([])
   })
 

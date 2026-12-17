@@ -198,7 +198,9 @@ Deferring `pass` (completion `metadata`):
     {"kind": "forge_checks", "criterion": "Forge CI at the PR head: at least one check concludes SUCCESS and none failed or pending"}
   ],
   "disclosed_limits": [],
-  "findings": []
+  "findings": [],
+  "coverage": {"checked": ["4 prose verification scenarios and the acceptance commands on the head"], "unchecked": []},
+  "prior_findings": []
 }
 ```
 
@@ -222,7 +224,12 @@ Deferral-only `inconclusive` (completion `metadata`):
   "disclosed_limits": [
     "undeclared Merge Gate criterion: forge CI at the PR head needs a published Change; declare it under ### Merge Gate criteria and re-verify."
   ],
-  "findings": []
+  "findings": [
+    {"rule": "forge CI at the PR head passes", "kind": "verification", "severity": "non-blocking",
+     "input": "the unpublished local branch", "observed": "no forge CI run exists before publication", "expected": "a CI result on the PR head"}
+  ],
+  "coverage": {"checked": ["4 prose verification scenarios and the acceptance commands on the head"], "unchecked": ["forge CI at the PR head"]},
+  "prior_findings": []
 }
 ```
 
@@ -248,9 +255,22 @@ The aggregate deferral the land gate enforces is recorded, and the named check i
   "disclosed_limits": [
     "named forge check: The ci.yml workflow on the PR head concludes success - aggregate forge_checks only; named-check enforcement belongs to branch protection"
   ],
-  "findings": []
+  "findings": [
+    {"rule": "the named CI workflow succeeds on the PR head", "kind": "verification", "severity": "non-blocking",
+     "input": "the unpublished local branch", "observed": "no forge CI run exists before publication", "expected": "that workflow concludes success"}
+  ],
+  "coverage": {"checked": ["4 prose verification scenarios and the acceptance commands on the head"], "unchecked": ["the named CI workflow"]},
+  "prior_findings": []
 }
 ```
+
+## Finding kinds
+
+- `code`: the Change breaks a promised rule (it needs a Build fix).
+- `scenario`: a scenario cannot run as written, or its expectation fails identically on base and head (`pre-existing-scenario-mismatch`).
+- `verification`: the environment, Harness or credentials, or a measurement taken on a loaded host, kept the check from proving anything (`verified-unreachable`).
+
+Every finding states `input`, `observed` and `expected` as observable symptoms only, never scenario text or file names. Unchecked areas go in `coverage.unchecked`, never in `findings`.
 
 ## Full metadata example
 
@@ -268,7 +288,14 @@ The aggregate deferral the land gate enforces is recorded, and the named check i
     "verified-unreachable: payment webhook scenario — `curl -X POST .../webhook` -> 401 (STRIPE_TEST_KEY unavailable in worker environment).",
     "pre-existing-scenario-mismatch: clean stdout on format — `ktlint --stdin -F < Foo.kt` -> base: INFO log lines on stdout; head: INFO log lines on stdout."
   ],
-  "findings": []
+  "findings": [
+    {"rule": "payment webhooks are accepted", "kind": "verification", "severity": "non-blocking",
+     "input": "POST .../webhook", "observed": "401: STRIPE_TEST_KEY unavailable in the worker", "expected": "the webhook is processed"},
+    {"rule": "formatting prints a clean stdout", "kind": "scenario", "severity": "non-blocking",
+     "input": "ktlint --stdin -F < Foo.kt", "observed": "INFO log lines on stdout, identically on base and head", "expected": "no output on stdout"}
+  ],
+  "coverage": {"checked": ["3 prose verification scenarios"], "unchecked": ["payment webhook scenario"]},
+  "prior_findings": []
 }
 ```
 

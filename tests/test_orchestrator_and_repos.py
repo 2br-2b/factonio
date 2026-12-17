@@ -41,7 +41,7 @@ class TestOrchestratorAndRepos(unittest.TestCase):
         from factonio.config.config import get_repo
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             (home / "dev" / "sample" / ".git").mkdir(parents=True)
             add_repo("acme/sample", local_path=str(home / "dev" / "sample"), clone=False, inspect_remote=False)
             for spec in ("acme-sample", " ACME/sample ", "https://github.com/acme/sample", "acme/sample.git",
@@ -58,7 +58,7 @@ class TestOrchestratorAndRepos(unittest.TestCase):
         from factonio.orchestrator import spawn_build_card, spawn_verification_pair, start_workstream
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             local_repo = home / "dev" / "sample"
             local_repo.mkdir(parents=True)
             (local_repo / ".git").mkdir()
@@ -156,7 +156,7 @@ class TestOrchestratorAndRepos(unittest.TestCase):
         from factonio.orchestrator import spawn_build_card, spawn_design_card, start_workstream
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             local_repo = home / "dev" / "eff"
             (local_repo / ".git").mkdir(parents=True)
             add_repo("acme/eff", local_path=str(local_repo), clone=False, inspect_remote=False)
@@ -199,7 +199,7 @@ class TestOrchestratorAndRepos(unittest.TestCase):
         )
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             local_repo = home / "dev" / "uiapp"
             local_repo.mkdir(parents=True)
             (local_repo / ".git").mkdir()
@@ -405,7 +405,7 @@ class TestAcceptanceIsolation(unittest.TestCase):
         from hermes_cli.kanban_db_connect import connect_closing
         from factonio.orchestrator import acceptance_file_path, start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._repo(home)
             for kind in ("feature", "bug", "refactor", "perf"):
                 with self.subTest(kind=kind):
@@ -428,7 +428,7 @@ class TestAcceptanceIsolation(unittest.TestCase):
         from factonio.orchestrator import acceptance_file_path, spawn_verification_pair, spec_file_path
         from factonio.trail import query_decisions
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self._repo(home)
             subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q",
                             "--allow-empty", "-m", "init"], check=True)
@@ -464,7 +464,7 @@ class TestAcceptanceIsolation(unittest.TestCase):
         from factonio.orchestrator import acceptance_file_path, spawn_verification_pair, spec_file_path
         from factonio.trail import query_decisions
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._repo(home)
             workstream = "acme-acc-i4"
             path = acceptance_file_path(workstream)
@@ -510,7 +510,7 @@ class TestAcceptanceIsolation(unittest.TestCase):
     def test_acceptance_in_symlinked_run_dir_or_malformed_path_falls_back(self):
         from factonio.orchestrator import _has_acceptance_file, acceptance_file_path, run_data_dir
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             workstream = "acme-acc-i6"
             self.assertIsNone(_has_acceptance_file(workstream))
             run_dir = run_data_dir(workstream)
@@ -531,7 +531,7 @@ class TestAcceptanceIsolation(unittest.TestCase):
         from hermes_cli.kanban_db_connect import connect_closing
         from factonio.orchestrator import acceptance_file_path, spawn_build_card, spec_file_path
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._repo(home)
             workstream = "acme-acc-i5"
             acceptance_file_path(workstream).write_text("## Goals\n- x\n", encoding="utf-8")
@@ -589,7 +589,7 @@ class TestRepoUpdate(unittest.TestCase):
         from factonio.config.config import get_repo
         from factonio.repos import update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._register(home)
             res = update_repo("acme/sample", merge_policy=" ASK ", max_retries=5)
             self.assertTrue(res["ok"])
@@ -612,7 +612,7 @@ class TestRepoUpdate(unittest.TestCase):
     def test_update_repo_validation_is_strict_and_atomic(self):
         from factonio.repos import RepoNotFoundError, update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._register(home)
             before = self._store(home)
 
@@ -654,7 +654,7 @@ class TestRepoUpdate(unittest.TestCase):
         from factonio.config.config import resolve_design_provider, save_settings
         from factonio.repos import update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._register(home)
             save_settings({"design_provider": "off", "design_approval": "auto"})
             update_repo("acme/sample", design_provider="hermes", design_approval="ask")
@@ -675,7 +675,7 @@ class TestRepoUpdate(unittest.TestCase):
         from factonio.config.config import get_repo, list_repos, resolve_design_provider, resolve_phase_model
         from factonio.repos import update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             (home / "config.yaml").write_text(_CONFIG_REPO_YAML, encoding="utf-8")
             self.assertFalse((home / "plugin-data" / "factonio" / "repos.json").exists())
             original = list_repos()["acme-legacy"]
@@ -702,7 +702,7 @@ class TestRepoUpdate(unittest.TestCase):
     def test_list_repos_returns_deep_copies(self):
         from factonio.config.config import list_repos
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             (home / "config.yaml").write_text(_CONFIG_REPO_YAML, encoding="utf-8")
             first = list_repos()
             first["acme-legacy"]["required_checks"].append("mutated")
@@ -715,7 +715,7 @@ class TestRepoUpdate(unittest.TestCase):
         from factonio.config.config import list_repos, save_settings
         from factonio.repos import update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._register(home)
             update_repo(
                 "acme/sample",
@@ -754,7 +754,7 @@ class TestRepoUpdate(unittest.TestCase):
             self.assertEqual(r["design_approval"], "ask")
 
     def test_add_repo_uses_shared_validators(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             for kwargs in (
                 {"merge_policy": "always"},
                 {"max_retries": 0},
@@ -806,7 +806,7 @@ class TestRepoStoreConcurrency(unittest.TestCase):
         from factonio.config import config as cfg
         from factonio.repos import update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._register(home, "acme/sample")
             self._register(home, "acme/other")
 
@@ -866,7 +866,7 @@ class TestRepoStoreConcurrency(unittest.TestCase):
 
         trials = 8
         for trial in range(trials):
-            with self.subTest(trial=trial), isolated_hermes_home() as home:
+            with self.subTest(trial=trial), isolated_hermes_home(stores=True) as home:
                 self._register(home, "acme/sample")
                 barrier = ctx.Barrier(2)
                 queue = ctx.Queue()
@@ -896,7 +896,7 @@ class TestRepoStoreConcurrency(unittest.TestCase):
     def test_save_repos_store_uses_unique_temp_and_cleans_up_on_failure(self):
         from factonio.config import config as cfg
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._register(home, "acme/sample")
             before = self._store_path(home).read_text(encoding="utf-8")
             with mock.patch.object(cfg.os, "replace", side_effect=OSError("boom")):
@@ -918,7 +918,7 @@ class TestDesignProviderResolution(unittest.TestCase):
     def test_detect_ignores_credential_store_and_oauth_env(self):
         from factonio.config.config import detect_claude_design_support
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._vendor_creds(home)
             env = {"HOME": str(home), "CLAUDE_CODE_OAUTH_TOKEN": "tok"}
             with mock.patch.dict(os.environ, env), mock.patch("shutil.which", return_value=None):
@@ -930,7 +930,7 @@ class TestDesignProviderResolution(unittest.TestCase):
     def test_default_and_legacy_auto_resolve_to_hermes_without_probing(self):
         from factonio.config.config import resolve_design_provider, save_settings
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._vendor_creds(home)
             with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "tok"}), \
                     mock.patch("shutil.which", return_value="/opt/bin/claude") as which:
@@ -949,7 +949,7 @@ class TestDesignProviderResolution(unittest.TestCase):
         from factonio.config.config import resolve_design_provider
         from factonio.repos import add_repo, update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             local = home / "dev" / "sample"
             (local / ".git").mkdir(parents=True)
             add_repo("acme/sample", local_path=str(local), clone=False, inspect_remote=False)
@@ -968,7 +968,7 @@ class TestDesignProviderResolution(unittest.TestCase):
     def test_claude_design_probes_only_the_cli(self):
         from factonio.config.config import resolve_design_provider
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             for configured in ("hermes", "off"):
                 with mock.patch("factonio.config.config.detect_claude_design_support") as probe:
                     resolve_design_provider(override=configured)
@@ -1055,7 +1055,7 @@ class TestCardRuntimeWrapperInstructions(unittest.TestCase):
         from factonio.orchestrator import _format_harness_section, _format_impl_verification_contract
 
         hooks = [{"name": "unit", "kind": "static_check", "command": "true"}]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             sections = {}
             for name, runtime in (("absent", None), ("host", {"runner": "host"}), ("mise", MISE_RUNTIME),
                                   ("devcontainer", DEVCONTAINER_RUNTIME)):
@@ -1084,7 +1084,7 @@ class TestCardRuntimeWrapperInstructions(unittest.TestCase):
             with self.subTest(manifest=manifest):
                 self.assertEqual(contract_setup_lines(manifest), [])
         hooks = [{"name": "unit", "kind": "static_check", "command": "true"}]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             steps = [{"cwd": ".", "argv": ["npm", "ci"]}]
             repo = _write_harness(home / "s", {"schema_version": 3, "hooks": hooks, "setup_steps": steps})
             impl = _format_impl_verification_contract(repo)

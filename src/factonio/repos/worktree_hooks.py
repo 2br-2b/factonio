@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from ..config.config import list_repos
-from ..foundation.store_kanban import open_kanban_ro, resolve_kanban_db_path, select_list, table_columns
+from ..foundation.store_kanban import current_board, open_kanban_ro, resolve_kanban_db_path, select_list, table_columns
 from ..foundation.vocabulary import WORKER_PROFILE
 from ..verification.panel import classify_phase
 from .forge import entry_checkout
@@ -34,22 +34,13 @@ _TASK_COLUMNS = ("id", "title", "status", "assignee", "skills", "workspace_path"
 _DEFERRED: set[tuple[str, str, str]] = set()  # (task id, board, pinned db) whose `atexit` release is registered
 
 
-def _current_board() -> str:
-    try:
-        from hermes_cli.kanban_db import get_current_board
-
-        return str(get_current_board())
-    except Exception:  # Hermes absent or older: its documented default board
-        return "default"
-
-
 def _resolve_hook_board(board: Any) -> tuple[Optional[str], Optional[Path]]:
     """``(board, pinned kanban.db)`` for a hook payload. Hermes fires hooks with ``board=get_current_board()``, and
     outside a worker that explicit slug outranks a ``HERMES_KANBAN_DB`` / ``HERMES_KANBAN_WORKSPACES_ROOT`` pin in
     Hermes's resolvers; the current board *is* the pinned one, so it resolves to ``(None, pin)``."""
     slug = board if isinstance(board, str) and board else None
     pinned = os.environ.get("HERMES_KANBAN_DB", "").strip()
-    if pinned and (slug is None or slug == _current_board()):
+    if pinned and (slug is None or slug == current_board()):
         return None, Path(pinned).expanduser()
     return slug, None
 

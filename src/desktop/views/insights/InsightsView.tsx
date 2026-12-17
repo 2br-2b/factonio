@@ -1,15 +1,19 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
-import type { ChangeEvent } from 'react'
+import type { ChangeEvent, ReactNode } from 'react'
 import { useStatusQuery, useV2Query } from '../../api/live'
 import { INSIGHT_RANGES, navigatePage, pageHref, useRoute } from '../../api/routes'
 import { useState } from '../../api/runtime'
 import { getInsights, getRepos, hasCapability, v2Key } from '../../api/v2'
+import type { InsightsQuery } from '../../api/v2'
 import { CapabilityGate } from '../../components/Capability'
 import { ScreenState } from '../../components/ScreenState'
 import { Seg } from '../../components/Seg'
 import { SPARK, fmtDur, sparkPath, sparkPoints } from '../../pure/formatters'
 import type { InsightsBucket, InsightsPhaseDuration, InsightsResponse, InsightsTile, ReposResponse, StatusResponse } from '../../types/api.generated'
 import { NavLink } from '../rail/NavLink'
+import { Performance } from './Performance'
+import type { PerfFilters } from './Performance'
+import { performanceOf } from './perf'
 import { bucketCell, bucketSeries, seriesDomain, tileDelta, tileFraction, tilePrevious, tileValue } from './tiles'
 
 export type InsightRange = (typeof INSIGHT_RANGES)[number]
@@ -17,8 +21,10 @@ export type InsightRange = (typeof INSIGHT_RANGES)[number]
 export const DEFAULT_RANGE: InsightRange = '30d'
 
 const RANGE_OPTIONS: readonly { value: InsightRange; label: string }[] = [
-  { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }, { value: 'all', label: 'All time' },
+  { value: '24h', label: '24 hours' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }, { value: 'all', label: 'All time' },
 ]
+/** An older backend (no `v2_insights_performance`) serves only the daily ranges. */
+const LEGACY_OPTIONS = RANGE_OPTIONS.filter(o => o.value !== '24h')
 
 const rangeLabel = (r: InsightRange) => RANGE_OPTIONS.find(o => o.value === r)?.label ?? r
 
@@ -30,6 +36,40 @@ function useScope() {
   const scope: Scope = { range: route.range ?? DEFAULT_RANGE, repo: (route.repo ?? '').trim() }
   const apply = (next: Scope) => navigatePage({ tab: 'insights', range: next.range, repo: next.repo })
   return [scope, apply] as const
+}
+
+const ALL: PerfFilters = { phase: '', route: '' }
+
+/** The hourly view of `day`, opened from the `origin` window with its worker `filters` (restored by Back). */
+interface Zoom { readonly day: string; readonly origin: Scope; readonly filters: PerfFilters }
+
+const sameScope = (a: Scope, b: Scope) => a.range === b.range && a.repo === b.repo
+
+/** The worker filters (kept per repository) and the hourly zoom (kept per window). A scope move (control, link or
+ * history) drops them instead of hiding them, so returning to the old scope never revives them; only Back restores. */
+function usePerfState(scope: Scope, apply: (next: Scope) => void) {
+  const [kept, setKept] = useState<{ readonly repo: string; readonly filters: PerfFilters }>({ repo: scope.repo, filters: ALL })
+  const [zoom, setZoom] = useState<Zoom | null>(null)
+  if (kept.repo !== scope.repo) setKept({ repo: scope.repo, filters: ALL })
+  if (zoom !== null && !sameScope(zoom.origin, scope)) setZoom(null)
+  const filters = kept.repo === scope.repo ? kept.filters : ALL
+  const z = zoom !== null && sameScope(zoom.origin, scope) ? zoom : null
+  return {
+    filters, zoom: z,
+    setFilters: (next: PerfFilters) => setKept({ repo: scope.repo, filters: next }),
+    zoomTo: (day: string) => setZoom({ day, origin: scope, filters }),
+    back: () => { if (z !== null) setKept({ repo: scope.repo, filters: z.filters }); setZoom(null) },
+    /** A shared range / repository choice, even the zoom origin's own range, leaves the hourly view. */
+    navigate: (next: Scope) => { setZoom(null); apply(next) },
+  }
+}
+type PerfState = ReturnType<typeof usePerfState>
+
+/** The one Insights request of a scope: `performance=1` (with the zoom and worker filters) only when advertised. */
+function insightsQuery(scope: Scope, perf: PerfState | null): InsightsQuery {
+  const day = perf?.zoom?.day
+  const base: InsightsQuery = day === undefined ? { range: scope.range, repo: scope.repo } : { range: '24h', repo: scope.repo, day }
+  return perf === null ? base : { ...base, performance: '1', phase: perf.filters.phase, route: perf.filters.route }
 }
 
 /** The one pointer to where model routing is configured (Insights only measures it). */
@@ -108,10 +148,10 @@ function PhaseTable({ rows }: { rows: readonly InsightsPhaseDuration[] }) {
   </table>
 }
 
-function InsightsContent({ data, range }: { data: InsightsResponse; range: InsightRange }) {
+function InsightsContent({ data, period, perf }: { data: InsightsResponse; period: string; perf: ReactNode }) {
   const [table, setTable] = useState(false)
   return [
-    data.tiles.some(t => t.previous !== null) ? <div key="cmp" className="fc2-help" data-field="comparison">{`Each change is against the previous ${rangeLabel(range)}.`}</div> : null,
+    data.tiles.some(t => t.previous !== null) ? <div key="cmp" className="fc2-help" data-field="comparison">{`Each change is against the previous ${period}.`}</div> : null,
     <div key="tiles" className="fc2-ins-tiles">
       {data.tiles.map(t => <Tile key={t.key} tile={t} buckets={data.buckets} />)}
     </div>,
@@ -121,9 +161,10 @@ function InsightsContent({ data, range }: { data: InsightsResponse; range: Insig
       </button>
       <div key="t" id="fc2-ins-buckets" hidden={!table}>{table ? <BucketTable data={data} /> : null}</div>
     </div>,
+    perf,
     <div key="ph" className="fc2-ins-sec">
       <h3 key="h" className="fc2-ins-h">{'Phase durations'}</h3>
-      {data.phase_durations.length === 0 ? <p key="e" className="fc2-help">{'No phase durations in this range yet.'}</p> : <PhaseTable key="t" rows={data.phase_durations} />}
+      {data.phase_durations.length === 0 ? <p key="e" className="fc2-help">{'No phase durations in this range yet.'}</p> : <div key="t"><PhaseTable rows={data.phase_durations} /></div>}
     </div>,
   ]
 }
@@ -136,11 +177,54 @@ function RepoSelect({ value, repos, onChange }: { value: string; repos: readonly
   </select>
 }
 
+/** The Performance section of a served response, or null when it has none (legacy Insights stays as it is). */
+function PerfSection({ data, state, scope }: { data: InsightsResponse; state: PerfState | null; scope: Scope }) {
+  const perf = state === null ? null : performanceOf(data)
+  if (state === null || perf === null || data.buckets.length === 0) return null
+  const zoom = state.zoom
+  return <Performance scope={JSON.stringify(insightsQuery(scope, state))} perf={perf} buckets={data.buckets} nowMs={data.generated_ms}
+    filters={state.filters} onFilters={state.setFilters} onZoom={zoom === null && scope.range !== '24h' ? state.zoomTo : null}
+    day={zoom === null ? null : zoom.day} />
+}
+
+function scopeTitle(scope: Scope, zoom: Zoom | null): string {
+  const window = zoom !== null ? `${zoom.day} · hourly` : scope.range === 'all' ? 'All time' : `Last ${rangeLabel(scope.range)}`
+  return `${window} · ${scope.repo || 'All repositories'}`
+}
+
+/** Back from the hourly view, drawn from the saved zoom so loading, failed, empty or performance-less replies keep it. */
+function ZoomBack({ zoom, onBack }: { zoom: Zoom | null; onBack: () => void }) {
+  if (zoom === null) return null
+  return <button type="button" className="fc2-btn fc2-btn--sm" data-action="zoom-back" onClick={onBack}>{`← Back to ${rangeLabel(zoom.origin.range)}`}</button>
+}
+
+function Retry({ query }: { query: { readonly isError: boolean; readonly data: unknown; readonly refetch?: () => Promise<unknown> } }) {
+  const refetch = query.refetch
+  if (!query.isError || query.data !== undefined || typeof refetch !== 'function') return null
+  return <button type="button" className="fc2-btn fc2-btn--sm" data-action="retry" onClick={() => { refetch().catch(() => undefined) }}>{'Retry'}</button>
+}
+
+/** The route scope as this backend serves it: an older one has no 24 hours, so a deep link to it shows the default. */
+function useServedScope(status: StatusResponse) {
+  const [route, apply] = useScope()
+  const capable = hasCapability(status, 'v2_insights_performance')
+  const unsupported = !capable && route.range === '24h'
+  const scope: Scope = unsupported ? { ...route, range: DEFAULT_RANGE } : route
+  return { scope, apply, capable, unsupported }
+}
+
+const UNSUPPORTED_NOTE = `24 hours needs a newer Factonio backend; showing the last ${rangeLabel(DEFAULT_RANGE)}.`
+const LEGACY_NOTE = "This Factonio backend doesn't provide performance metrics yet; update it to see Performance."
+
 function InsightsSurface({ ctx, status }: { ctx: PluginContext; status: StatusResponse }) {
-  const [scope, apply] = useScope()
-  const query = { range: scope.range, repo: scope.repo }
+  const { scope, apply, capable, unsupported } = useServedScope(status)
+  const state = usePerfState(scope, apply)
+  const perf = capable ? state : null
+  const query = insightsQuery(scope, perf)
   const insights = useV2Query<InsightsResponse>(ctx, { queryKey: v2Key('insights', query), queryFn: () => getInsights(ctx, query) })
   const repos = useV2Query<ReposResponse>(ctx, { queryKey: v2Key('repos'), queryFn: () => getRepos(ctx), enabled: hasCapability(status, 'v2_repos') })
+  const zoom = perf === null ? null : perf.zoom
+  const period = zoom === null ? rangeLabel(scope.range) : 'day'
   return <div className="fc2-ins">
     <header key="h" className="fc2-ins-head">
       <h2 key="t" className="fc2-ins-title">{'Insights'}</h2>
@@ -149,18 +233,22 @@ function InsightsSurface({ ctx, status }: { ctx: PluginContext; status: StatusRe
     {hasCapability(status, 'v2_policy') ? <PolicyLink key="r" /> : null}
     <section key="s" className="fc2-ins-scope" aria-labelledby="fc2-ins-scope-h">
       <div key="head" className="fc2-ins-scope-head">
-        <h3 key="h" id="fc2-ins-scope-h" className="fc2-ins-h">{`${scope.range === 'all' ? 'All time' : `Last ${rangeLabel(scope.range)}`} · ${scope.repo || 'All repositories'}`}</h3>
-        <Seg key="r" label="Range" options={RANGE_OPTIONS} value={scope.range} onChange={v => apply({ ...scope, range: v as InsightRange })} />
-        <RepoSelect key="p" value={scope.repo} repos={(repos.query.data?.repos ?? []).map(r => r.slug)} onChange={repo => apply({ ...scope, repo })} />
+        <h3 key="h" id="fc2-ins-scope-h" className="fc2-ins-h">{scopeTitle(scope, zoom)}</h3>
+        <Seg key="r" label="Range" options={capable ? RANGE_OPTIONS : LEGACY_OPTIONS} value={scope.range} onChange={v => state.navigate({ ...scope, range: v as InsightRange })} />
+        <RepoSelect key="p" value={scope.repo} repos={(repos.query.data?.repos ?? []).map(r => r.slug)} onChange={repo => state.navigate({ ...scope, repo })} />
       </div>
+      {capable ? null : <p key="l" className="fc2-note" role="status" data-field="perf-note">{LEGACY_NOTE}</p>}
+      {unsupported ? <p key="n" className="fc2-note" role="status" data-field="range-note">{UNSUPPORTED_NOTE}</p> : null}
+      <ZoomBack key="z" zoom={zoom} onBack={state.back} />
       <ScreenState key="c" query={insights.query} paused={insights.paused} isEmpty={(d: InsightsResponse) => d.tiles.length === 0} empty="No factory activity in this range yet.">
-        {(data: InsightsResponse) => <InsightsContent data={data} range={scope.range} />}
+        {(data: InsightsResponse) => <InsightsContent data={data} period={period} perf={<PerfSection key="perf" data={data} state={perf} scope={scope} />} />}
       </ScreenState>
+      <Retry key="x" query={insights.query} />
     </section>
   </div>
 }
 
-/** Insights (`GET /v2/insights`): five served KPI tiles with per-period sparklines. */
+/** Insights (`GET /v2/insights`): five served KPI tiles with per-period sparklines, then Performance when served. */
 export function InsightsView({ ctx }: { ctx: PluginContext }) {
   const { status } = useStatusQuery(ctx)
   return <CapabilityGate status={status} requires={['v2_insights']} surface="Insights">

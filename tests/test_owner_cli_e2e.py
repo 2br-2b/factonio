@@ -1,5 +1,5 @@
 """Real `hermes factonio` CLI subprocesses on the owner-only surfaces (`harness approve`, `cache prune`,
-`specialists set|remove`).
+`specialists set|remove`, `pause`, `resume`).
 
 The worker-context refusal controls always run, Kanban workers included (the worker-ancestor ones need Linux
 `/proc`). The owner-context flows (register ->
@@ -176,7 +176,7 @@ class TestWorkerContextRefusal(unittest.TestCase):
     def _assert_refused(self, h: _Hermes, run: Any, name: str) -> None:
         before = (_tree(h.data), _tree(h.repo), h.approvals())
         for argv in (("harness", "approve", h.slug), ("cache", "prune", "--deps", "--orphans", "--work",
-                                                       "--tool-caches")):
+                                                       "--tool-caches"), ("pause", "acme-ws"), ("resume", "acme-ws")):
             code, res = run(*argv)
             self.assertEqual((code, res["ok"]), (1, False), (name, argv, res))
             self.assertIn("owner-only", res["error"], (name, argv))
@@ -272,6 +272,7 @@ class TestOwnerContextCli(unittest.TestCase):
 
     def test_done_marks_a_between_units_workstream_done_once(self) -> None:
         from factonio import trail
+        from factonio.trail.store import bootstrap_store
         from hermes_cli.kanban_db_connect import connect_closing
 
         with _hermes() as h:
@@ -283,6 +284,7 @@ class TestOwnerContextCli(unittest.TestCase):
                              (json.dumps({"pr_number": 5, "repo": "acme/svc"}),))
                 conn.commit()
             db = h.data / "trail.db"
+            bootstrap_store(db)  # the Trail this Workstream's start created; Workstream writers never create it
             trail.log_decision("land_change", workstream="acme-svc-ws", repo_slug="acme/svc", phase="merge",
                                evidence={"change_id": 5}, result="merged", db_path=db)
             code, res = h.run("done", "acme-svc-ws", "--why", "No more units planned")
@@ -366,6 +368,34 @@ class TestOwnerContextCli(unittest.TestCase):
             snapshots = [n for n in os.listdir(root / "deps") if len(n) == 64] if (root / "deps").is_dir() else []
             self.assertEqual(snapshots, [])
             self.assertEqual(sealed["status"] == "miss_sealed", any(kind == "deps" for kind, _ in removed))
+
+
+    def test_pause_holds_and_resume_releases_once_across_processes(self) -> None:
+        with _hermes() as h:
+            seed = ("from hermes_cli import kanban_db as kb\n"
+                    "from hermes_cli.kanban_db_connect import connect_closing\n"
+                    "from factonio import trail\n"  # as `start` does: create the Trail, its entry precedes the Card
+                    "from factonio.trail.store import bootstrap_store\n"
+                    "bootstrap_store()\n"
+                    "trail.log_decision('start_workstream', workstream='acme-ws', phase='build', result='spawned')\n"
+                    "with connect_closing() as c:\n"
+                    "    print(kb.create_task(c, title='[build] q', assignee='factonio', tenant='acme-ws',"
+                    " skills=['factonio:build']))\n")
+            card = subprocess.run([sys.executable, "-c", seed], env=h.env(), capture_output=True, text=True,
+                                  timeout=CLI_TIMEOUT, check=True).stdout.strip()
+            code, paused = h.run("pause", "acme-ws", "--why", "owner check")
+            self.assertEqual((code, paused["paused"], paused["held"]), (0, True, [card]), paused)
+            code, again = h.run("pause", "acme-ws")
+            self.assertEqual((code, again["already_paused"], again["decision_id"]), (0, True, paused["decision_id"]))
+            code, status = h.run("status", "--workstream", "acme-ws")
+            self.assertEqual((code, status["paused"], status["pause"]["held"]), (0, True, [card]), status)
+            code, resumed = h.run("resume", "acme-ws")
+            self.assertEqual((code, resumed["paused"], resumed["already_resumed"]), (0, False, False), resumed)
+            code, repeat = h.run("resume", "acme-ws")
+            self.assertEqual((code, repeat["already_resumed"], repeat["decision_id"]),
+                             (0, True, resumed["decision_id"]))
+            code, status = h.run("status", "--workstream", "acme-ws")
+            self.assertEqual((code, status["paused"]), (0, False), status)
 
 
 if __name__ == "__main__":

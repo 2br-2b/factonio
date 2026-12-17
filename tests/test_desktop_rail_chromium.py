@@ -2,7 +2,8 @@
 sticks right under the dynamically sized top bar while the pane scrolls, is capped at half the pane with every action
 still reachable inside it, and `Show unit` lands below the whole pinned area, at a narrow and a wide pane. Real key
 presses: Escape closes an open stage's detail from its row or its detail, and a control Tab focuses inside the capped
-stack stays in its visible box through a re-render, under both renderers."""
+stack stays in its visible box through a re-render, under both renderers. A live Define row is one line; its model shows
+once the step is opened."""
 
 from __future__ import annotations
 
@@ -142,6 +143,57 @@ class TestCappedStackFocusInChromium(unittest.TestCase):
                 self.assertGreater(rows[-1]["scroll"], 0)  # the stack really scrolled inside itself
                 hidden = [r["label"] for r in rows if not (r["inside"] and r["box"]["top"] >= r["needs"]["top"] - 0.5 and r["box"]["bottom"] <= r["needs"]["bottom"] + 0.5)]
                 self.assertEqual(hidden, [])
+
+
+# `?scene=cards`' Workstream with Define running (served model metadata) and Design queued: its closed rows' boxes, the
+# model text on the Define row, the visible spinners, then the opened Define detail's models.
+FRAMING_WS = "omnim-ai-factonio-assisted-evidence-drafting"
+FRAMING_ROW_JS = r"""(async ws => {
+  const box = el => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height }; };
+  const shown = el => el.getClientRects().length > 0;
+  const sec = document.querySelector(`.fc2-rws[data-ws="${ws}"]`);
+  const row = phase => sec.querySelector(`.fc2-sp--framing [data-action="framing-step"][data-stage="${phase}"]`);
+  const define = row('define');
+  const closed = { expanded: define.getAttribute('aria-expanded'), define: box(define), design: box(row('design')),
+    parts: ['.fc2-sp-name', '.fc2-sp-word', '.fc2-sp-time'].map(s => box(define.querySelector(s))),
+    models: define.querySelectorAll('[data-chip="vendor"], .fc2-ln-model').length, text: define.textContent,
+    spinners: [...sec.querySelectorAll('[data-glyph="spinner"]')].filter(shown).length };
+  define.click();
+  await new Promise(r => setTimeout(r, 300));
+  const peek = sec.querySelector('[aria-label="Define detail"]');
+  return { closed, opened: { expanded: row('define').getAttribute('aria-expanded'),
+    models: peek === null ? null : [...peek.querySelectorAll('.fc2-ln-model')].filter(shown).map(e => e.textContent) } };
+})"""
+
+
+class TestLiveFramingRowInChromium(unittest.TestCase):
+    """A live Define row is one line (glyph, name, state word, clock); its model shows only once the step is opened."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        def run(mod: Any, page: Any, base: str) -> dict[Any, Any]:
+            out = {}
+            for pane in (260, 320):
+                page.goto(f"{base}/__harness/sidebar.html?scene=cards&pane={pane}")
+                out[pane] = page.evaluate(f"{FRAMING_ROW_JS}({FRAMING_WS!r})")
+            return out
+
+        cls.rows = _probe("real", run)
+
+    def test_a_closed_running_define_row_is_one_line_without_its_model(self):
+        for pane, r in self.rows.items():
+            with self.subTest(pane=pane):
+                c = r["closed"]
+                self.assertEqual((c["expanded"], c["models"], c["spinners"]), ("false", 0, 1))
+                self.assertNotIn("claude-opus-5-5", c["text"])
+                self.assertEqual(c["define"]["height"], c["design"]["height"])  # one row height, as the queued Design
+                self.assertLessEqual(c["define"]["height"], 28)
+                self.assertEqual({(p["top"], p["height"]) for p in c["parts"]}, {(c["parts"][0]["top"], 20)})  # one 20px line
+
+    def test_opening_define_shows_its_cards_models(self):
+        for pane, r in self.rows.items():
+            with self.subTest(pane=pane):
+                self.assertEqual(r["opened"], {"expanded": "true", "models": ["gpt-6.1", "claude-opus-5-5"]})
 
 
 if __name__ == "__main__":

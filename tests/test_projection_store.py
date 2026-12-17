@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -147,6 +148,16 @@ class TestCodec(unittest.TestCase):
             with self.subTest(raw=bad), self.assertRaises(codec.EntryError):
                 codec.decode_value(bad)
         self.assertEqual(codec.decode_value(b'{"d":[["z",{"t":[]}],["a",{"s":[]}]]}'), {"z": (), "a": frozenset()})
+
+    def test_duplicate_keys_raise_the_codec_error(self):
+        entry = codec.encode_entry(HEADER, codec.Entry(("k",), 1, None, {"a": 1}))
+        body = b'[[{"t":["k"]},1,null],0,{"a":1,"a":2}]'
+        dup = entry[: entry.index(b'"sha256":"') + 10] + hashlib.sha256(body).hexdigest().encode() + b'","entry":' + body + b"}"
+        for decode in (lambda: codec.decode_value(b'{"d":[["a",1],["a",2]]}'), lambda: codec.decode_entry(HEADER, dup)):
+            with self.subTest(decode=decode):
+                with self.assertRaises(codec.EntryError) as caught:
+                    decode()
+                self.assertEqual(str(caught.exception), "duplicate object key")
 
 
     def test_strings_that_cannot_round_trip_are_refused(self):

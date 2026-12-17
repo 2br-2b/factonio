@@ -423,7 +423,7 @@ class TestFailClosedRegistryRigorAndLocks(unittest.TestCase):
         from dashboard import plugin_api
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             store = home / "plugin-data" / "factonio" / "repos.json"
             store.parent.mkdir(parents=True)
             (home / "dev" / "sample" / ".git").mkdir(parents=True)
@@ -994,7 +994,7 @@ class TestSpecialistPolicyPatchRoute(unittest.TestCase):
                 "policy_digest"]}
             self.assertEqual(patch("/repos/acme-sample", json=clear).status_code, 503)
             self.assertEqual(store.read_bytes(), written)
-            db.rmdir()
+            db.rmdir()  # a Repository-level owner write recreates the missing Trail (owner decision d_7dfac9ffd32a)
             rows_before = rows()
             if os.name == "posix" and os.geteuid() != 0:
                 for mode in (0, 0o500):  # an inaccessible, then a readable but unwritable, registry directory
@@ -1007,7 +1007,7 @@ class TestSpecialistPolicyPatchRoute(unittest.TestCase):
                     self.assertNotIn(str(home), res.text)
                     self.assertEqual((store.read_bytes(), rows()), (written, rows_before))
             ok = patch("/repos/acme-sample", json=clear)
-            self.assertEqual((ok.status_code, len(rows())), (200, len(rows_before) + 1), ok.text)
+            self.assertEqual((ok.status_code, len(rows()), db.is_file()), (200, len(rows_before) + 1, True), ok.text)
 
 
 class TestCardsMetricsAndPanelRouteBarrier(unittest.TestCase):
@@ -1072,9 +1072,9 @@ class TestStatusCapabilitiesAndSchemas(unittest.TestCase):
     CAPABILITIES = ("arena_evaluate", "countersign", "harness_approve", "harness_audit", "land_change",
                     "metrics_history", "panel_evaluate", "publish_change", "record_decision", "refresh_gate",
                     "repo_settings", "specialist_reviewers", "trail_audit", "v2_events", "v2_evidence_draft", "v2_inbox",
-                    "v2_insights", "v2_interventions", "v2_meta_taxonomy", "v2_policy", "v2_recheck_blocker",
+                    "v2_insights", "v2_insights_performance", "v2_interventions", "v2_meta_taxonomy", "v2_policy", "v2_recheck_blocker",
                     "v2_refresh", "v2_repos", "v2_trail", "v2_trail_decisions", "v2_workstreams",
-                    "workstream_archive", "workstream_done", "workstream_report")
+                    "workstream_archive", "workstream_done", "workstream_pause", "workstream_report", "workstream_resume")
 
     def _client(self):
         from fastapi import FastAPI
@@ -1267,10 +1267,18 @@ class TestStatusCapabilitiesAndSchemas(unittest.TestCase):
             self.assertIs(sys.modules[fresh._schemas.__name__], fresh._schemas)
             self.assertEqual(Path(fresh._schemas.__file__).resolve(), schemas_path)
             self.assertEqual(fresh._schemas.API_VERSION, 1)
-        roots = {(n.module if isinstance(n, ast.ImportFrom) else a.name).split(".")[0]
-                 for n in ast.walk(ast.parse(schemas_path.read_text(encoding="utf-8")))
-                 if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        self.assertEqual(roots, {"typing", "pydantic"})
+        history_path = schemas_path.with_name("schemas_history.py")
+        self.assertEqual(fresh._schemas.MechanicalRoundV2.__module__, fresh._schemas.__name__)  # run in its namespace
+        self.assertTrue(fresh._schemas.__doc__.startswith("Pydantic wire schemas"))  # the sibling keeps its docstring
+        for path, typing_only in ((schemas_path, "dashboard.schemas_history"), (history_path, "dashboard.schemas")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            guarded = [n for n in tree.body if isinstance(n, ast.If) and ast.unparse(n.test) == "TYPE_CHECKING"]
+            self.assertEqual([(n.body[0].module, n.orelse) for n in guarded if isinstance(n.body[0], ast.ImportFrom)
+                              and len(n.body) == 1], [(typing_only, [])], path)  # mypy-only names of the sibling
+            roots = {(n.module if isinstance(n, ast.ImportFrom) else a.name).split(".")[0]
+                     for n in ast.walk(ast.Module(body=[n for n in tree.body if n not in guarded], type_ignores=[]))
+                     if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+            self.assertEqual(roots, {"typing", "pydantic"}, path)
 
 
 class TestRepoViewsConfigReads(unittest.TestCase):

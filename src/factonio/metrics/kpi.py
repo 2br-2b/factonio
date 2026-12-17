@@ -359,12 +359,14 @@ def metric_tasks(
 
 
 def metric_runs(conn: sqlite3.Connection, task_ids: list[Any]) -> dict[str, list[dict[str, Any]]]:
-    """Runs per task with the optional ``error`` cause evidence the Unit Retry budget reads."""
+    """Runs per task with the optional ``error`` cause evidence the Unit Retry budget reads and the optional run
+    ``profile``."""
     runs_by_task: dict[str, list[dict[str, Any]]] = {}
-    error = ", error" if "error" in table_columns(conn, "task_runs") else ""
+    columns = table_columns(conn, "task_runs")
+    optional = "".join(f", {name}" for name in ("error", "profile") if name in columns)
     for r in chunked_in_query(
         conn,
-        f"SELECT id, task_id, started_at, ended_at, outcome, metadata{error} FROM task_runs"
+        f"SELECT id, task_id, started_at, ended_at, outcome, metadata{optional} FROM task_runs"
         " WHERE task_id IN ({placeholders}) ORDER BY id ASC",
         task_ids,
     ):

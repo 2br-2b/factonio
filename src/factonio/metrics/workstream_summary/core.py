@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from datetime import datetime
@@ -23,6 +24,7 @@ from ...foundation.vocabulary import (
 Card = Mapping[str, Any]
 
 UNIT_PHASES = frozenset({"build", "verify-code", "verify-behavior"})
+FRAMING_PHASES = frozenset({"define", "design"})
 ATTENTION_STATUSES = frozenset({"blocked", "triage"})
 OPEN_VERDICTS = REJECT_VERDICTS | INCONCLUSIVE_VERDICTS
 EMPTY_COUNTS = {"all": 0, "active": 0, "attention": 0, "done": 0, "unresolved_attention": 0, "total_cards": 0}
@@ -65,6 +67,12 @@ def verdict_tone(verdict: Any) -> Optional[str]:
     return {"pass": "pass", "inconclusive": "warn"}.get(v)
 
 
+def raises_attention(card: Card) -> bool:
+    """Only Unit and Framing Cards can raise card-level Workstream Attention (an allowlist: any other phase's
+    reject, inconclusive, block or triage stays visible history, never Attention)."""
+    return norm_phase(card) in UNIT_PHASES or norm_phase(card) in FRAMING_PHASES
+
+
 def needs_input(card: Card) -> bool:
     return card.get("status") == "blocked" and card.get("block_kind") == "needs_input"
 
@@ -73,8 +81,16 @@ def num_or_zero(value: Any) -> float:
     return float(value) if type(value) in (int, float) and value == value else 0.0
 
 
-def chrono_key(card: Card) -> tuple[float, str]:
-    return (num_or_zero(card.get("created_at")), str(card.get("id")))
+def chrono_key(card: Card) -> tuple[float, float, str]:
+    """Card creation order (`verification.rounds.card_age_key`): a same-second tie by the board's insertion order
+    (``seq``; a card without one sorts after those with one), then id."""
+    seq = card.get("seq")
+    return (num_or_zero(card.get("created_at")), float(seq) if type(seq) is int else math.inf, str(card.get("id")))
+
+
+def repo_key(repo: Any) -> str:
+    """A repository spelling folded to its canonical receipt key (``owner-repo``, lowercase; ``""`` without one)."""
+    return re.sub(r"^-+|-+$", "", re.sub(r"[^a-z0-9-]+", "-", low_text(repo)))[:64]
 
 
 def latest_card(cards: Iterable[Card]) -> Optional[Card]:

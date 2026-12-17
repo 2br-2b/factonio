@@ -10,17 +10,26 @@ from ..config.config import (
     WORKER_PROFILE,
     WORKSTREAM_MODES,
     holdout_dir_path,
+    kanban_spawn_lock,
     investigation_report_path,
     repro_dir_path,
     resolve_publish_policy,
     resolve_repo_max_retries,
     spec_file_path,
 )
-from ..foundation.store_kanban import create_workstream_task, resolve_calling_session_id
+from ..foundation.store_kanban import (
+    board_file,
+    create_workstream_task,
+    open_board,
+    resolve_calling_session_id,
+    resolve_kanban_db_path,
+)
 from ..summaries import enqueue_best_effort
+from .. import trail
 from ..trail import contains_holdout_reference, recall_decisions, record_transition
 from ..foundation.validators import make_workstream, validate_workstream_slug
 from .contracts import format_journey_section
+from .pause import board_errors, start_board_claim, start_bootstrap
 from .common import (
     completion_contract_for_repo,
     enqueue_unit_name,
@@ -206,6 +215,57 @@ def enqueue_start_summaries(ctx: Mapping[str, Any], task_id: str, card_title: st
         enqueue_unit_name(slug, workstream, unit=ctx.get("unit"), card_id=task_id, title=card_title, work=request)
 
 
+def start_card_plan(repo: Mapping[str, Any], workstream: str, request: str, canon_mode: str, *, short_title: str,
+                    go_direct: bool, read_only: bool, escaped_from: Optional[str], issue_number: Optional[int],
+                    unit: Optional[str], publish_policy: str) -> dict[str, Any]:
+    """The first Card of a start (title, body, skill, completion contract) and its run paths. It creates the
+    Workstream's run directories, so start calls it only once the state check passed."""
+    slug, full_repo, repo_path = str(repo["slug"]), str(repo["repo"]), str(repo["path"])
+    spec_path = spec_file_path(workstream)
+    holdout_dir = holdout_dir_path(workstream)
+    report_path = investigation_report_path(workstream) if read_only else None
+    repro_dir = repro_dir_path(workstream) if canon_mode == "bug" and not go_direct else None
+    # The bug contract is Definition-only: a direct Implementation card has no `[define]` to author the test.
+    mode_section = "" if go_direct and canon_mode == "bug" else mode_contract_section(
+        canon_mode, report_path=report_path, repro_dir=repro_dir
+    )
+    acceptance_path = facade().acceptance_file_path(workstream) if not (go_direct or read_only) else None
+    ctx = {
+        "repo": repo,
+        "full_repo": full_repo,
+        "repo_path": repo_path,
+        "workstream": workstream,
+        "short_title": short_title,
+        "request": request,
+        "mode_section": mode_section,
+        "escape_prefix": "[escape] " if escaped_from else "",
+        "escape_line": f"\nEscaped from: {escaped_from}\n" if escaped_from else "",
+        "issue_line": f"- GitHub Issue: {full_repo}#{int(issue_number)}\n" if issue_number is not None else "",
+        "escaped_from": escaped_from,
+        "unit": unit,
+    }
+    recall_count = 0
+    if go_direct:
+        card_title, card_body = build_direct_impl_card(ctx, publish_policy=publish_policy)
+        require_unit_stamp(card_body, unit, "Generated Build card body")
+        skill_name, contract = "factonio:build", completion_contract_for_repo(dict(repo))
+    else:
+        card_title, card_body = build_define_card(
+            ctx, mode=canon_mode, spec_path=spec_path, holdout_dir=holdout_dir,
+            report_path=report_path, acceptance_path=acceptance_path, repro_dir=repro_dir,
+        )
+        journey_section = format_journey_section(repo_path)
+        if journey_section:
+            card_body += "\n" + journey_section
+        recall_section, recall_count = definition_recall([full_repo, slug], request, workstream)
+        if recall_section:
+            card_body += "\n" + recall_section
+        skill_name, contract = "factonio:define", "local-only"
+    return {"ctx": ctx, "title": card_title, "body": card_body, "skill": skill_name, "contract": contract,
+            "recall_count": recall_count, "spec_path": spec_path, "holdout_dir": holdout_dir,
+            "report_path": report_path, "acceptance_path": acceptance_path, "repro_dir": repro_dir}
+
+
 def start_workstream(
     repo_spec: str,
     request: str,
@@ -219,11 +279,12 @@ def start_workstream(
     board: Optional[str] = None,
     unit: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Start a Factonio workstream on a registered GitHub repository.
+    """Start a Factonio workstream on a registered GitHub repository. Its ``start_workstream`` Trail entry commits
+    before its first Card; a Trail that cannot be written refuses the start with no Card.
 
     ``unit`` (direct ``quick`` / ``skip_define`` Build cards only) stamps a validated `Unit` slug on the card.
     """
-    from hermes_cli.kanban_db_connect import connect_closing
+    from hermes_cli.kanban_db_connect import write_txn
 
     canon_mode = mode.strip().lower() if isinstance(mode, str) else ""
     if canon_mode not in WORKSTREAM_MODES:
@@ -247,106 +308,59 @@ def start_workstream(
 
     slug = str(repo["slug"])
     full_repo = str(repo["repo"])
-    repo_path = str(repo["path"])
     project_slug = str(repo.get("project_slug") or slug)
     short_title = (title or request.strip().splitlines()[0])[:72].strip()
     workstream = validate_workstream_slug(
         make_workstream(slug, issue_number=issue_number, label=short_title if issue_number is None else None))
-    spec_path = spec_file_path(workstream)
-    holdout_dir = holdout_dir_path(workstream)
-    report_path = investigation_report_path(workstream) if read_only else None
     go_direct = skip_define or canon_mode == "quick"
-    repro_dir = repro_dir_path(workstream) if canon_mode == "bug" and not go_direct else None
-    # The bug contract is Definition-only: a direct Implementation card has no `[define]` to author the test.
-    mode_section = "" if go_direct and canon_mode == "bug" else mode_contract_section(
-        canon_mode, report_path=report_path, repro_dir=repro_dir
-    )
     publish_policy = resolve_publish_policy(repo=repo)
-    recall_count = 0
     phase = "build" if go_direct else "define"
     model_info = phase_model_kwargs(phase, slug)
-    acceptance_path = facade().acceptance_file_path(workstream) if not (go_direct or read_only) else None
-    ctx = {
-        "repo": repo,
-        "full_repo": full_repo,
-        "repo_path": repo_path,
-        "workstream": workstream,
-        "short_title": short_title,
-        "request": request,
-        "mode_section": mode_section,
-        "escape_prefix": "[escape] " if escaped_from else "",
-        "escape_line": f"\nEscaped from: {escaped_from}\n" if escaped_from else "",
-        "issue_line": f"- GitHub Issue: {full_repo}#{int(issue_number)}\n" if issue_number is not None else "",
-        "escaped_from": escaped_from,
-        "unit": clean_unit,
-    }
-
-    if go_direct:
-        card_title, card_body = build_direct_impl_card(ctx, publish_policy=publish_policy)
-        require_unit_stamp(card_body, clean_unit, "Generated Build card body")
-        skill_name = "factonio:build"
-        goal_mode = False
-        contract = completion_contract_for_repo(repo)
-    else:
-        card_title, card_body = build_define_card(
-            ctx, mode=canon_mode, spec_path=spec_path, holdout_dir=holdout_dir,
-            report_path=report_path, acceptance_path=acceptance_path, repro_dir=repro_dir,
-        )
-        journey_section = format_journey_section(repo_path)
-        if journey_section:
-            card_body += "\n" + journey_section
-        recall_section, recall_count = definition_recall([full_repo, slug], request, workstream)
-        if recall_section:
-            card_body += "\n" + recall_section
-        skill_name = "factonio:define"
-        goal_mode = True
-        contract = "local-only"
-    workspace_kind = "worktree" if go_direct else "dir"
-    workspace_path = repo_path
-
     effective_session_id = resolve_calling_session_id(session_id)
-    with connect_closing(board=board) as conn:
-        task_id = create_workstream_task(
-            conn,
-            title=card_title,
-            body=card_body,
-            assignee=WORKER_PROFILE,
-            created_by=PLUGIN_ID,
-            workspace_kind=workspace_kind,
-            workspace_path=workspace_path,
-            project_id=project_slug if go_direct else "",
-            workstream=workstream,
-            skills=[skill_name],
-            model_override=model_info["model_override"],
-            provider_override=model_info["provider_override"],
-            reasoning_effort=model_info["reasoning_effort"],
-            goal_mode=goal_mode,
-            session_id=effective_session_id,
-            board=board,
-            completion_contract=contract,
-        )
+    with board_errors(workstream), kanban_spawn_lock(resolve_kanban_db_path(board)), \
+            open_board(board) as conn, start_bootstrap(conn, workstream):
+        # Run directories and the Card body come only after the state check: a refused start creates nothing.
+        plan = start_card_plan(repo, workstream, request, canon_mode, short_title=short_title, go_direct=go_direct,
+                               read_only=read_only, escaped_from=escaped_from, issue_number=issue_number,
+                               unit=clean_unit, publish_policy=publish_policy)
+        evidence = {"mode": canon_mode, "skill": plan["skill"], "issue_number": issue_number,
+                    "skip_define": bool(go_direct), "read_only": read_only, "escaped_from": escaped_from,
+                    "completion_contract": plan["contract"], "publish_policy": publish_policy,
+                    "board": board_file(conn), **unit_field(clean_unit)}
+        # The start row commits before the first Card does: the Card is created inside an open board transaction,
+        # the row is written, then the Card commits. A Trail write that fails rolls the Card back, so a Workstream's
+        # Cards always follow its Trail entry and a Trail missing later is lost state, never "never paused". The row
+        # claims this board inside its own append transaction (`start_board_claim`): of two starts that passed the
+        # gate on different boards, the loser raises `WorkstreamOnOtherBoard` and its Card rolls back.
+        with write_txn(conn):
+            task_id = create_workstream_task(
+                conn,
+                title=plan["title"],
+                body=plan["body"],
+                assignee=WORKER_PROFILE,
+                created_by=PLUGIN_ID,
+                workspace_kind="worktree" if go_direct else "dir",
+                workspace_path=str(repo["path"]),
+                project_id=project_slug if go_direct else "",
+                workstream=workstream,
+                skills=[plan["skill"]],
+                model_override=model_info["model_override"],
+                provider_override=model_info["provider_override"],
+                reasoning_effort=model_info["reasoning_effort"],
+                goal_mode=not go_direct,
+                session_id=effective_session_id,
+                board=board,
+                completion_contract=plan["contract"],
+            )
+            trail.log_decision_once("start_workstream", existing=start_board_claim(conn, workstream),
+                                    workstream=workstream, repo_slug=slug, phase=phase, card_id=task_id,
+                                    why=short_title, evidence=evidence, result="spawned")
         subscribed = facade().auto_subscribe_task(conn, task_id, session_id=effective_session_id)
+    ctx, card_title = plan["ctx"], plan["title"]
+    spec_path, holdout_dir = plan["spec_path"], plan["holdout_dir"]
+    report_path, acceptance_path, repro_dir = plan["report_path"], plan["acceptance_path"], plan["repro_dir"]
+    skill_name, contract, recall_count = plan["skill"], plan["contract"], plan["recall_count"]
 
-    record_transition(
-        "start_workstream",
-        workstream=workstream,
-        repo_slug=slug,
-        phase=phase,
-        card_id=task_id,
-        why=short_title,
-        evidence={
-            "mode": canon_mode,
-            "skill": skill_name,
-            "issue_number": issue_number,
-            "skip_define": bool(go_direct),
-            "read_only": read_only,
-            "escaped_from": escaped_from,
-            "completion_contract": contract,
-            "publish_policy": publish_policy,
-            **unit_field(clean_unit),
-        },
-        result="spawned",
-    )
     if escaped_from:
         record_transition(
             "escaped_regression",

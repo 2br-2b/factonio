@@ -908,5 +908,116 @@ class TestReposAndStatus(_Home):
         self.assertNotIn(str(self.home), json.dumps(client.get(f"{API}/v2/workstreams/{WS}").json()))
 
 
+class TestRetryHistorySpecialist(_Home):
+    """A Build retry's ``retry_summary`` marks each specialist round from its own recorded result: the gate covers a
+    recorded round only with that round's own active countersign (`specialist_gate.signed_rounds`), never the next."""
+
+    def _sign(self) -> str:
+        from factonio.repos import countersign as cs
+        from tests.test_countersign import _FakeForge
+
+        act = self._unit()["specialist_review"]["actions"][0]
+        with mock.patch.object(cs, "repo_forge", _FakeForge()):
+            return str(cs.countersign_specialists(
+                lg.REPO, 21, expected_head_sha=SHA, specialist_reviewer_ids=act["pins"]["specialist_reviewer_ids"],
+                policy_revision=act["pins"]["policy_revision"], why="accepted", actor="cli")["countersign"]["id"])
+
+    def _retry(self) -> list[str]:
+        fx._fixtures()[1]._insert_cards(self.home / "kanban.db", WS, [{**_build(head=OTHER), "id": "t_b21r",
+                                                                       "offset": 2}])
+        _snapshot(head=OTHER)
+        lg._finish(lg._round(POLICY, head=OTHER)["sdk"], "pass", "sdk", head=OTHER)
+        unit = self._unit()
+        self.assertEqual(unit["specialist_review"]["state"], "pass")
+        return unit["retry_summary"]["rounds"]
+
+    def test_a_countersigned_rejection_stays_warn_after_the_retry_and_reads_fail_once_revoked(self):
+        from factonio.repos import countersign as cs
+
+        lg._finish(lg._round(POLICY)["sdk"], "reject", "sdk")
+        signed = self._sign()
+        self.assertEqual(self._unit()["specialist_review"]["state"], "countersigned")
+        self.assertEqual(self._retry()[0], "warn")
+        cs.revoke_countersign(lg.REPO, 21, signed, why="reconsidered", actor="cli")
+        self.assertEqual(self._unit()["retry_summary"]["rounds"][0], "fail")
+
+    def test_an_unsigned_rejection_stays_fail_and_a_policy_change_never_repaints_it(self):
+        from tests._repo_fixtures import _set_repo_field
+
+        lg._finish(lg._round(POLICY)["sdk"], "reject", "sdk")
+        self.assertEqual(self._retry()[0], "fail")
+        _set_repo_field("acme-sample", specialist_reviewers=[{**POLICY[0], "brief": "Flag renamed methods."},
+                                                             POLICY[1]])
+        unit = self._unit()  # the live gate re-decides (stale); the recorded round keeps its own result
+        self.assertEqual((unit["specialist_review"]["state"], unit["retry_summary"]["rounds"][0]),
+                         ("blocked", "fail"))
+
+    def test_a_countersigned_earlier_round_stays_warn_after_a_later_round_lands(self):
+        import time
+        from factonio.repos import merge_pr
+        from hermes_cli.kanban_db_connect import connect_closing
+
+        lg._finish(TestLandedReview._verified_round(self)["sdk"], "reject", "sdk")
+        self._sign()
+        fx._fixtures()[1]._insert_cards(self.home / "kanban.db", WS, [{**_build(), "id": "t_b_retry", "offset": 2}])
+        with connect_closing(db_path=self.home / "kanban.db") as conn:
+            conn.execute("UPDATE tasks SET created_at=? WHERE id='t_b_retry'", (time.time(),))
+        lg._finish(TestLandedReview._verified_round(self)["sdk"], "pass", "sdk")
+        self.assertEqual(self._unit()["retry_summary"]["rounds"][0], "warn")
+        with mock.patch("factonio.repos._run_gh", lg.FakeGh()):
+            res = merge_pr(lg.REPO, 21, expected_head_sha=SHA)
+        self.assertTrue(res["merged"], res)
+        unit = self._unit()
+        self.assertEqual((unit["specialist_review"]["state"], unit["retry_summary"]["rounds"][0]), ("pass", "warn"))
+
+    def test_signed_rounds_scales_linearly_for_open_and_landed_countersigned_histories(self):
+        from factonio.projections import memo
+        from factonio.trail import countersign as tc
+
+        for _ in range(16):
+            lg._finish(lg._round(POLICY)["sdk"], "reject", "sdk")
+            self._sign()
+        memo.clear()
+        with mock.patch.object(tc, "specialist_countersign_covers", wraps=tc.specialist_countersign_covers) as covers:
+            unit = self._unit()
+        self.assertEqual(unit["specialist_review"]["state"], "countersigned")
+        self.assertLessEqual(covers.call_count, 20, f"quadratic detail scan: {covers.call_count}")
+        lg._finish(TestLandedReview._verified_round(self)["sdk"], "pass", "sdk")
+        TestLandedReview._land(self)
+        with mock.patch.object(tc, "specialist_countersign_covers", wraps=tc.specialist_countersign_covers) as covers:
+            landed = self._unit()
+        self.assertEqual(landed["specialist_review"]["state"], "pass")
+        self.assertLessEqual(covers.call_count, 20, f"quadratic landed scan: {covers.call_count}")
+
+    def test_multi_unit_countersigns_are_scoped_per_target_without_rebuilding_repo_index(self):
+        from factonio.projections import memo
+        from factonio.repos import countersign as cs, specialist_gate as sg
+        from tests.test_countersign import _FakeForge
+
+        n = 16
+        fx._fixtures()[1]._insert_cards(self.home / "kanban.db", WS, [_build(pr=pr) for pr in range(22, 21 + n)])
+        for i in range(n):
+            pr = 21 + i
+            _snapshot(pr=pr)
+            lg._finish(lg._round(POLICY, pr=pr)["sdk"], "reject", "sdk")
+            with mock.patch.object(cs, "repo_forge", _FakeForge()):
+                cs.countersign_specialists(lg.REPO, pr, expected_head_sha=SHA, specialist_reviewer_ids=["sdk"],
+                                           policy_revision=lg._revision(POLICY), why="accepted", actor="cli")
+        visits = 0
+        orig = sg.signed_rounds
+
+        def spy(entry, target, gathered):
+            nonlocal visits
+            visits += len(gathered[4])
+            return orig(entry, target, gathered)
+
+        memo.clear()
+        with mock.patch.object(sg, "signed_rounds", side_effect=spy):
+            detail = fx._client()[1].get(f"{API}/v2/workstreams/{WS}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(len(detail.json()["units"]), n)
+        self.assertLessEqual(visits, 2 * n)
+
+
 if __name__ == "__main__":
     unittest.main()

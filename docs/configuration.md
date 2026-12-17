@@ -755,15 +755,18 @@ Every weakening of a committed journey blocks ([Manual](https://factonio.omnim.a
 The owner, and only the owner, may accept one Change's journey loosening, bound to its exact base, head and findings.
 
 ```bash
-hermes factonio harness approve <repo> --ref <full head sha> --base <ref> --accept-journey-loosening --why "<rationale>" [--json]
+hermes factonio harness approve <repo> --ref <full head sha> --base <ref> --accept-journey-loosening --why "<rationale>" [--allow-path <file>]... [--json]
 ```
 
 - It runs only outside the `factonio` worker profile and any Kanban worker run. There it exits 1 and writes nothing.
 - It reads the committed base and head Harnesses with `git show` and compares them like Mechanical Verification does on a clean checkout of the head.
 - It refuses (exit 1, zero writes) a blank `--why`, an unregistered Repository, a `--ref` that is not a full commit SHA, a SHA that does not resolve, and a head without journey loosening.
 - It also refuses a Change touching any file outside `.factonio/` and the base or head journeys' `probe` / `fixtures`: a product Change never accepts its own yardstick change.
+  - The one exception is owner-named companion files: each repeatable `--allow-path <file>` names one exact, normalized repository-relative file (no glob, `.` / `..` segment, absolute path or trailing `/`).
+  - The named set must equal the Change's files outside `.factonio/` and the journeys' `probe` / `fixtures` (`git diff base...head`). An unnamed file, or a named directory, unchanged file or yardstick path, refuses with zero writes.
+  - `--allow-path` without `--accept-journey-loosening` exits 1.
 - It records one reserved `journey_contract_acceptance` row (`actor` `cli`) in `trail.db`.
-  - The row binds the Repository, base SHA, head SHA, the canonical journey-findings digest, the head's Harness approval digest and the rationale.
+  - The row binds the Repository, base SHA, head SHA, the canonical journey-findings digest, the head's Harness approval digest and the rationale, plus `allowed_paths` (sorted) when files were named. A new head or base, and so any other file set, voids it.
   - It then approves the head's Harness digest.
 - A repeat returns the existing row (`journey_acceptance.status: existing`) and writes no second row.
 - Mechanical Verification treats the loosening as accepted only when every loosening finding is a journey finding and an active acceptance matches the Repository, base SHA, head SHA and digest exactly.

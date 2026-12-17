@@ -7,7 +7,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Container, Optional
 
-from ...foundation.validators import FULL_SHA_RE
 from ...foundation.vocabulary import canonical_or_legacy
 from ...trail.countersign import COUNTERSIGN_DECISION, countersign_covers
 from ...verification.rounds import unit_rounds as unit_rounds
@@ -27,19 +26,20 @@ from .core import (
     latest_card,
     local_round_landed,
     local_target_landed,
-    low_text,
     needs_input,
     newest_row,
     norm_phase,
     num_or_zero,
     positive_int,
     pr_unit_key,
+    raises_attention,
     strip_tags,
     unit_is_settled,
     unit_slug,
     verdict_tone,
 )
-from .holds import status_row, unit_checks, unit_gate_hold
+from .evidence import UNIT_EVIDENCE, UnitEvidence, attribute, card_target_heads, round_plan
+from .holds import round_checks, status_row, unit_checks, unit_gate_hold
 
 
 # --- Unit-scoped attention (desktop `isAttention` / `isSupersededVerdict` / `isSupersededBlock`) --------------
@@ -106,7 +106,10 @@ def _unresolved_verdict(card: Card, unit_cards: Sequence[Card], tone: str) -> bo
 
 
 def card_needs_attention(card: Card, unit_key: str, unit_cards: Sequence[Card], covered: Container[str] = ()) -> bool:
-    """An unresolved block, or an unsuperseded reject / inconclusive verdict no countersign ``covered`` (card ids)."""
+    """An attention-eligible card (`raises_attention`) with an unresolved block, or an unsuperseded reject /
+    inconclusive verdict no countersign ``covered`` (card ids)."""
+    if not raises_attention(card):
+        return False
     if _unresolved_block(card, unit_key, unit_cards):
         return True
     return (is_str_in(card.get("verdict"), OPEN_VERDICTS) and str(card.get("id")) not in covered
@@ -176,7 +179,10 @@ class Scope:
         return self._settled[key]
 
     def unresolved(self, card: Card, kind: str, merged: bool = False) -> bool:
-        """``kind``: ``reject`` / ``inconclusive`` (unsuperseded verdict) or ``block`` (any unresolved block)."""
+        """``kind``: ``reject`` / ``inconclusive`` (unsuperseded verdict) or ``block`` (any unresolved block) of an
+        attention-eligible card (`raises_attention`)."""
+        if not raises_attention(card):
+            return False
         unit = self.unit_cards(card, merged)
         if kind == "block":
             return _unresolved_block(card, self.key(card, merged), unit)
@@ -226,18 +232,13 @@ def _panel_hold(panel_ids: Sequence[str], panels: Panels) -> Optional[str]:
     return hold
 
 
+def verify_panel_hold(verify_cards: Sequence[Card], panels: Panels) -> Optional[str]:
+    """The Panel hold (``reject`` > ``inconclusive`` > ``pending``; ``None`` once passed or without a Panel) of one
+    round's verify Cards: the Panels of each check phase's newest lane."""
+    return _panel_hold(_active_panel_ids(verify_cards), panels)
+
+
 # --- Owner countersigns (desktop `countersign.ts` + `workstreams.ts` `countersignCoverage`) ---------------------
-
-
-def _card_heads(card: Card) -> set[str]:
-    """The lowercase full head SHAs ``card``'s ``pr`` / ``local_target`` name (abbreviated or absent heads: none)."""
-    heads = set()
-    for field in ("pr", "local_target"):
-        ref = card.get(field)
-        head = low_text(ref.get("head_sha")) if isinstance(ref, Mapping) else ""
-        if FULL_SHA_RE.fullmatch(head):
-            heads.add(head)
-    return heads
 
 
 def unit_change(key: str, cards: Sequence[Card]) -> Optional[tuple[str, int | str]]:
@@ -254,14 +255,40 @@ def unit_change(key: str, cards: Sequence[Card]) -> Optional[tuple[str, int | st
     return (local_repo, key[len("local:"):]) if local_repo else None
 
 
-def _failing_set(cards: Sequence[Card], panels: Panels) -> Optional[tuple[list[str], Optional[str], list[Card]]]:
+def _round_superseded_verdicts(cards: Sequence[Card]) -> set[str]:
+    """Ids of cards in one round (`RoundPlan.cards`: at most one Build) whose open verdict a strictly newer
+    same-phase card in that round (outside its own Panel) supersedes, in O(len(cards))."""
+    top: dict[str, tuple[tuple[float, float, str], Any]] = {}
+    for c in cards:
+        phase, ck = norm_phase(c), chrono_key(c)
+        if phase not in top or ck > top[phase][0]:
+            top[phase] = (ck, c.get("panel_id"))
+    alt: dict[str, tuple[float, float, str]] = {}
+    for c in cards:
+        phase, ck = norm_phase(c), chrono_key(c)
+        if c.get("panel_id") != top[phase][1] and (phase not in alt or ck > alt[phase]):
+            alt[phase] = ck
+    out: set[str] = set()
+    for c in cards:
+        if c.get("verdict") not in OPEN_VERDICTS:
+            continue
+        phase, ck, pid = norm_phase(c), chrono_key(c), c.get("panel_id")
+        top_ck, top_pid = top[phase]
+        other_ck = top_ck if pid is None or pid != top_pid else alt.get(phase)
+        if other_ck is not None and other_ck > ck:
+            out.add(str(c.get("id")))
+    return out
+
+
+def _failing_set(cards: Sequence[Card], panels: Panels, *, single_round: bool = False
+                 ) -> Optional[tuple[list[str], Optional[str], list[Card]]]:
     """``(failing card ids, failing panel id, covered cards)`` of a unit's current round, else ``None``.
 
     Only a settled round has one: every current-round verify card ``done``, no pending panel and at most one
     rejecting / inconclusive panel. Failing cards are the unsuperseded reject / inconclusive verdicts outside that
     panel; the covered cards add the panel's lanes. An empty failing set is ``None``.
     """
-    verify = _last_round_verify(cards)
+    verify = [c for c in cards if norm_phase(c) != "build"] if single_round else _last_round_verify(cards)
     if any(c.get("status") != "done" for c in verify):
         return None
     holds = {pid: _panel_hold([pid], panels) for pid in _active_panel_ids(verify)}
@@ -270,22 +297,20 @@ def _failing_set(cards: Sequence[Card], panels: Panels) -> Optional[tuple[list[s
         return None
     panel = failing_panels[0] if failing_panels else None
     lanes = [c for c in cards if panel is not None and c.get("panel_id") == panel]
+    superseded = _round_superseded_verdicts(cards) if single_round else None
     failing = [c for c in cards if not (panel is not None and c.get("panel_id") == panel)
-               and verdict_tone(c.get("verdict")) in ("reject", "warn") and not is_superseded_verdict(c, cards)]
+               and verdict_tone(c.get("verdict")) in ("reject", "warn")
+               and (str(c.get("id")) not in superseded if superseded is not None
+                    else not is_superseded_verdict(c, cards))]
     if not failing and panel is None:
         return None
     return sorted(str(c.get("id")) for c in failing), panel, failing + lanes
 
 
-def _unit_countersign(key: str, cards: Sequence[Card], rows: Sequence[Mapping[str, Any]], panels: Panels
-                      ) -> Optional[tuple[Mapping[str, Any], list[Card]]]:
-    """The newest countersign covering the unit's current failing set (`countersign_covers`) and the cards it
-    covers. A covered card's full head must equal the countersign's (two distinct heads never match)."""
-    change, failing = unit_change(key, cards), _failing_set(cards, panels)
-    if change is None or failing is None:
-        return None
+def _matching_countersign(change: tuple[str, int | str], failing: tuple[list[str], Optional[str], list[Card]],
+                          rows: Sequence[Mapping[str, Any]]) -> Optional[tuple[Mapping[str, Any], list[Card]]]:
     card_ids, panel, covered = failing
-    heads = set().union(*(_card_heads(c) for c in covered))
+    heads = set().union(*(card_target_heads(c) for c in covered))
     if len(heads) > 1:
         return None
 
@@ -299,6 +324,67 @@ def _unit_countersign(key: str, cards: Sequence[Card], rows: Sequence[Mapping[st
     return (row, covered) if row is not None else None
 
 
+def _unit_countersign(key: str, cards: Sequence[Card], rows: Sequence[Mapping[str, Any]], panels: Panels
+                      ) -> Optional[tuple[Mapping[str, Any], list[Card]]]:
+    """The newest countersign covering the unit's current failing set (`countersign_covers`) and the cards it
+    covers. A covered card's full head must equal the countersign's (two distinct heads never match)."""
+    change, failing = unit_change(key, cards), _failing_set(cards, panels)
+    return None if change is None or failing is None else _matching_countersign(change, failing, rows)
+
+
+def _index_countersigns(rows: Sequence[Mapping[str, Any]]
+                        ) -> tuple[dict[str, list[Mapping[str, Any]]], dict[str, list[Mapping[str, Any]]]]:
+    by_panel: dict[str, list[Mapping[str, Any]]] = {}
+    by_card: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        ev = row.get("evidence")
+        if not isinstance(ev, Mapping):
+            continue
+        if isinstance(pid := ev.get("panel_id"), str):
+            by_panel.setdefault(pid, []).append(row)
+        for cid in ev.get("verify_card_ids") or ():
+            if isinstance(cid, str):
+                by_card.setdefault(cid, []).append(row)
+    return by_panel, by_card
+
+
+CountersignIndex = tuple[dict[str, list[Mapping[str, Any]]], dict[str, list[Mapping[str, Any]]]]
+
+
+def index_countersigns(governing_rows: Any) -> CountersignIndex:
+    """Index active built-in ``countersign_rejection`` rows once per Workstream by panel id and failing card id."""
+    rows = [r for r in governing_rows or () if isinstance(r, Mapping) and r.get("decision") == COUNTERSIGN_DECISION]
+    return _index_countersigns(rows) if rows else ({}, {})
+
+
+def countersigned_rounds(key: str, plan: Sequence[Any], governing_rows: Any, panels: Panels, *,
+                         indexed: Optional[CountersignIndex] = None) -> set[int]:
+    """Indexes of earlier rounds in ``plan`` (``plan[:-1]``) whose settled failing set an owner countersign covers,
+    computed in one O(cards + countersigns) pass without copying prefixes or rebuilding a shared Workstream index."""
+    if len(plan) < 2:
+        return set()
+    by_panel_row, by_card_row = index_countersigns(governing_rows) if indexed is None else indexed
+    if not by_panel_row and not by_card_row:
+        return set()
+    out: set[int] = set()
+    change: Optional[tuple[str, int | str]] = None
+    panel_lanes: dict[str, list[Card]] = {}
+    for i, rnd in enumerate(plan[:-1]):
+        change = change or unit_change(key, rnd.cards)
+        for card in rnd.cards:
+            if isinstance(pid := card.get("panel_id"), str):
+                panel_lanes.setdefault(pid, []).append(card)
+        if change is None or (failing := _failing_set(rnd.cards, panels, single_round=True)) is None:
+            continue
+        card_ids, panel, covered = failing
+        if panel is not None and len(panel_lanes.get(panel, ())) > len(covered):
+            covered = [c for c in covered if c.get("panel_id") != panel] + panel_lanes[panel]
+        bucket = by_panel_row.get(panel, ()) if panel is not None else by_card_row.get(card_ids[0], ())
+        if bucket and _matching_countersign(change, (card_ids, panel, covered), bucket) is not None:
+            out.add(i)
+    return out
+
+
 def countersign_target(key: str, cards: Sequence[Card], panels: Panels) -> Optional[dict[str, Any]]:
     """``{repo, change_id, head_sha, verify_card_ids, panel_id}`` an owner countersign of the unit's settled failing
     round must pin (`POST /countersign`), else ``None`` (no Change, no settled failing set, or not one full head)."""
@@ -306,7 +392,7 @@ def countersign_target(key: str, cards: Sequence[Card], panels: Panels) -> Optio
     if change is None or failing is None:
         return None
     card_ids, panel, covered = failing
-    heads = set().union(*(_card_heads(c) for c in covered))
+    heads = set().union(*(card_target_heads(c) for c in covered))
     if len(heads) != 1:
         return None
     return {"repo": change[0], "change_id": change[1], "head_sha": heads.pop(), "verify_card_ids": card_ids,
@@ -407,7 +493,12 @@ def build_unit(key: str, cards: list[Card], scope: Scope, meta: Mapping[str, Any
     branch = key[len("local:"):] if kind == "local" else None
     # A local unit's receipt is scoped to its local target's repository, like a PR unit's to its PR's.
     scoped = str((unit_change(key, cards) or ("",))[0]) if kind == "local" else repo
-    checks = unit_checks({"kind": kind, "number": number, "repo": scoped, "branch": branch, "cards": cards}, gates)
+    evidence, plan, receipts = meta.get(UNIT_EVIDENCE), None, None
+    if isinstance(evidence, UnitEvidence):  # the current round's attributed receipt decides (`evidence.attribute`)
+        plan = round_plan(kind, number, branch, unit_rounds(cards), evidence.run_heads)
+        receipts = attribute(plan, evidence.receipts)
+    checks = round_checks(receipts) if receipts is not None else \
+        unit_checks({"kind": kind, "number": number, "repo": scoped, "branch": branch, "cards": cards}, gates)
     countersign = next((scope.covered[i] for i in (str(c.get("id")) for c in cards) if i in scope.covered), None)
     facts = {
         "human": kind == "local" and not merged and any(
@@ -434,4 +525,5 @@ def build_unit(key: str, cards: list[Card], scope: Scope, meta: Mapping[str, Any
         "countersigned": countersign is not None, "countersign_id": countersign.get("id") if countersign else None,
         "covered_panel_id": _countersign_panel_id(countersign),
         "cards": cards, "panel_ids": panel_ids, "panel_hold": facts["panel_hold"], "checks": checks,
+        **({"round_plan": plan, "round_receipts": receipts} if receipts is not None else {}),
     }

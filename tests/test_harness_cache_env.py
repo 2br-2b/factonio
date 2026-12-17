@@ -247,7 +247,7 @@ class TestPersistentCacheRoot(unittest.TestCase):
         from factonio.harness import run_mechanical_verify_local
 
         for unusable in (False, True):
-            with self.subTest(unusable=unusable), isolated_hermes_home() as home, \
+            with self.subTest(unusable=unusable), isolated_hermes_home(fresh=True) as home, \
                     tempfile.TemporaryDirectory() as outside:
                 out, setup_out = home / "cache-path", home / "setup-cache"
                 (home / "plugin-data" / "factonio").mkdir(parents=True, mode=0o700)  # a usable work root: no warning

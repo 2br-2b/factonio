@@ -76,9 +76,10 @@ function EarlierRound({ past, current }: { past: SpecialistHistoryV2; current: s
   </div>
 }
 
-/** The section; `focus` (a changing truthy value) scrolls to and focuses it (`Go to Specialist reviews`). */
-export function SpecialistReviews({ ctx, review, focus }: { ctx: PluginContext; review: SpecialistReviewV2; focus: unknown }) {
-  const ref = useFocusWhen<HTMLElement>(focus)
+/** The section; `focus` (a changing truthy value) scrolls to and focuses it (`Go to Specialist reviews`), as does
+ * `routed` turning true (a sidebar link to `?section=specialist_reviews`, once the section mounts). */
+export function SpecialistReviews({ ctx, review, focus, routed = false }: { ctx: PluginContext; review: SpecialistReviewV2; focus: unknown; routed?: boolean }) {
+  const ref = useFocusWhen<HTMLElement>(focus, routed)
   return <section ref={ref} id={SECTION_ID} className="fc2-sec" aria-labelledby="fc2-sr-h" data-section="specialist-reviews" data-state={review.state} tabIndex={-1}>
     <div key="h" className="fc2-sec-head">
       <h3 key="t" id="fc2-sr-h">{'Specialist reviews'}</h3>

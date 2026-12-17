@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from typing import Any, Callable
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -783,7 +783,7 @@ class TestFixRound1Cli(unittest.TestCase):
     def test_ab_dry_run_never_writes_trail(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             run = TestEvalCli()._cli()
             a, b = self._files(home)
             argv = ("eval", "ab", str(a), str(b), "--phase", "implement", "--seed", "1", "--json")
@@ -795,6 +795,7 @@ class TestFixRound1Cli(unittest.TestCase):
             code2, out2 = run(*argv, "--dry-run")
             self.assertEqual(json.loads(out2), res)
             self.assertFalse((home / "plugin-data" / "factonio" / "trail.db").exists())
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             code3, out3 = run(*argv, "--record-trail")
             self.assertEqual(code3, 0)
             self.assertFalse(json.loads(out3)["dry_run"])
@@ -810,7 +811,7 @@ class TestFixRound1Cli(unittest.TestCase):
 
     def test_bloat_accepts_skill_directories(self):
         expected = sorted(str(p) for p in (PLUGIN_ROOT / "skills").rglob("SKILL.md"))
-        self.assertEqual(len(expected), 9)
+        self.assertEqual(len(expected), 10)
         with isolated_hermes_home() as home:
             run = TestEvalCli()._cli()
             code, out = run("eval", "bloat", str(PLUGIN_ROOT / "skills"), "--json")
@@ -838,7 +839,7 @@ class TestFixRound1Cli(unittest.TestCase):
             st = self._standalone("bloat", "skills", "--json", home=home)
             sres = json.loads(st.stdout)
             self.assertTrue(sres["ok"], st.stdout + st.stderr)
-            self.assertEqual(len(sres["results"]), 9)
+            self.assertEqual(len(sres["results"]), 10)
             self.assertEqual(st.returncode, 0, st.stderr)
 
     def test_standalone_strict_vendor_and_metadata_labels(self):
@@ -911,7 +912,7 @@ class TestFixRound3BloatExitCodes(unittest.TestCase):
             code, out = run("eval", "bloat", str(PLUGIN_ROOT / "skills"), "--json")
             res = json.loads(out)
             self.assertEqual(code, 0, out)
-            self.assertEqual(len(res["results"]), 9)
+            self.assertEqual(len(res["results"]), 10)
             self.assertTrue(all((r["soft_tokens"], r["hard_tokens"]) == (3000, 4500) for r in res["results"]))
             for r in res["results"]:
                 expected = "over_budget" if r["estimated_tokens"] > 4500 else "warn" if r["estimated_tokens"] > 3000 else "ok"
@@ -938,7 +939,7 @@ class TestFixRound3BloatExitCodes(unittest.TestCase):
                 st = subprocess.run([sys.executable, "-S", str(self.SCRIPT), "bloat", "skills", *extra, "--json"],
                                     capture_output=True, text=True, cwd=str(PLUGIN_ROOT), env=env, timeout=60)
                 self.assertEqual(st.returncode, expect, st.stdout + st.stderr)
-                self.assertEqual(len(json.loads(st.stdout)["results"]), 9)
+                self.assertEqual(len(json.loads(st.stdout)["results"]), 10)
 
 
 class TestFixRound4DefaultLabelRedaction(unittest.TestCase):

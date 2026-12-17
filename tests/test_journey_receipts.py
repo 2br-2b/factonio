@@ -867,13 +867,15 @@ class TestJourneyAcceptanceMechanicalVerification(unittest.TestCase):
     """A real ``journey_perf`` Harness whose head relaxes the target: owner acceptance, Mechanical Verification,
     reuse and landing (`hermes factonio harness approve --accept-journey-loosening` runs as the owner here)."""
 
-    def _relaxed(self, home: Path, *, commit: bool = False, then: str = "", pinned: bool = False
-                 ) -> tuple[Path, str, str]:
+    def _relaxed(self, home: Path, *, commit: bool = False, then: str = "", pinned: bool = False,
+                 companion: str = "") -> tuple[Path, str, str]:
         """``(repo, base, head)``: ``head`` on branch ``relax`` raises the target, or with ``pinned`` instead changes
-        the pinned probe and fixture (the hook runs ``then`` after measuring)."""
+        the pinned probe and fixture (the hook runs ``then`` after measuring); it also writes any ``companion``."""
         repo, base, _ = _journey_feature_repo(home, commit=commit, then=then)
         _register_repo(repo)
         _git(repo, "checkout", "-q", "-b", "relax")
+        if companion:
+            _write(repo, companion, "pins the relaxed target\n")
         if pinned:
             _write(repo, "tools/probe.py", "print('probe v1')\n")
             _write(repo, "fixtures/home/a.json", '{"v": 1}\n')
@@ -890,10 +892,27 @@ class TestJourneyAcceptanceMechanicalVerification(unittest.TestCase):
         return run_mechanical_verify("acme/svc", WORKSTREAM, branch="relax", head_sha=head,
                                      run_mechanical_checks_fn=spy or _RunnerSpy())
 
-    def _accept(self, head: str, base: str = "main") -> dict[str, Any]:
+    def _accept(self, head: str, base: str = "main", **kw: Any) -> dict[str, Any]:
         from factonio.repos.journey_acceptance import accept_journey_loosening_change
 
-        return accept_journey_loosening_change("acme/svc", ref=head, base_ref=base, why="owner relaxes the bound")
+        return accept_journey_loosening_change("acme/svc", ref=head, base_ref=base, why="owner relaxes the bound", **kw)
+
+    def test_a_companion_acceptance_passes_its_head_and_a_new_head_voids_it(self):
+        with isolated_hermes_home() as home:
+            repo, _, head = self._relaxed(home, companion="docs/contract.md")
+            accepted = self._accept(head, allowed_paths=["docs/contract.md"])["journey_acceptance"]
+            self.assertEqual(accepted["allowed_paths"], ["docs/contract.md"])
+            spy = _RunnerSpy()
+            res = self._run(head, spy)
+            self.assertEqual((res["status"], res["receipt"][ja.ACCEPTED_KEY]["decision_id"]),
+                             ("pass", accepted["decision_id"]), res["reasons"])
+            _git(repo, "checkout", "-q", "relax")
+            _write(repo, "docs/contract.md", "pins it again\n")
+            new_head = _commit_all(repo, "touch the companion again")
+            _git(repo, "checkout", "-q", "main")
+            moved = self._run(new_head, spy)
+            self.assertEqual((moved["status"], moved["receipt"]["gate_loosening"]["loosened"]), ("fail", True))
+            self.assertNotIn(ja.ACCEPTED_KEY, moved["receipt"])
 
     def test_mechanical_verification_passes_only_an_exactly_accepted_head(self):
         from factonio.orchestrator.mechanical_verify import mechanical_verify_sections

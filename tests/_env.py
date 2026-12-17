@@ -50,10 +50,11 @@ def profile_free_temp_root() -> Path:
 
 
 @contextlib.contextmanager
-def isolated_hermes_home(root: Path | None = None, *, stores: bool = False) -> Iterator[Path]:
-    """Run inside a brand-new temporary HERMES_HOME (under ``root`` when given) with isolated Kanban env vars;
-    ``stores`` initializes Factonio's `kanban.db` and `trail.db` there (every land path refuses while either is
-    missing)."""
+def isolated_hermes_home(root: Path | None = None, *, stores: bool = False, fresh: bool = False) -> Iterator[Path]:
+    """Run inside a brand-new temporary HERMES_HOME (under ``root`` when given) with isolated Kanban env vars: a home
+    whose empty `trail.db` exists (Trail writers append only to an existing one; only Workstream start creates it),
+    with ``stores`` an installed one whose empty `kanban.db` exists too (Factonio creates a Card only on both), or with
+    ``fresh`` a fresh install with neither store."""
     with tempfile.TemporaryDirectory(prefix="factonio-test-home-", dir=root) as tmp:
         fake_user_home = Path(tmp)
         home = fake_user_home / ".hermes"
@@ -109,6 +110,8 @@ def isolated_hermes_home(root: Path | None = None, *, stores: bool = False) -> I
             with mock.patch("factonio.config.config._ancestor_environs", return_value=[]):
                 if stores:
                     init_land_stores()
+                elif not fresh:
+                    init_trail_store()
                 yield home
         finally:
             _join_gate_refresher()
@@ -119,12 +122,23 @@ def isolated_hermes_home(root: Path | None = None, *, stores: bool = False) -> I
                     os.environ[k] = v
 
 
+def init_trail_store(db_path: Path | None = None, *, absent: bool = False) -> Path:
+    """Create the active home's (or ``db_path``'s) empty `trail.db` (schema only), as Workstream start does on a
+    fresh install, and return its path; an existing store is left as it is, unless ``absent`` (nothing before created
+    one) makes it an ``AssertionError``."""
+    from factonio.trail.store import connect, resolve_db_path
+
+    path = resolve_db_path(db_path)
+    if absent and os.path.lexists(path):
+        raise AssertionError(f"{path.name} already exists: a read or refused write created it")
+    connect(db_path, create=True).close()
+    return path
+
+
 def init_land_stores() -> None:
     """Create the active home's empty `kanban.db` and `trail.db` (schemas only)."""
     from hermes_cli.kanban_db_connect import connect_closing
 
-    from factonio.trail.store import connect
-
     with connect_closing():
         pass
-    connect().close()
+    init_trail_store()

@@ -32,7 +32,9 @@ Each Workstream runs Define, an optional Design, Build and Verify. The [Manual](
 
 A rejected **Verdict** starts a bounded Retry, and a Change lands only at its exact verified head. The [Manual](https://factonio.omnim.ai/docs/learn/retries-panels-stacking-and-trail/#the-exact-head-merge-gate) explains both.
 
-- Retries stop at `max_retries` and report only observable symptoms.
+- Retries stop at `max_retries` and report only observable symptoms. Each Retry Build Card carries the generated findings ledger.
+- Open `scenario` or `verification` findings never get a Build Retry. They go to a scenario fix (a Define amendment) or a verification fix. When a later Verdict reports one `open` again, Verify is refused until a `verification_fix` decision records the fix for that exact recurrence.
+- At the limit no Build is created. One read-only `[assess]` Card decides exactly one outcome (`complete_fix`, `different_approach`, `spec_conflict` or `verification_problem`) with a recommendation, the orchestrator asks the owner once, and only the owner's recorded `retry_limit_decision` (`hermes factonio retry-decision`) lets Builds continue. Nothing proceeds on silence.
 - Forge CI (none for `local`), both checks and every required [specialist reviewer](configuration.md#required-specialist-review-at-publication-and-landing) must pass on the **exact live `head_sha`** (a failing required reviewer only through its own [owner countersign](configuration.md#owner-countersign-of-failing-specialist-reviewers), never a built-in one). The Change then lands with `merge_method` (default `squash`) under `merge_policy: auto`, or waits under the default `merge_policy: ask`.
 - `factonio_change_gate` / `hermes factonio change-gate` read a Change's live HEAD SHA, mergeability, reviews and CI. `--stack` / `stack_change_ids` gate a stack bottom-to-top.
 - `factonio_land_change` / `hermes factonio land-change` land only at the verified HEAD SHA (see the [CLI reference](cli-and-tools.md#cli-subcommands-hermes-factonio-)).

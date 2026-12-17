@@ -34,7 +34,9 @@ for _p in (str(_ROOT / "src"), str(_ROOT)):
 
 from tests._env import isolated_hermes_home  # noqa: E402
 from tests._mechanical_verify import start_legacy_gate_stub, stop_legacy_gate_stub  # noqa: E402
-from tests._repo_fixtures import Gh, PublishFixture, PublishGh, _check, _complete, _git_env, _pr_node  # noqa: E402
+from tests._repo_fixtures import (  # noqa: E402
+    Gh, PublishFixture, PublishGh, _check, _complete, _git_env, _pr_node, known_workstream,
+)
 
 setUpModule, tearDownModule = start_legacy_gate_stub, stop_legacy_gate_stub
 
@@ -50,6 +52,7 @@ def _card(kind: str, sha: str, verdict: Optional[str], **meta: Any) -> str:
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect_closing
 
+    known_workstream("t-pub")
     body = f"- Repository: `{REPO}`\n- Local branch target: `{BRANCH}` (base=`main`, head=`{sha}`)\n"
     with connect_closing() as conn:
         task_id = kb.create_task(conn, title=f"[verify:{kind}] {REPO}@{BRANCH}", body=body, assignee="factonio",

@@ -885,6 +885,14 @@ _ACTIVE_RECEIPT_IDS_SQL = ACTIVE_DV_SQL.replace("SELECT d.*", "SELECT d.rowid, d
 GateKey = tuple[str, str, tuple[str, Any]]  # (workstream, canonical repo slug, (target_mode, pr_number | branch))
 
 
+def active_receipt_rows(workstreams: Iterable[Any], path: Path, conn: Optional[sqlite3.Connection] = None
+                        ) -> tuple[list[str], Optional[list[sqlite3.Row]]]:
+    """The barrier-clean wanted ``workstreams`` and their active receipt rows, newest first (`read_rows_ro`)."""
+    wanted = [t for t in wanted_workstreams(workstreams) if not contains_holdout_reference(t)]
+    sql = ACTIVE_DV_SQL.format(decisions=RECEIPT_DECISIONS, where=f"AND d.{{ws}} IN ({','.join('?' for _ in wanted)})")
+    return wanted, read_rows_ro(path, sql, [*MECHANICAL_VERIFY_DECISIONS, *wanted], conn) if wanted else []
+
+
 def _receipt_lookup_target(
     target_mode: Any, head_sha: Any, pr_number: Any, branch: Any, base_branch: Any, unit: Any = None
 ) -> dict[str, Any]:

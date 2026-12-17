@@ -415,12 +415,24 @@ def _complete(task_id: str, verdict: Optional[str], **meta: Any) -> None:
         assert kb.complete_task(conn, task_id, summary=f"verdict {verdict}", metadata=metadata), task_id
 
 
+def known_workstream(workstream: str) -> None:
+    """Give ``workstream`` the Trail entry its start records before its first Card: Cards of a Workstream without one
+    leave its pause state unknown, so publish, land and restack refuse it."""
+    from factonio import trail
+
+    if not trail.query_decisions(workstream=workstream, limit=1):
+        trail.record_transition("start_workstream", workstream=workstream, phase="build", why="seed", result="spawned",
+                                evidence={"request": "seeded test Workstream"})
+
+
 def seed_local_verification(repo: str, branch: str, sha: str, base: str = "main", *, verdict: str = "pass",
                             workstream: str = "t-pub") -> list[str]:
-    """Done Code Check + Behavior Check cards stamped for the unpublished ``repo@branch`` at ``sha`` (``verdict``)."""
+    """Done Code Check + Behavior Check cards stamped for the unpublished ``repo@branch`` at ``sha`` (``verdict``), in a
+    `known_workstream`."""
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect_closing
 
+    known_workstream(workstream)
     body = f"- Repository: `{repo}`\n- Local branch target: `{branch}` (base=`{base}`, head=`{sha}`)\n"
     with connect_closing() as conn:
         ids = [kb.create_task(conn, title=f"[verify:{kind}] {repo}@{branch}", body=body, assignee="factonio",

@@ -20,8 +20,11 @@ from ..harness import HARNESS_DIR_NAME, VERIFY_MD_NAME
 from ..foundation.store_kanban import (
     create_workstream_task,
     find_idempotent_task,
+    open_board,
+    preflight_card_creation,
     resolve_calling_session_id,
     resolve_kanban_db_path,
+    state_unknown_boundary,
 )
 from ..summaries import enqueue_best_effort
 from ..foundation.registries import resolve_repo_forge_id
@@ -48,8 +51,10 @@ from .common import (
     unit_field,
     unit_line,
 )
+from ..verification.retry_assessment import retry_decision_stamp_line
 from .contracts import format_impl_repro_section, validate_explicit_repro_file, validate_repro_test_path
-from .guards import guard_closed_workstream, guard_unit_retry_budget, retry_findings_ledger
+from .guards import guard_closed_workstream, guard_non_code_only, retry_findings_ledger
+from .retry_limit import guard_retry_limit
 from .verify_cards import ref_check_cwd, validate_local_branch
 
 _LEADING_BUILD_TAGS_RE = re.compile(r"^(?:\s*\[build\])+\s*", re.IGNORECASE)
@@ -150,24 +155,27 @@ def seed_worktree_branch(
 
 
 def spawn_build_guards(workstream: str, board: Optional[str], repo: Mapping[str, Any], unit: Optional[str],
-                       allow_overflow: bool, allow_closed: bool,
-                       idempotency_key: Optional[str]) -> tuple[dict[str, bool], bool, str]:
-    """``(override evidence actually used, replay, findings ledger section)``: closed-workstream, Unit Retry budget
-    and complete-round guards, then a Retry's generated ``## Findings Ledger`` (``""`` for a Unit's first Build).
+                       allow_closed: bool, idempotency_key: Optional[str]) -> tuple[dict[str, Any], bool, str, str]:
+    """``(trail evidence, replay, decision stamp line, generated sections)``: closed-workstream, non-code-only
+    (`guards.guard_non_code_only`), Retry-limit (`retry_limit.guard_retry_limit`) and complete-round guards, then a Retry's ``## Fix Inventory`` (under an owner's
+    ``complete_fix``) and generated ``## Findings Ledger`` (``""`` for a Unit's first Build).
 
     Must run under `kanban_spawn_lock`. Replaying an existing non-archived ``idempotency_key`` (``replay``) skips
     every guard: ``create_task`` returns that card, so no Retry is spent and no branch is seeded.
     """
     if find_idempotent_task(resolve_kanban_db_path(board), idempotency_key) is not None:
-        return {}, True, ""
+        return {}, True, "", ""
     closed_override, tasks, runs = guard_closed_workstream(workstream, board, allow_closed)
-    overflow, entry = guard_unit_retry_budget(unit, repo, tasks, runs, allow_overflow)
-    ledger = retry_findings_ledger(workstream, board, unit, tasks, runs, retry_number=(entry or {}).get("executions") or 0,
+    guard_non_code_only(workstream, board, unit, tasks, runs)
+    limit = guard_retry_limit(workstream, board, repo, unit, tasks, runs)
+    ledger = retry_findings_ledger(workstream, board, unit, tasks, runs,
+                                   retry_number=(limit["entry"] or {}).get("executions") or 0,
                                    max_retries=resolve_repo_max_retries(repo))
+    decision_id = limit["decision_id"]
     return {
-        **({"retry_overflow_override": True} if overflow else {}),
+        **({"retry_decision_id": decision_id} if decision_id else {}),
         **({"closed_workstream_override": True} if closed_override else {}),
-    }, False, ledger
+    }, False, retry_decision_stamp_line(decision_id) if decision_id else "", limit["fix_inventory"] + ledger
 
 
 def spawn_build_card(
@@ -184,7 +192,6 @@ def spawn_build_card(
     stack_parent_pr: Optional[int] = None,
     repro_test_path: Optional[str] = None,
     unit: Optional[str] = None,
-    allow_retry_overflow: bool = False,
     allow_closed_workstream: bool = False,
     seed_branch: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -192,8 +199,10 @@ def spawn_build_card(
 
     ``unit`` stamps a validated `Unit` slug and enforces the unified `Retry` budget (``resolve_repo_max_retries``;
     unstamped Builds share the Workstream's implicit Unit): a repeat Build card past the budget raises
-    ``ValueError`` unless ``allow_retry_overflow=True``. A Retry is refused while any Verify Card of the Unit is
-    unfinished, and its body ends with the generated ``## Findings Ledger`` (`verification.findings_ledger`). A closed
+    `retry_limit.RetryLimitReached` and spawns at most one assessment Card; only the owner's recorded
+    ``retry_limit_decision`` allows Builds past it, each stamped ``- Retry decision:``. A Retry is refused while any
+    Verify Card of the Unit is unfinished, and its body ends with the generated ``## Findings Ledger``
+    (`verification.findings_ledger`). A closed
     workstream raises unless ``allow_closed_workstream=True``. Both guards run read-only before any card,
     directory or branch exists; used overrides are recorded in the ``spawn_build`` trail row. Guards, branch
     seeding and card creation are serialized by `kanban_spawn_lock`; replaying an existing non-archived
@@ -214,7 +223,6 @@ def spawn_build_card(
     """
     validate_workstream_slug(workstream)
     clean_unit = optional_unit(unit)
-    allow_overflow = strict_flag(allow_retry_overflow, "allow_retry_overflow")
     allow_closed = strict_flag(allow_closed_workstream, "allow_closed_workstream")
     if base_branch is not None:
         base_branch = validate_default_branch(base_branch)
@@ -234,12 +242,12 @@ def spawn_build_card(
         raise ValueError(f"Repository {repo_spec!r} is not registered with Factonio.")
     if seed_branch is not None:
         seed_branch = validate_seed_branch(repo, seed_branch, base_branch=base_branch, stack_parent_pr=stack_parent_pr)
-    with kanban_spawn_lock(resolve_kanban_db_path(board)):
+    with state_unknown_boundary(workstream), kanban_spawn_lock(resolve_kanban_db_path(board)):
         return spawn_build_locked(
             repo, workstream, unit_title, unit_body, parents=parents, session_id=session_id, board=board,
             idempotency_key=idempotency_key, base_branch=base_branch, stack_parent_pr=stack_parent_pr,
-            repro_test_path=repro_test_path, clean_unit=clean_unit, allow_overflow=allow_overflow,
-            allow_closed=allow_closed, seed_branch=seed_branch,
+            repro_test_path=repro_test_path, clean_unit=clean_unit, allow_closed=allow_closed,
+            seed_branch=seed_branch,
         )
 
 
@@ -257,17 +265,15 @@ def spawn_build_locked(
     stack_parent_pr: Optional[int],
     repro_test_path: Optional[str],
     clean_unit: Optional[str],
-    allow_overflow: bool,
     allow_closed: bool,
     seed_branch: Optional[str] = None,
 ) -> dict[str, Any]:
     """`spawn_build_card` after input validation, holding `kanban_spawn_lock`."""
-    from hermes_cli.kanban_db_connect import connect_closing
-
     from ..repos import ensure_worktrees_excluded
 
-    overrides, replay, ledger_section = spawn_build_guards(workstream, board, repo, clean_unit, allow_overflow,
-                                                           allow_closed, idempotency_key)
+    preflight_card_creation(workstream, board)  # paused or unknown state: refused before any guard or branch
+    overrides, replay, decision_line, ledger_section = spawn_build_guards(workstream, board, repo, clean_unit,
+                                                                          allow_closed, idempotency_key)
     slug = str(repo["slug"])
     full_repo = str(repo["repo"])
     repo_path = str(repo["path"])
@@ -309,6 +315,7 @@ def spawn_build_locked(
         f"- Repository: `{full_repo}` (`{repo_path}`)\n"
         f"- Workstream: `{workstream}`\n"
         f"{unit_line(clean_unit)}"
+        f"{decision_line}"
         f"- Specification: `{spec_path}`\n"
         f"{design_line}"
         f"- Default branch: `{repo.get('default_branch', 'main')}`\n"
@@ -337,7 +344,7 @@ def spawn_build_locked(
 
     card_title = f"[build] {_LEADING_BUILD_TAGS_RE.sub('', unit_title.strip())}"[:120]
     effective_session_id = resolve_calling_session_id(session_id)
-    with connect_closing(board=board) as conn:
+    with open_board(board) as conn:
         task_id = create_workstream_task(
             conn,
             title=card_title,

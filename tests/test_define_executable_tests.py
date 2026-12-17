@@ -86,7 +86,7 @@ class TestReproDirPath(unittest.TestCase):
         from factonio import orchestrator
         from factonio.foundation.vocabulary import contains_holdout_reference
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             path = config.repro_dir_path(WORKSTREAM)
             self.assertEqual(path, config.run_data_dir(WORKSTREAM) / "repro")
             self.assertTrue(path.is_relative_to(home))
@@ -103,7 +103,7 @@ class TestReproDirPath(unittest.TestCase):
         from factonio.config.config import holdout_dir_path, repro_dir_path
         from factonio.evals.eval_skills import audit_barrier_leaks
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             repro = repro_dir_path(WORKSTREAM) / "test_repro_crash.py"
             hidden = holdout_dir_path(WORKSTREAM) / "01-crash.py"
             for phase in ("implement", "verify-diff"):
@@ -147,7 +147,7 @@ class TestStartWorkstreamBug(unittest.TestCase):
     def test_bug_define_card_links_repro_dir(self):
         from factonio.orchestrator import repro_dir_path, start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream("acme/sample", "Crash on empty body", mode="bug", issue_number=9)
             repro = repro_dir_path(res["workstream"])
@@ -163,7 +163,7 @@ class TestStartWorkstreamBug(unittest.TestCase):
     def test_non_bug_kinds_get_prose_only_holdouts_without_repro(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for n, kind in enumerate(("feature", "refactor", "perf"), 1):
                 with self.subTest(kind=kind):
@@ -183,7 +183,7 @@ class TestStartWorkstreamBug(unittest.TestCase):
     def test_skip_define_bug_omits_define_only_contract(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream("acme/sample", "Crash on empty body", mode="bug", issue_number=8, skip_define=True)
             self.assertEqual((res["phase"], res["repro_dir"]), ("build", None))
@@ -196,7 +196,7 @@ class TestSpawnImplementationRepro(unittest.TestCase):
     def test_omitted_when_repro_dir_absent_or_empty(self):
         from factonio.config.config import repro_dir_path
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn()
             self.assertEqual((res["repro_linked"], res["repro_dir"]), (False, None))
@@ -212,7 +212,7 @@ class TestSpawnImplementationRepro(unittest.TestCase):
     def test_auto_discovers_regular_files_before_barrier(self):
         from factonio.trail import query_decisions
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             repro = _seed_repro(("test_b.mjs", "test_a.py"))
             (repro / ".gitkeep").write_text("", encoding="utf-8")
@@ -235,7 +235,7 @@ class TestSpawnImplementationRepro(unittest.TestCase):
             self.assertTrue(row["evidence"]["repro_linked"])
 
     def test_explicit_repro_test_path_and_cap(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             explicit_dir = home.resolve() / "define-out"
             explicit_dir.mkdir()
@@ -252,7 +252,7 @@ class TestSpawnImplementationRepro(unittest.TestCase):
             self.assertNotIn("test_16.py", capped)
 
     def test_invalid_explicit_path_raises_before_any_card(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             bad = ["", "   ", 7, b"x.py", ["x.py"], "a`b.py", "a\nb.py", "a\x00b.py", "x" * 1025,
                    "/runs/t/holdout/01.py", "HOLDOUT/x.py"]
@@ -264,7 +264,7 @@ class TestSpawnImplementationRepro(unittest.TestCase):
     def test_symlinked_or_non_dir_repro_fails_closed(self):
         from factonio.config.config import repro_dir_path, run_data_dir
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             real = home / "elsewhere"
             real.mkdir()
@@ -346,7 +346,7 @@ class TestSpawnImplementationRepro(unittest.TestCase):
         for forge, base, expected in (("github", None, "origin/main"), ("gitlab", None, "origin/main"),
                                       ("local", None, "main"), ("github", "feat/x", "origin/feat/x"),
                                       ("local", "feat/x", "feat/x")):
-            with self.subTest(forge=forge, base=base), isolated_hermes_home() as home:
+            with self.subTest(forge=forge, base=base), isolated_hermes_home(stores=True) as home:
                 local = home / "dev" / "sample"
                 local.mkdir(parents=True)
                 subprocess.run(["git", "init", "-q", "-b", "main", str(local)], check=True)
@@ -379,7 +379,7 @@ class TestSpawnImplementationRepro(unittest.TestCase):
     def test_tool_fails_closed_and_auto_discovers(self):
         tool = _spawn_tool()
         args = {"repo": "acme/sample", "workstream": WORKSTREAM, "title": "x", "body": "y"}
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for value in ("/runs/t/holdout/a.py", "", 3):
                 with self.subTest(value=value):
@@ -416,7 +416,7 @@ class TestExplicitReproFileFailsClosed(unittest.TestCase):
         }
 
     def test_api_refuses_unsafe_paths_without_cards(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for case, value in self._unsafe_paths(home.resolve()).items():
                 with self.subTest(case=case), self.assertRaises(ValueError) as ctx:
@@ -426,7 +426,7 @@ class TestExplicitReproFileFailsClosed(unittest.TestCase):
 
     def test_tool_refuses_unsafe_paths_without_cards(self):
         tool = _spawn_tool()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for case, value in self._unsafe_paths(home.resolve()).items():
                 with self.subTest(case=case):
@@ -438,7 +438,7 @@ class TestExplicitReproFileFailsClosed(unittest.TestCase):
     def test_symlink_into_hidden_scenarios_refused(self):
         from factonio.config.config import holdout_dir_path
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             hidden = holdout_dir_path(WORKSTREAM)
             hidden.mkdir(parents=True, exist_ok=True)
@@ -451,7 +451,7 @@ class TestExplicitReproFileFailsClosed(unittest.TestCase):
 
     def test_regular_file_accepted_by_api_and_tool(self):
         tool = _spawn_tool()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             regular = home.resolve() / "test_bug.py"
             regular.write_text("raise SystemExit(1)\n", encoding="utf-8")
@@ -494,7 +494,7 @@ class TestExplicitReproPathCrossCwd(unittest.TestCase):
         return regression
 
     def test_api_refuses_relative_paths_from_author_cwd(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             regression = self._author(home.resolve())
             with _Chdir(regression.parent):
@@ -507,7 +507,7 @@ class TestExplicitReproPathCrossCwd(unittest.TestCase):
 
     def test_tool_refuses_relative_paths_from_author_cwd(self):
         tool = _spawn_tool()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             regression = self._author(home.resolve())
             with _Chdir(regression.parent):
@@ -520,7 +520,7 @@ class TestExplicitReproPathCrossCwd(unittest.TestCase):
 
     def test_absolute_path_readable_from_other_worker_cwd(self):
         tool = _spawn_tool()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             regression = self._author(home.resolve())
             with _Chdir(regression.parent):
@@ -792,7 +792,7 @@ class TestEndToEndBugRepro(unittest.TestCase):
         from factonio.harness import prove_red_before_green
         from factonio.foundation.vocabulary import contains_holdout_reference
 
-        with isolated_hermes_home() as home, tempfile.TemporaryDirectory() as scratch:
+        with isolated_hermes_home(stores=True) as home, tempfile.TemporaryDirectory() as scratch:
             repo, base = self._repo(home)
             repro = _seed_repro(())
             (repro / "test_wc_empty.py").write_text(_REPRO_TEST, encoding="utf-8")

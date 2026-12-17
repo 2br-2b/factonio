@@ -10,6 +10,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, Optional
 
@@ -61,6 +62,18 @@ MECHANICAL_VERIFY_DECISIONS: tuple[str, ...] = (MECHANICAL_VERIFY_DECISION, "det
 # `trail.db` decision name of an owner's exact acceptance of one Change's journey-contract loosening (reserved).
 JOURNEY_ACCEPTANCE_DECISION = "journey_contract_acceptance"
 JOURNEY_ACCEPTANCE_SCHEMA_VERSION = 1
+# `trail.db` decision names of an owner's Workstream pause / resume (reserved); the latest of the two is authoritative.
+PAUSE_WORKSTREAM_DECISION = "pause_workstream"
+RESUME_WORKSTREAM_DECISION = "resume_workstream"
+WORKSTREAM_PAUSE_DECISIONS: tuple[str, ...] = (PAUSE_WORKSTREAM_DECISION, RESUME_WORKSTREAM_DECISION)
+# `trail.db` decision name of the board a Workstream's first Card was created on, when no start entry recorded one
+# (reserved); with ``start_workstream`` these are the origin rows naming the one board a Workstream lives on.
+WORKSTREAM_BOARD_DECISION = "workstream_board"
+ORIGIN_DECISIONS: tuple[str, ...] = ("start_workstream", WORKSTREAM_BOARD_DECISION)
+# Idempotency-key prefix of a pause's unassigned hold Card.
+PAUSE_HOLD_KEY_PREFIX = "factonio-pause:"
+# Idempotency-key prefix of a Verify Card the owner's resume creates: ``<prefix><pause id>:<run nonce>:...``.
+RESUME_CARD_KEY_PREFIX = "factonio-resume:"
 JOURNEY_ACCEPTANCE_ACTOR = "cli"  # only the owner CLI writes one
 WORKSTREAM_MODES: tuple[str, ...] = ("feature", "bug", "quick", "refactor", "perf", "investigate")
 # Global `otlp_export` setting: which live pipeline-trace sinks run (`off` is the default).
@@ -148,6 +161,8 @@ VERIFY_PHASES: frozenset[str] = frozenset({"verify-code", "verify-behavior"})
 # Owner-configured specialist reviewer Cards: their own phase, deliberately outside `VERIFY_PHASES`, so no built-in
 # Code Check / Behavior Check / Verification Panel reader ever counts one.
 SPECIALIST_PHASE = "verify-specialist"
+# The read-only Retry-limit assessment Card: neither a Build nor a Verify Card for any reader.
+ASSESS_PHASE = "assess"
 
 # --- GLOSSARY.md read-compatibility ----------------------------------------------------------------
 # Writers emit the canonical names (`build`, `verify-code`, `verify-behavior`); historical `kanban.db` /
@@ -155,7 +170,7 @@ SPECIALIST_PHASE = "verify-specialist"
 PHASE_ALIASES: dict[str, str] = {"implement": "build"}
 # Card / eval phases: every canonical key plus legacy and separator spellings.
 CARD_PHASES: tuple[str, ...] = (
-    "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", SPECIALIST_PHASE,
+    "define", "design", "build", "verify-code", "verify-behavior", "verify-formal", SPECIALIST_PHASE, ASSESS_PHASE,
 )
 CARD_PHASE_ALIASES: dict[str, str] = {
     "implement": "build",
@@ -187,6 +202,8 @@ CARD_PHASE_ALIASES: dict[str, str] = {
     "verify-specialist": SPECIALIST_PHASE,
     "verify_specialist": SPECIALIST_PHASE,
     "verify:specialist": SPECIALIST_PHASE,
+    "assess": ASSESS_PHASE,
+    "assessment": ASSESS_PHASE,
     "definition": "define",
     "define": "define",
 }
@@ -577,6 +594,21 @@ def duration_or_none(value: Any) -> Optional[float]:
     return round(seconds, 3) + 0.0 if math.isfinite(seconds) else None
 
 
+def parse_iso(value: str) -> datetime:
+    """Parse ISO-8601 as an aware UTC datetime; ``ValueError`` for anything unrepresentable."""
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        # Offsets at 0001-01-01 / 9999-12-31 fall outside datetime's range once shifted to UTC.
+        return dt.astimezone(timezone.utc)
+    except OverflowError:
+        raise ValueError(f"timestamp {value!r} is out of range in UTC") from None
+
+
 def timeout_or_none(value: Any) -> Optional[int]:
     """A positive integer timeout in seconds, else ``None`` (booleans and floats are rejected, not coerced)."""
     return value if type(value) is int and value > 0 else None
@@ -699,3 +731,16 @@ def scrub_loosening_hints(why: str, fallback: str) -> str:
     clauses = re.split(r"\s*;\s*|,\s+or\s+", why)
     kept = [c for c in clauses if c and not any(t in norm_token_text(c) for t in tokens)]
     return "; ".join(kept) or fallback
+
+
+class StateUnknown(Exception):
+    """``state_unknown``: a store (the board or the Decision Trail) or a Workstream's history cannot be established, so
+    nothing was created or decided. Every surface renders it as ``{ok: false, workstream, blocked_by: "state_unknown",
+    error}``; the stores raise it themselves, as their own failure type (`store_kanban.CardStateUnknown`, a refused
+    Card, and `trail.store.TrailUnavailable`, a ``sqlite3.OperationalError``)."""
+
+    blocked_by = "state_unknown"
+
+    def __init__(self, message: str, workstream: Optional[str] = None) -> None:
+        super().__init__(message if message.startswith("state_unknown") else f"state_unknown: {message}")
+        self.workstream = workstream

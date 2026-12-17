@@ -188,7 +188,7 @@ class TestModelsCommand(unittest.TestCase):
 
 class TestSummaryStore(unittest.TestCase):
     def test_reads_never_create_the_db_and_fail_closed(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             self.assertEqual(summaries.read_ready("card_name"), {})
             self.assertIsNone(summaries.lookup_digest("card_name", "t_1", "d"))
             self.assertFalse(summaries.has_due_pending())
@@ -233,7 +233,7 @@ class TestSummaryStore(unittest.TestCase):
             self.assertTrue(summaries.has_due_pending(now=100.0))
 
     def test_enqueue_rejects_bad_inputs_and_survives_an_unwritable_store(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             for kind, key, fields in (("nope", "t_1", {}), ("card_name", "", {}), ("card_name", " t", {}),
                                       ("card_name", "t\x00", {}), ("card_name", "t_1", ["x"])):
                 with self.subTest(kind=kind, key=key), self.assertRaises(ValueError):
@@ -960,7 +960,7 @@ class TestBrokenStorageFailsClosed(_WaitsForIdleSlots):
         for name, breaker in self.BROKEN.items():
             if name == "mode-000" and hasattr(os, "geteuid") and os.geteuid() == 0:
                 continue
-            with self.subTest(storage=name), isolated_hermes_home() as home, _enabled():
+            with self.subTest(storage=name), isolated_hermes_home(fresh=True) as home, _enabled():
                 breaker(_db(home))
                 try:
                     self._assert_fails_closed(home)

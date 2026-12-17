@@ -17,6 +17,7 @@ from ..config.config import (
     resolve_publish_policy,
 )
 from ..foundation.store_kanban import resolve_env_workstream
+from .agent_tools_common import refusal_fields
 
 
 def cli_trail_context() -> dict[str, Any]:
@@ -102,7 +103,7 @@ def emit_json(data: Any) -> None:
 def emit_error_and_exit(message: Any, as_json: bool, *, stream: Any = None, code: int = 1) -> NoReturn:
     """Report a fail-closed CLI error as ``{"ok": false, "error": ...}`` JSON or ``Error: ...`` text; exit ``code``."""
     if as_json:
-        print(json.dumps({"ok": False, "error": str(message)}, indent=2))
+        print(json.dumps({"ok": False, **refusal_fields(message), "error": str(message)}, indent=2))
     else:
         print(f"Error: {message}", file=stream if stream is not None else sys.stderr)
     sys.exit(code)

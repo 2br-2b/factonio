@@ -96,7 +96,7 @@ def _log_receipt(trail: Any, receipt: dict[str, Any], workstream: str = "t1", re
 
 class TestCardsMechanicalVerifications(unittest.TestCase):
     def test_absent_trail_is_never_created(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             client = _client(_load_plugin_api("factonio_test_mv_cards_absent"))
             body = client.get(f"{BASE}/cards?workstream=t1").json()
             self.assertEqual(body["workstreams"]["t1"]["mechanical_verifications"], [])

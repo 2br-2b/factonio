@@ -11,10 +11,10 @@ rendering is excluded).
 
 ## The bound
 
-Every journey uses `statistic: max`, `target: 2000`, `target_comparison: lt`: every measured sample, including every
-whole 8-client batch, must finish strictly under 2.000 s; never an average, a percentile or a first-result-only figure.
+Every journey uses `statistic: max`, `target: 3000`, `target_comparison: lt`: every measured sample, including every
+whole 8-client batch, must finish strictly under 3.000 s; never an average, a percentile or a first-result-only figure.
 10 samples are measured after 1 warmup, no failure is allowed and each sample has a 30 s timeout. There is no
-`ceiling` and no retry. This is the Factonio sidebar owner's choice (`d_27e321e9ff39`), not a factory-wide default:
+`ceiling` and no retry. This is the Factonio sidebar owner's choice (`d_27e321e9ff39`, raised from 2 s to 3 s by `d_50759eaae332` and `d_56cf059879c3`), not a factory-wide default:
 Factonio has no global latency target.
 
 ## Journeys

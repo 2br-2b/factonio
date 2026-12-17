@@ -191,7 +191,7 @@ class TestRenderedGuidanceStatesOutcomes(unittest.TestCase):
         from factonio.repos import add_repo
         from factonio.setup.profile_setup import WORKER_SOUL_MD, init_factonio_profile
 
-        with isolated_hermes_home(profile_free_temp_root()) as home:
+        with isolated_hermes_home(profile_free_temp_root(), stores=True) as home:
             self.assertNotIn("profiles", home.resolve().parts)
             init_factonio_profile(PLUGIN_ROOT)
             soul = (home / "profiles" / "factonio" / "SOUL.md").read_text(encoding="utf-8")
@@ -402,7 +402,7 @@ class TestContractStrengthAndBudget(unittest.TestCase):
         from factonio.evals.eval_skills import measure_skill_bloat
 
         tokens = [measure_skill_bloat(p) for p in SKILL_FILES]
-        self.assertEqual(len(tokens), 9)
+        self.assertEqual(len(tokens), 10)
         for res in tokens:
             self.assertLessEqual(res["estimated_tokens"], 3000, res)
         self.assertLessEqual(sum(r["estimated_tokens"] for r in tokens), BASE_SKILL_TOKENS)
