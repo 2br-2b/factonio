@@ -196,7 +196,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
     def test_seed_stacked_branch_resolution_and_failures(self):
         from factonio.repos import seed_stacked_branch
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             before = _checkout_state(fx.local)
 
@@ -235,7 +235,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
         from hermes_cli.kanban_db_connect import connect_closing
         from factonio.orchestrator import spawn_build_card
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
 
@@ -302,7 +302,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
         from hermes_cli.kanban_db_connect import connect_closing
         from factonio.orchestrator import spawn_build_card
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register_ask(fx.local)
             before = _checkout_state(fx.local)
@@ -337,7 +337,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
         from hermes_cli.kanban_db_connect import connect_closing
         from factonio.orchestrator import spawn_build_card
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register_ask(fx.local)
             res = spawn_build_card("acme/sample", "acme-sample-t1", "Unit B retry", "Fix B", base_branch="feat/parent",
@@ -362,7 +362,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
         from factonio.orchestrator import spawn_build_card
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             add_repo("local/sample", local_path=str(fx.local))
             res = spawn_build_card("local/sample", "local-sample-t1", "Unit A retry", "Fix A", seed_branch="feat/child")
@@ -377,7 +377,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
         from factonio.orchestrator import spawn_build_card
         from tests._repo_fixtures import _set_repo_field
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register_ask(fx.local)
             # isolated_hermes_home sets HOME to the parent of the yielded `.hermes` dir.
@@ -386,7 +386,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
             self.assertEqual((res["ok"], res["branch_seeded"]), (True, True))
             self.assertEqual(_git(fx.local, "rev-parse", f"refs/heads/{res['branch_name']}"), fx.child_sha)
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register_ask(home / "dev" / "missing")
             before = _side_effects(fx.local)
@@ -397,7 +397,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
     def test_seed_branch_fails_closed_without_any_side_effect(self):
         from factonio.orchestrator import spawn_build_card
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register_ask(fx.local)
             before = _side_effects(fx.local)
@@ -422,7 +422,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
                     spawn_build_card("acme/sample", "acme-sample-t1", "Unit", "Body", **kwargs)
             self.assertEqual(_side_effects(fx.local), before)
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             before = _side_effects(fx.local)
@@ -435,7 +435,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
         from factonio.foundation import store_kanban
         from factonio.orchestrator import build, spawn_build_card
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             exclude = fx.local / ".git" / "info" / "exclude"
@@ -470,7 +470,7 @@ class TestSeedAndStackedSpawn(unittest.TestCase):
         from factonio.orchestrator import spawn_build_card
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             local = home / "dev" / "fake"
             (local / ".git").mkdir(parents=True)
             add_repo("acme/fake", local_path=str(local), clone=False, inspect_remote=False)
@@ -488,7 +488,7 @@ class TestTrueBaseGateMergeAndPatchId(unittest.TestCase):
     def test_gate_reports_true_base_default_branch_and_is_stacked(self):
         from factonio.repos import inspect_pr_gate
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             gh = StackGh({7: _pr_node(7, "feat/child", "c" * 40, "feat/parent")})
             with mock.patch("factonio.repos._run_gh", gh):
                 gate = inspect_pr_gate("acme/sample", 7)
@@ -566,7 +566,7 @@ class TestTrueBaseGateMergeAndPatchId(unittest.TestCase):
     def test_inspect_pr_patch_id_and_drift_use_true_base(self):
         from factonio.repos import assess_trunk_drift, compute_patch_id, inspect_pr_patch_id
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             gh = StackGh({7: _pr_node(7, "feat/child", fx.child_sha, "feat/parent")})
@@ -605,7 +605,7 @@ class TestRestack(unittest.TestCase):
     def test_squash_merged_deleted_parent_restacks_with_identical_patch_id(self):
         from factonio.repos import restack_pr
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             new_main = fx.squash_merge_parent()
@@ -639,7 +639,7 @@ class TestRestack(unittest.TestCase):
     def test_semantic_context_change_requires_reverify(self):
         from factonio.repos import restack_pr
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             fx.squash_merge_parent(main_edit=(3, "main line 3"))
@@ -656,7 +656,7 @@ class TestRestack(unittest.TestCase):
     def test_conflict_aborts_cleanly_without_push_or_retarget(self):
         from factonio.repos import restack_pr
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             fx.squash_merge_parent(main_edit=(5, "main line 5"))
@@ -680,7 +680,7 @@ class TestRestack(unittest.TestCase):
     def test_dry_run_and_no_push_flags(self):
         from factonio.repos import restack_pr
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             fx.squash_merge_parent()
@@ -702,7 +702,7 @@ class TestRestack(unittest.TestCase):
     def test_refuses_closed_pr_and_stale_lease(self):
         from factonio.repos import restack_pr
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             fx.squash_merge_parent()
@@ -731,7 +731,7 @@ class TestRestack(unittest.TestCase):
 
         bad = ("+refs/heads/main:refs/heads/x", "abc:def", "HEAD", "main", "a" * 39, "a" * 40 + ":x", "-" + "a" * 40,
                "g" * 40, "", "a" * 40 + "\n", " " + "a" * 40, "a" * 40 + "\r", "\n" + "b" * 64)
-        with isolated_hermes_home(), mock.patch("factonio.repos._run_gh") as gh, \
+        with isolated_hermes_home(stores=True), mock.patch("factonio.repos._run_gh") as gh, \
                 mock.patch("factonio.repos._run_git") as git:
             for value in bad:
                 for kwargs in ({"old_base_sha": value}, {"verified_head_sha": value}):
@@ -756,7 +756,7 @@ class TestRestack(unittest.TestCase):
     def test_restack_stack_restacks_every_open_child(self):
         from factonio.repos import restack_stack
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             second = fx.add_child("feat/child2", {"c2.txt": "two\n"})
@@ -819,7 +819,7 @@ def _run_cli(*argv: str) -> tuple[int, str]:
 @unittest.skipUnless(shutil.which("git"), "git is required")
 class TestRestackCliAndTools(unittest.TestCase):
     def test_cli_restack_text_json_and_usage(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             fx.squash_merge_parent()
@@ -870,7 +870,7 @@ class TestRestackCliAndTools(unittest.TestCase):
             spawn(base_args)
             self.assertIsNone(card.call_args.kwargs["seed_branch"])
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = StackFixture(home)
             _register(fx.local)
             refused = json.loads(spawn({**base_args, "seed_branch": "feat/child"}))

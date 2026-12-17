@@ -504,7 +504,7 @@ class TestInsightsRoute(unittest.TestCase):
 
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             _write_registry(home, {"acme-api": {"repo": "acme/api"}}, None)
             _seed_unit_cards(home / "kanban.db", [{"id": "a1", "workstream": "ws-one", "runs": [{}]}], time.time())
             path = trail.trail_db_path()

@@ -39,10 +39,13 @@ if UNSUPPORTED_PLATFORM_ERROR is None:
     from .runtime.watchdog import run_watchdog_tick
     from .metrics.worker_observation import ObservationHooks
     from .repos import worktree_hooks
+    from .orchestrator import pause as workstream_pause
     from .trail import add_written_listener
     from .adapters import register_builtin_adapters
+    from .foundation.store_kanban import register_card_gate
 
     register_builtin_adapters()
+    register_card_gate(workstream_pause.card_refusal, workstream_pause.record_board)
 
     PLUGIN_DIR = Path(__file__).resolve().parents[2]
 

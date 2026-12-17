@@ -61,7 +61,7 @@ class TestDetectRepoProfile(unittest.TestCase):
     def test_python_routes_cli_and_workflow(self):
         from factonio.harness import detect_repo_profile
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             profile = detect_repo_profile(repo)
             self.assertIn("python", profile["stack"])
@@ -76,7 +76,7 @@ class TestDetectRepoProfile(unittest.TestCase):
     def test_ci_drive_uses_verification_allowlist(self):
         from factonio.harness import _is_ci_verification_command, _phases_for, detect_repo_profile
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             _write(
                 repo,
@@ -127,7 +127,7 @@ class TestDetectRepoProfile(unittest.TestCase):
     def test_node_rust_go_make_flask_express_detection(self):
         from factonio.harness import detect_repo_profile
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = home / "poly"
             _write(repo, "package.json", json.dumps({
                 "name": "@acme/tool", "bin": {"acme": "bin/acme.js"},
@@ -175,7 +175,7 @@ class TestDetectRepoProfile(unittest.TestCase):
             ({}, {"packageManager": 3}, "npm install", ["npm run build"], ["npm test"], ["npm run lint"],
              ["npm start", "npm run dev"]),
         ]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             for i, (lockfiles, extra, setup, build, test, lint, start) in enumerate(cases):
                 with self.subTest(case=i):
                     repo = home / f"node{i}"
@@ -195,7 +195,7 @@ class TestDetectRepoProfile(unittest.TestCase):
             ({"pyproject.toml": "[project]\nname='p'\n", "Pipfile.lock": "{}"}, "pipenv install"),
             ({"pyproject.toml": "[project]\nname='p'\n"}, "python3 -m pip install -e ."),
         ]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             for i, (files, setup) in enumerate(cases):
                 with self.subTest(setup=setup):
                     repo = home / f"py{i}"
@@ -227,7 +227,7 @@ class TestDetectRepoProfile(unittest.TestCase):
         from factonio.harness import detect_repo_profile
         from factonio.harness.detect import build_feature_map
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = home / "mono"
             repo.mkdir()
             _git(repo, "init", "-q")
@@ -276,7 +276,7 @@ class TestDetectRepoProfile(unittest.TestCase):
         from factonio.harness import detect_repo_profile
         from factonio.harness.detect import build_feature_map
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = home / "data-mono"
             _write(repo, "pnpm-workspace.yaml",
                    "packages:\n  - 'packages/*'\n  - 123\n  - true\n  - null\n  - \"apps/a,b\"\n"
@@ -297,7 +297,7 @@ class TestDetectRepoProfile(unittest.TestCase):
     def test_workspace_discovery_without_root_package_json_or_go_mod(self):
         from factonio.harness import detect_repo_profile
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = home / "bare"
             _write(repo, "pnpm-workspace.yaml", "packages: ['pkgs/*']\n")
             _write(repo, "pkgs/a/package.json", "{}")
@@ -314,7 +314,7 @@ class TestDetectRepoProfile(unittest.TestCase):
     def test_scaffolded_js_property_hook_uses_detected_manager(self):
         from factonio import harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = home / "pnpm-app"
             repo.mkdir()
             _git(repo, "init", "-q")
@@ -331,7 +331,7 @@ class TestDetectRepoProfile(unittest.TestCase):
     def test_git_probes_use_no_optional_locks(self):
         from factonio import harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             harness.bootstrap_verify_harness(str(repo))
             calls: list[list[str]] = []
@@ -356,7 +356,7 @@ class TestBootstrap(unittest.TestCase):
         from factonio import harness
         from factonio.trail import query_decisions
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             head = _git(repo, "rev-parse", "HEAD")
             hooks = [
@@ -414,7 +414,7 @@ class TestBootstrap(unittest.TestCase):
     def test_invalid_hooks_and_unknown_repo_raise(self):
         from factonio import harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             for bad in (
                 [{"name": "x", "kind": "nope", "command": "true"}],
@@ -434,7 +434,7 @@ class TestBootstrap(unittest.TestCase):
         from factonio import harness
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             add_repo("acme/svc", local_path=str(repo), clone=False, inspect_remote=False)
             res = harness.bootstrap_verify_harness("acme/svc")
@@ -449,7 +449,7 @@ class TestDiscoverCheckHooks(unittest.TestCase):
     def test_verify_md_only_harness_is_supported(self):
         from factonio.harness import check_harness, discover_harness, show_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             _write(repo, ".factonio/verify.md", self.HAND_MD)
             info = discover_harness(repo)
@@ -471,7 +471,7 @@ class TestDiscoverCheckHooks(unittest.TestCase):
     def test_check_reports_missing_sections_schema_and_dead_globs(self):
         from factonio.harness import bootstrap_verify_harness, check_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             missing = check_harness(str(repo))
             self.assertFalse(missing["ok"])
@@ -499,7 +499,7 @@ class TestDiscoverCheckHooks(unittest.TestCase):
     def test_doctor_and_hook_failures(self):
         from factonio.harness import bootstrap_verify_harness, check_harness, run_harness_hooks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             bootstrap_verify_harness(str(repo), hooks=[
                 {"name": "ok", "kind": "static_check", "command": "echo fine"},
@@ -547,7 +547,7 @@ class TestAudit(TemplateRepoTestCase):
     def test_missing_and_clean(self):
         from factonio.harness import audit_harness, bootstrap_verify_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self.template.clone(home)
             missing = audit_harness(str(repo))
             self.assertEqual((missing["severity"], missing["drifted"]), ("missing", True))
@@ -562,7 +562,7 @@ class TestAudit(TemplateRepoTestCase):
     def test_drift_detection_is_read_only(self):
         from factonio.harness import audit_harness, bootstrap_verify_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self.template.clone(home)
             bootstrap_verify_harness(str(repo))
             _commit_all(repo, "add harness")
@@ -603,7 +603,7 @@ class TestAudit(TemplateRepoTestCase):
     def test_orphaned_globs_and_explicit_base(self):
         from factonio.harness import audit_harness, bootstrap_verify_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self.template.clone(home)
             first = _git(repo, "rev-parse", "HEAD")
             bootstrap_verify_harness(str(repo))
@@ -627,7 +627,7 @@ class TestAudit(TemplateRepoTestCase):
     def test_covered_feature_edit_is_advisory_not_drifted(self):
         from factonio.harness import audit_harness, bootstrap_verify_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self.template.clone(home)
             bootstrap_verify_harness(str(repo))
             _commit_all(repo, "add harness")
@@ -647,7 +647,7 @@ class TestSurfaces(unittest.TestCase):
         return harness_cli()
 
     def test_cli_subcommands(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             run = self._cli()
 
@@ -687,7 +687,7 @@ class TestSurfaces(unittest.TestCase):
     def test_tool_handler_and_schema(self):
         from factonio.entrypoints.agent_tools import register_tools
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             ctx = _FakeCtx()
             register_tools(ctx)
@@ -711,7 +711,7 @@ class TestSurfaces(unittest.TestCase):
     def test_harness_audit_blueprint_registered(self):
         import factonio
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             ctx = _FakeCtx()
             factonio.register(ctx)
             self.assertIn("harness-audit", ctx.blueprints)
@@ -741,7 +741,7 @@ class TestFixRound1Regressions(unittest.TestCase):
     def _bootstrap_check(self, files: dict[str, str]) -> tuple[list[str], dict[str, Any]]:
         from factonio.harness import bootstrap_verify_harness, check_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = home / "collide"
             repo.mkdir()
             _git(repo, "init", "-q")
@@ -767,7 +767,7 @@ class TestFixRound1Regressions(unittest.TestCase):
         from factonio.harness import audit_harness, bootstrap_verify_harness, check_harness, show_harness
 
         run = harness_cli()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             bootstrap_verify_harness(str(repo), hooks=[{"name": "ok", "kind": "static_check", "command": "true"}])
             _commit_all(repo, "harness")
@@ -809,7 +809,7 @@ class TestFixRound1Regressions(unittest.TestCase):
         from factonio.harness import bootstrap_verify_harness, check_harness
 
         run = harness_cli()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             ctx = _FakeCtx()
             register_tools(ctx)
@@ -867,7 +867,7 @@ class TestTimeoutKillsDescendants(unittest.TestCase):
     def test_hook_timeout_kills_shell_descendants(self):
         from factonio.harness import run_harness_hooks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             command, pidfile, marker = self._compound(home)
             started = time.monotonic()
             res = run_harness_hooks(home, hooks=[{"name": "slow", "kind": "custom", "command": command}], timeout=1)
@@ -878,7 +878,7 @@ class TestTimeoutKillsDescendants(unittest.TestCase):
     def test_doctor_timeout_kills_shell_descendants(self):
         from factonio import harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             command, pidfile, marker = self._compound(home)
             started = time.monotonic()
             doc = harness._run_doctor(home, [command], timeout=1)
@@ -889,7 +889,7 @@ class TestTimeoutKillsDescendants(unittest.TestCase):
     def test_argv_timeout_and_normal_output_still_work(self):
         from factonio.harness import _run_command
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = _run_command([sys.executable, "-c", "import time; time.sleep(5)"], home, 1)
             self.assertTrue(res["timed_out"])
             self.assertIn("Timed out after 1s", res["stderr"])
@@ -905,7 +905,7 @@ class TestTestDirsExcludedFromSurfaces(unittest.TestCase):
         from factonio.harness import _TEST_DIRS, bootstrap_verify_harness, check_harness, detect_repo_profile
 
         self.assertEqual(_TEST_DIRS, frozenset({"tests", "test", "spec", "__tests__"}))
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             _write(repo, "tests/test_fixture.py", (
                 "@router.get('/login')\ndef login():\n    pass\n\n"
@@ -1013,7 +1013,7 @@ class TestRepoDogfoodHarness(unittest.TestCase):
         without writing to the checkout."""
         from factonio.harness import audit_harness, check_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _copy_tracked_checkout(PLUGIN_ROOT, home / "dogfood" / "factonio")
             _git(repo, "status", "--porcelain")  # refresh the stat cache before fingerprinting
             before = (_index_fingerprint(repo), _git(repo, "status", "--porcelain", "--untracked-files=all"),
@@ -1071,7 +1071,7 @@ class TestBlackboxIsolationRecipe(unittest.TestCase):
         for shell in ("bash", "sh"):
             if not shutil.which(shell):
                 self.fail(f"{shell} is required to execute the documented recipe")
-            with self.subTest(shell=shell), isolated_hermes_home() as scratch:
+            with self.subTest(shell=shell), isolated_hermes_home(stores=True) as scratch:
                 tmpdir = scratch / "tmp"
                 checkout = scratch / "checkout"
                 tmpdir.mkdir()
@@ -1151,7 +1151,7 @@ class TestCommittedHarnessCliCommands(unittest.TestCase):
                  if source == "harness.json" and set(self.READ_ONLY) & set(argv)]
         self.assertEqual(len(drive), len(self.READ_ONLY), drive)
         for argv in drive:
-            with self.subTest(argv=argv), isolated_hermes_home():
+            with self.subTest(argv=argv), isolated_hermes_home(stores=True):
                 out, err, code = io.StringIO(), io.StringIO(), 0
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     try:
@@ -1205,7 +1205,7 @@ class TestParallelHooks(unittest.TestCase):
         environ = {k: v for k, v in os.environ.items() if k != "FACTONIO_PARALLEL_HOOKS"}
         if env is not None:
             environ["FACTONIO_PARALLEL_HOOKS"] = env
-        with isolated_hermes_home() as home, mock.patch("factonio.harness._run_command", fake), \
+        with isolated_hermes_home(stores=True) as home, mock.patch("factonio.harness._run_command", fake), \
                 mock.patch.dict(os.environ, environ, clear=True), mock.patch("os.cpu_count", return_value=cpus):
             return run_harness_hooks(home, hooks=[dict(h) for h in self.HOOKS], **kwargs)
 
@@ -1329,7 +1329,7 @@ class TestParallelHooks(unittest.TestCase):
     def test_check_harness_forwards_parallel_hooks(self):
         from factonio.harness import bootstrap_verify_harness, check_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             bootstrap_verify_harness(str(repo), hooks=[{"name": "ok", "kind": "static_check", "command": "true"}])
             for flag in (False, True):
@@ -1371,7 +1371,7 @@ class TestParallelHooks(unittest.TestCase):
         hooks += [{"name": "probe", "kind": "custom", "command": probe},
                   {"name": "caches", "kind": "custom", "command": write_caches}]
         for parallel in (False, True):
-            with self.subTest(parallel_hooks=parallel), isolated_hermes_home() as home:
+            with self.subTest(parallel_hooks=parallel), isolated_hermes_home(stores=True) as home:
                 repo = _make_repo(home)
                 before = snapshot_tree(repo)
                 env = {k: v for k, v in os.environ.items()
@@ -1389,7 +1389,7 @@ class TestParallelHooks(unittest.TestCase):
     def test_tool_forwards_parallel_hooks(self):
         from factonio.entrypoints.agent_tools import register_tools
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             ctx = _FakeCtx()
             register_tools(ctx)
             tool = ctx.tools["factonio_bootstrap_verify"]
@@ -1403,7 +1403,7 @@ class TestParallelHooks(unittest.TestCase):
     def test_cli_parallel_hooks_flag_is_parsed_and_forwarded(self):
         run = TestSurfaces()._cli()
         for argv, want in ((("--parallel-hooks",), True), ((), False)):
-            with self.subTest(argv=argv), isolated_hermes_home() as home, \
+            with self.subTest(argv=argv), isolated_hermes_home(stores=True) as home, \
                     mock.patch("factonio.entrypoints.commands.check_harness", return_value={"ok": True}) as chk:
                 code, _, err = run("harness", "check", str(home), "--run-hooks", *argv, "--json")
                 self.assertEqual(code, 0, err)
@@ -1420,7 +1420,7 @@ class TestVerificationHarnessInjection(unittest.TestCase):
         from factonio.orchestrator import _format_harness_section, spawn_verification_pair
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             add_repo("acme/svc", local_path=str(repo), clone=False, inspect_remote=False)
             workstream = "acme-svc-h1"
@@ -1492,7 +1492,7 @@ class TestImplementationVerificationContract(unittest.TestCase):
         from factonio.orchestrator import spawn_build_card, spawn_verification_pair, start_workstream
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             bare = home / "bare"
             bare.mkdir()
             (bare / ".git").mkdir()
@@ -1541,7 +1541,7 @@ class TestImplementationVerificationContract(unittest.TestCase):
         from factonio.orchestrator import spawn_build_card
         from factonio.trail import query_decisions
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._formal_repo(home)
             impl = spawn_build_card("acme/svc", "acme-svc-c2", "Unit", "Do it.", session_id="s")
             rows = [r for r in query_decisions(workstream="acme-svc-c2") if r["decision"] == "spawn_build"]
@@ -1586,7 +1586,7 @@ class TestImplementationVerificationContract(unittest.TestCase):
     def test_formal_discovery_is_contained_and_read_only(self):
         from factonio.orchestrator import _discover_formal_contract_paths, _format_impl_verification_contract
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             root = home / "repo"
             outside = home / "outside"
             outside.mkdir()
@@ -1655,7 +1655,7 @@ class TestImplementationVerificationContract(unittest.TestCase):
     def test_surrogate_and_bidi_hook_names_drop_cleanly_on_impl_and_quick_cards(self):
         from factonio.orchestrator import spawn_build_card, start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self._formal_repo(home)
             self._add_hooks(
                 repo,
@@ -1683,7 +1683,7 @@ class TestImplementationVerificationContract(unittest.TestCase):
     def test_nul_and_surrogate_trace_config_drop_only_that_trace(self):
         from factonio.orchestrator import _discover_formal_contract_paths, spawn_build_card
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self._formal_repo(home)
             nul = {"name": "f-nul", "kind": "formal_spec", "command": "true", "covers": ["n.py"],
                    "trace_config": ".factonio/formal/trace.json\x00x"}
@@ -1709,7 +1709,7 @@ class TestImplementationVerificationContract(unittest.TestCase):
     def test_escaping_or_absolute_trace_spec_path_is_omitted(self):
         from factonio.orchestrator import _discover_formal_contract_paths, spawn_build_card
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self._formal_repo(home)
             hooks = []
             for i, spec in enumerate(("../../etc/passwd", "/etc/shadow", ".factonio/../../x.qnt", "a\\b.qnt")):
@@ -1821,7 +1821,7 @@ class TestBlackboxHarnessHookSanitization(unittest.TestCase):
     def test_malformed_hooks_drop_and_valid_siblings_keep_exact_format_in_all_modes(self):
         from factonio.orchestrator import _format_harness_section
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, sha = self._repo(home, [*_BB_VALID_HOOKS[:2], *_bad_hooks(), *_BB_VALID_HOOKS[2:]])
             section = _format_harness_section(repo)
             self.assertIn(_BB_DECLARED_LINE, section)
@@ -1842,7 +1842,7 @@ class TestBlackboxHarnessHookSanitization(unittest.TestCase):
     def test_all_malformed_hooks_keep_section_but_omit_declared_hooks_in_all_modes(self):
         from factonio.orchestrator import _format_harness_section
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, sha = self._repo(home, _bad_hooks())
             section = _format_harness_section(repo)
             self.assertIn("## Repo Verification Harness", section)
@@ -1912,7 +1912,7 @@ class TestNonStringFormalSpecNames(unittest.TestCase):
     def test_discovery_rejects_non_string_names_without_masking_models(self):
         from factonio.orchestrator import _discover_formal_contract_paths
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self._repo(home)
             entries, extra = _discover_formal_contract_paths(repo, self._hooks())
             self.assertEqual([e[0] for e in entries], [""] * len(self._NAMES))
@@ -1925,7 +1925,7 @@ class TestNonStringFormalSpecNames(unittest.TestCase):
     def test_impl_and_quick_cards_never_render_coerced_formal_names(self):
         from factonio.orchestrator import spawn_build_card, start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = self._repo(home)
             path = repo / ".factonio" / "harness.json"
             manifest = json.loads(path.read_text(encoding="utf-8"))

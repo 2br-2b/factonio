@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from typing import Any, Callable
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -783,7 +783,7 @@ class TestFixRound1Cli(unittest.TestCase):
     def test_ab_dry_run_never_writes_trail(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             run = TestEvalCli()._cli()
             a, b = self._files(home)
             argv = ("eval", "ab", str(a), str(b), "--phase", "implement", "--seed", "1", "--json")
@@ -795,6 +795,7 @@ class TestFixRound1Cli(unittest.TestCase):
             code2, out2 = run(*argv, "--dry-run")
             self.assertEqual(json.loads(out2), res)
             self.assertFalse((home / "plugin-data" / "factonio" / "trail.db").exists())
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             code3, out3 = run(*argv, "--record-trail")
             self.assertEqual(code3, 0)
             self.assertFalse(json.loads(out3)["dry_run"])

@@ -191,7 +191,7 @@ class TestRenderedGuidanceStatesOutcomes(unittest.TestCase):
         from factonio.repos import add_repo
         from factonio.setup.profile_setup import WORKER_SOUL_MD, init_factonio_profile
 
-        with isolated_hermes_home(profile_free_temp_root()) as home:
+        with isolated_hermes_home(profile_free_temp_root(), stores=True) as home:
             self.assertNotIn("profiles", home.resolve().parts)
             init_factonio_profile(PLUGIN_ROOT)
             soul = (home / "profiles" / "factonio" / "SOUL.md").read_text(encoding="utf-8")

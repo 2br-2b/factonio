@@ -77,7 +77,7 @@ class TestCanonicalCardWriters(unittest.TestCase):
     def test_direct_build_card_and_start_workstream_row(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream("acme/svc", "Fix typo", mode="quick", unit="docs")
             task = _task(res["task_id"])
@@ -95,7 +95,7 @@ class TestCanonicalCardWriters(unittest.TestCase):
         from factonio.orchestrator import start_workstream
         from factonio.verification.panel import parse_workstream_mode
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for kind, label in (("feature", "feature definition"), ("bug", "bug diagnosis"),
                                 ("investigate", "read-only investigation")):
@@ -117,7 +117,7 @@ class TestCanonicalCardWriters(unittest.TestCase):
         from factonio.orchestrator import spawn_build_card, spawn_design_card
         from factonio.verification.panel import parse_unit_slug
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = spawn_build_card("acme/svc", "acme-svc-ws", "Unit A", "Do A", unit="unit-a")
             task = _task(res["task_id"])
@@ -139,7 +139,7 @@ class TestCanonicalCardWriters(unittest.TestCase):
         from factonio.orchestrator import spawn_verification_pair
         from factonio.verification.panel import classify_phase, local_target_from_body
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = spawn_verification_pair("acme/svc", "t-std", 5, head_sha=SHA)
             for canon, legacy in DUAL_IDS + DUAL_MODELS:
@@ -173,7 +173,7 @@ class TestCanonicalCardWriters(unittest.TestCase):
         from factonio.orchestrator import spawn_verification_pair
         from factonio.verification.panel import expected_panel_lane_ids, parse_panel_tag
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             save_settings({"verify_panel": TWO_VENDORS})
             res = spawn_verification_pair("acme/svc", "t-hi", 7, head_sha=SHA, rigor="high")
@@ -257,7 +257,7 @@ class TestMixedEraParity(unittest.TestCase):
         return snap
 
     def test_canonical_historical_and_mixed_boards_match(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             ids = self._board(home)
             canonical = self._snapshot()
             self.assertEqual(canonical["phases"]["build"]["count"], 2)

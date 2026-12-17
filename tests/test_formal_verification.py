@@ -85,7 +85,8 @@ def _jsonl(*records: Any) -> str:
 # `tools/formal_trace_check.py` plus the production modules its `_load` imports, `adapters/` included (the checkout is
 # never the cwd).
 _FIXTURE_FILES = ("tools/formal_trace_check.py", *(f"src/factonio/foundation/{m}.py" for m in (
-    "vocabulary", "validators", "store_kanban", "journey_contract", "ports", "registries", "git_cli")),
+    "vocabulary", "validators", "store_kanban", "kanban_subscribe", "journey_contract", "ports", "registries",
+    "git_cli")),
     "src/factonio/verification/panel.py", "src/factonio/verification/formal.py",
     *(f"src/factonio/verification/{m}.py" for m in (
         "formal_parts/__init__", "formal_parts/contracts", "panel_parts/__init__", "panel_parts/stamps",
@@ -157,7 +158,7 @@ def _harness_manifest() -> dict[str, Any]:
 def _live_audit() -> dict[str, Any]:
     from factonio.harness import audit_harness
 
-    with isolated_hermes_home():
+    with isolated_hermes_home(stores=True):
         return audit_harness(str(PLUGIN_ROOT), record_trail=False)
 
 
@@ -1102,7 +1103,7 @@ class TestTraceConfigHookMetadata(unittest.TestCase):
     def test_verify_md_round_trip_and_hook_env(self):
         from factonio.harness import bootstrap_verify_harness, discover_harness, run_harness_hooks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             sha = _git(repo, "rev-parse", "HEAD")
             hook = {**_formal("m", ["api/**"], sha, trace_config=TRACE_CFG),
@@ -1122,7 +1123,7 @@ class TestTraceConfigHookMetadata(unittest.TestCase):
     def test_changing_or_removing_a_committed_trace_config_is_gate_loosening(self):
         from factonio.harness import bootstrap_verify_harness, detect_harness_gate_loosening
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             sha = _git(repo, "rev-parse", "HEAD")
             committed_hook = _formal("m", ["api/**"], sha, trace_config=TRACE_CFG)
@@ -1179,7 +1180,7 @@ class TestVerifyFormalTrace(unittest.TestCase):
         from factonio.harness import verify_formal_trace
 
         config = {"backend": "moduleless", "spec_path": ".factonio/formal/m.fk"}
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _formal_repo(home)
             _write(repo, ".factonio/formal/m.fk", "ok\n")
             _write(repo, ".factonio/formal/moduleless.json", json.dumps(config))
@@ -1210,7 +1211,7 @@ class TestVerifyFormalTrace(unittest.TestCase):
     def test_invalid_inputs_fail_closed_without_running_quint(self):
         from factonio.harness import verify_formal_trace
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _formal_repo(home)
             _write(repo, "traces/bad.jsonl", _jsonl(_rec(1), _rec(1, "add_lane")))
             with mock.patch("factonio.adapters.formal.quint.run_process_captured") as run:
@@ -1261,7 +1262,7 @@ class TestVerifyFormalTrace(unittest.TestCase):
         from factonio.entrypoints.agent_tools import _tool_bootstrap_verify
         from factonio.harness import verify_formal_trace
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _formal_repo(home)
             before = _git(repo, "status", "--porcelain")
             # Runs alone first: it installs Quint into this isolated HOME's npx cache, which later runs then share.
@@ -1323,7 +1324,7 @@ class TestSpawnVerificationFastPath(unittest.TestCase):
         return res, _get_task(res["verify_code_task_id"]), _get_task(bb_id) if bb_id else None
 
     def test_default_is_byte_identical_full_verification(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res, diff, bb = self._spawn(home)
             self.assertNotIn("verification_mode", res)
             self.assertNotIn("## Verification Mode", diff.body)
@@ -1333,7 +1334,7 @@ class TestSpawnVerificationFastPath(unittest.TestCase):
             self.assertEqual((diff.body, bb.body), (diff_none.body, bb_none.body))
 
     def test_fast_path_stamps_modes_without_leaking_blackbox_reasons(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             evidence = _eligible(holdout_scenarios=[{"executable": False, "name": "secret-scenario"}])
             res, diff, bb = self._spawn(home, fast_path=evidence)
             mode = res["verification_mode"]
@@ -1349,21 +1350,21 @@ class TestSpawnVerificationFastPath(unittest.TestCase):
                           "required\n- Exploratory Checks (prose / exploratory scenarios): required", bb.body)
 
     def test_escalation_and_rigor_override(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res, diff, bb = self._spawn(home, fast_path={**_eligible(), "rigor": "standard",
                                                          "changed_files": ["commands.py"]})
             self.assertEqual(res["verification_mode"]["diff_mode"], "full")
             self.assertIn("- Diff mode: `full` (run the full Code Check)", diff.body)
             self.assertIn("Escalation: 1 high-risk file(s) touched (public_api)", diff.body)
             self.assertIn("Exploratory Checks (prose / exploratory scenarios): required", bb.body)
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             # A Mechanical Checks receipt naming holdout earns Exploratory Checks skipped, but never the deterministic single card.
             leaky = {**dict.fromkeys(fv.MECHANICAL_CHECKS_FLAGS, True), "detail": "holdout/s1.md"}
             res, _, bb = self._spawn(home, fast_path=_eligible(mechanical_checks_result=leaky))
             self.assertEqual(res["verification_mode"]["exploratory_checks_required"], False)
             self.assertEqual(res["blackbox_mode"], "full")
             self.assertIn("Exploratory Checks (prose / exploratory scenarios): skipped", bb.body)
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             from factonio.orchestrator import spawn_verification_pair
             from tests._repo_fixtures import _register
 
@@ -1377,7 +1378,7 @@ class TestSpawnVerificationFastPath(unittest.TestCase):
         from tests._repo_fixtures import _register, _set_repo_field, _task_count
         from tests.test_verify_panel import SPECIALISTS
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             _set_repo_field("acme-svc", specialist_reviewers=SPECIALISTS)
             for pr, changed in ((5, ["validators.py"]), (6, ["docs/guide.md"])):
@@ -1392,7 +1393,7 @@ class TestSpawnVerificationFastPath(unittest.TestCase):
 
     def test_malformed_or_conflicting_hook_evidence_never_stamps_the_fast_path(self):
         # One isolated home (a fresh Kanban DB costs ~2s); each case spawns its own PR's cards.
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             for pr, (label, over) in enumerate(_BAD_HOOK_EVIDENCE.items(), start=100):
                 with self.subTest(label):
                     res, diff, bb = self._spawn(home, register=pr == 100, pr=pr, fast_path=_eligible(**over))
@@ -1798,7 +1799,7 @@ class TestFormalCoversCommittedRename(unittest.TestCase):
         self.assertIn(f"drops covers glob(s) `{glob}`", " ".join(res["findings"]))
 
     def _rename(self, live_covers: list[str], *, commit: bool = True) -> tuple[Path, str]:
-        home = Path(self.enterContext(isolated_hermes_home()))
+        home = Path(self.enterContext(isolated_hermes_home(stores=True)))
         repo, base = self._repo(home, ["api/server.py"])
         (repo / "pkg").mkdir()
         _git(repo, "mv", "api/server.py", "pkg/server.py")
@@ -1830,7 +1831,7 @@ class TestFormalCoversCommittedRename(unittest.TestCase):
             self._assert_drops(self._gate(repo, base))
 
     def test_deleted_copied_and_glob_covers_fail_closed(self):
-        home = Path(self.enterContext(isolated_hermes_home()))
+        home = Path(self.enterContext(isolated_hermes_home(stores=True)))
         repo, base = self._repo(home / "deleted", ["api/server.py"])
         _git(repo, "rm", "-q", "api/server.py")
         _write(repo, "pkg/server.py", "UNRELATED = [1, 2, 3]\n" * 20)

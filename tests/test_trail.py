@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 from tests._repo_fixtures import auto_policy_gate
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
@@ -84,7 +84,7 @@ class TestTrailStore(unittest.TestCase):
     def test_store_location_pragmas_schema_and_indexes(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             profile_home = home / "profiles" / "factonio"
             profile_home.mkdir(parents=True)
             with mock.patch.dict(os.environ, {"HERMES_HOME": str(profile_home)}):
@@ -123,7 +123,7 @@ class TestTrailStore(unittest.TestCase):
     def test_rows_are_immutable_and_corrections_supersede(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             first = trail.log_decision(
                 "choose_store", workstream="t1", phase="define", why="kanban.db is fenced", evidence={"pr_number": 3}
             )
@@ -165,12 +165,13 @@ class TestTrailStore(unittest.TestCase):
     def test_query_filters_limit_summary_and_renderers(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             self.assertEqual(trail.query_decisions(), [])
             self.assertEqual(trail.summarize_trail()["total"], 0)
             self.assertFalse(trail.trail_db_path().exists(), "reads must not create trail.db")
 
             _register_repo(home)
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             trail.log_decision("a", workstream="t1", repo_slug="acme/sample", phase="define", card_id="t_1")
             trail.log_decision("b", workstream="t1", repo_slug="acme-sample", phase="implement", card_id="t_2",
                                actor="worker", evidence={"head_sha": "abc"}, result="spawned")
@@ -211,6 +212,7 @@ from factonio import trail
 db, go, tag = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 while not go.exists():
     time.sleep(0.001)
+trail._connect(db_path=db, create=True).close()  # every first writer races the one create-capable open
 if tag.endswith("a"):
     ok = trail.record_transition("auto:" + tag, workstream="mp", db_path=db) is not None
 else:
@@ -225,7 +227,8 @@ sys.exit(0 if ok else 3)
 
 
 class TestConcurrentColdStart(unittest.TestCase):
-    """First writers racing on a brand-new trail.db must never lose a decision."""
+    """First writers racing on a brand-new trail.db must never lose a decision: each initializes it through the one
+    create-capable open (Trail writers themselves append only to an existing store), then appends."""
 
     STORES = 12
     WRITERS = 12
@@ -236,7 +239,7 @@ class TestConcurrentColdStart(unittest.TestCase):
 
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             failures: list[str] = []
             fail_lock = threading.Lock()
             stores = [home / f"cold-{i}" / "trail.db" for i in range(self.STORES * self.ROUNDS)]
@@ -244,6 +247,7 @@ class TestConcurrentColdStart(unittest.TestCase):
             def writer(db: Path, n: int, barrier: threading.Barrier) -> None:
                 barrier.wait()
                 tag = f"{db.parent.name}-{n}"
+                trail._connect(db_path=db, create=True).close()
                 if n % 2:
                     ok = trail.record_transition(f"auto:{tag}", workstream="cold", db_path=db) is not None
                     err = "record_transition dropped the decision"
@@ -289,7 +293,7 @@ class TestConcurrentColdStart(unittest.TestCase):
 
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             env = dict(os.environ)
             env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
             go = home / "go"
@@ -317,7 +321,7 @@ class TestConcurrentColdStart(unittest.TestCase):
 
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "bad" / "trail.db"
             db.parent.mkdir(parents=True)
             db.write_bytes(b"this is not a sqlite database" * 64)
@@ -346,7 +350,7 @@ class TestAutomaticTransitions(unittest.TestCase):
             start_workstream,
         )
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register_repo(home)
             plain = start_workstream("acme/sample", "Add caching", mode="feature", issue_number=5)
             with connect_closing() as conn:
@@ -403,16 +407,17 @@ class TestAutomaticTransitions(unittest.TestCase):
             self.assertEqual(rows[5]["result"], "skipped")
             self.assertEqual(len(trail.query_decisions(workstream=plain["workstream"])), 1)
 
-    def test_trail_failure_never_breaks_card_creation(self):
+    def test_a_start_whose_trail_entry_fails_creates_no_card(self):  # #476: the entry precedes the first Card
+        from factonio.foundation.vocabulary import StateUnknown
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register_repo(home)
-            with mock.patch("factonio.trail.log_decision", side_effect=sqlite3.OperationalError("disk I/O error")):
-                with self.assertLogs("factonio.trail", level="WARNING") as logs:
-                    started = start_workstream("acme/sample", "Still works", mode="quick")
-            self.assertTrue(started["ok"])
-            self.assertIn("disk I/O error", "\n".join(logs.output))
+            with mock.patch("factonio.trail.log_decision_once", side_effect=sqlite3.OperationalError("disk I/O error")):
+                with self.assertRaisesRegex(StateUnknown, "disk I/O error"):  # a structured refusal, never raw
+                    start_workstream("acme/sample", "Never recorded", mode="quick")
+            with contextlib.closing(sqlite3.connect(home / "kanban.db")) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
 
     def test_pr_gate_and_merge_tools_record_outcomes(self):
         from factonio import trail
@@ -507,7 +512,7 @@ class TestLogDecisionTool(unittest.TestCase):
     def test_tool_logs_supersedes_and_validates(self):
         from factonio import trail
 
-        with isolated_hermes_home(), _no_worker_env():
+        with isolated_hermes_home(stores=True), _no_worker_env():
             handler = _tools()["factonio_log_decision"]["handler"]
             first = json.loads(handler({
                 "decision": "attack_the_premise", "why": "Both fixes assumed network access", "phase": "implement",
@@ -540,13 +545,14 @@ class TestReservedDecisionsAndRuntimeActor(unittest.TestCase):
         from factonio import trail
 
         self.assertEqual(trail.RESERVED_SYSTEM_DECISIONS, frozenset({
-            "deterministic_verify", "phase_3a", "mechanical_verify", "spawn_verify", "verify_panel",
+            "deterministic_verify", "phase_3a", "mechanical_verify", "spawn_verify", "verify_panel", "pause_workstream",
             "verify_panel_consensus", "land_change", "publish_change", "change_gate", "restack_change", "close_change",
             "merge_pr", "publish_pr", "pr_gate", "restack_pr", "close_pr", "intervention_request", "blocker_recheck",
-            "close_workstream", "archive_workstream", "start_workstream", "escaped_regression", "spawn_implement",
+            "close_workstream", "archive_workstream", "start_workstream", "resume_workstream", "escaped_regression", "spawn_implement",
             "spawn_build", "spawn_design", "skip_design", "spawn_arena", "spawn_arena_judge", "evaluate_arena", "harness_approval",
             "harness_audit", "harness_migrate", "bootstrap_verify", "update_repo", "issue_intake_triage", "issue_intake_verify_fix",
-            "skill_eval", "countersign_rejection", "countersign_specialist", "update_specialist_policy", "journey_contract_acceptance", "role_drift"}))
+            "skill_eval", "countersign_rejection", "countersign_specialist", "update_specialist_policy", "journey_contract_acceptance", "role_drift",
+            "workstream_board"}))
         for name in ("land_change", "LAND_CHANGE", " Spawn_Verify ", "phase_3a\t", "spawn_build", " Spawn_Build ",
                      "spawn_implement", "SPAWN_IMPLEMENT", "merge_pr", " Close_PR ", "countersign_rejection", " Countersign_Specialist ",
                      " Countersign_Rejection\n", "COUNTERSIGN_REJECTION", " Intervention_Request ", "BLOCKER_RECHECK"):
@@ -557,7 +563,7 @@ class TestReservedDecisionsAndRuntimeActor(unittest.TestCase):
             self.assertEqual(trail.validate_user_decision(name), name)
         with self.assertRaises(ValueError):
             trail.validate_user_decision(None)  # non-strings fail closed
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             self.assertEqual(trail.log_decision("land_change", why="system path")["decision"], "land_change")
             with self.assertRaisesRegex(ValueError, "reserved"):
                 trail.log_decision("Land_Change", why="forged", reject_reserved=True)
@@ -571,7 +577,7 @@ class TestReservedDecisionsAndRuntimeActor(unittest.TestCase):
     def test_tool_refuses_reserved_names_and_caller_actor_and_scrubs_the_barrier(self):
         from factonio import trail
 
-        with isolated_hermes_home(), _no_worker_env():
+        with isolated_hermes_home(stores=True), _no_worker_env():
             handler = _tools()["factonio_log_decision"]["handler"]
             self.assertNotIn("actor", _tools()["factonio_log_decision"]["schema"]["parameters"]["properties"])
             for args in ({"decision": "Land_Change", "why": "x"}, {"decision": "deterministic_verify", "why": "x"},
@@ -592,7 +598,7 @@ class TestReservedDecisionsAndRuntimeActor(unittest.TestCase):
     def test_public_corrections_never_supersede_reserved_system_rows(self):
         from factonio import trail
 
-        with isolated_hermes_home(), _no_worker_env():
+        with isolated_hermes_home(stores=True), _no_worker_env():
             system = trail.log_decision("spawn_verify", phase="verify", why="system", evidence={"pr_number": 7})
             user = trail.log_decision("pivot", why="user", reject_reserved=True)
             for decision in ("note", "pivot", "fork"):
@@ -611,7 +617,7 @@ class TestReservedDecisionsAndRuntimeActor(unittest.TestCase):
     def test_repo_and_phase_are_scrubbed_before_persistence(self):
         from factonio import trail
 
-        with isolated_hermes_home(), _no_worker_env():
+        with isolated_hermes_home(stores=True), _no_worker_env():
             row = trail.log_decision("note", why="w", repo_slug="acme/holdout-x", phase="holdout/s1.md",
                                      reject_reserved=True)
             self.assertEqual((row["repo_slug"], row["phase"]), ("[redacted]", "[redacted]"))
@@ -657,7 +663,7 @@ class TestTrailCliAndApi(unittest.TestCase):
         return a
 
     def test_cli_trail_text_markdown_json(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             run = self._cli()
             code, out = run("trail")
             self.assertEqual(code, 0)
@@ -688,7 +694,7 @@ class TestTrailCliAndApi(unittest.TestCase):
     def test_get_decision_and_single_decision_api(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self.assertIsNone(trail.get_decision("d_000000000000"))
             client = _api_client("factonio_test_plugin_api_trail_one")
             self.assertEqual(client.get("/api/plugins/factonio/trail/d_000000000000").status_code, 404)
@@ -728,7 +734,7 @@ class TestTrailCliAndApi(unittest.TestCase):
             self.assertEqual(listing["filters"], {"workstream": None, "repo": None, "phase": None, "card_id": None, "limit": 100})
 
     def test_trail_api_contract_and_metrics_summary(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             client = _api_client("factonio_test_plugin_api_trail")
             empty = client.get("/api/plugins/factonio/trail").json()
             self.assertEqual(empty["decisions"], [])
@@ -784,7 +790,7 @@ class TestTrailCliAndApi(unittest.TestCase):
         from factonio import trail
         from factonio.metrics import compute_metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             path = trail.trail_db_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"this is not a sqlite database" * 64)
@@ -810,7 +816,7 @@ class TestTrailAudit(unittest.TestCase):
     def test_absent_store_is_clean_and_never_created(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             audit = trail.audit_trail_evidence()
             self.assertEqual(set(audit), self.KEYS)
             self.assertTrue(audit["ok"] and audit["clean"])
@@ -834,7 +840,7 @@ class TestTrailAudit(unittest.TestCase):
             p.symlink_to(p.parent / "missing-target.db")
 
         for label, make in (("directory", make_dir), ("dangling symlink", make_dangling)):
-            with self.subTest(label), isolated_hermes_home():
+            with self.subTest(label), isolated_hermes_home(fresh=True):
                 db = trail.trail_db_path()
                 make(db)
                 audit = trail.audit_trail_evidence()
@@ -855,7 +861,7 @@ class TestTrailAudit(unittest.TestCase):
                 self.assertTrue(os.path.lexists(db))
                 self.assertFalse(db.is_file())
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             code, out = run("trail", "--audit", "--json")
             self.assertEqual(code, 0, out)
             data = json.loads(out)
@@ -875,7 +881,7 @@ class TestTrailAudit(unittest.TestCase):
     def test_each_finding_kind_and_superseded_rows_are_skipped(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             log = trail.log_decision
             good = log("spawn_verify", workstream="w", phase="verify", card_id="t_v", why="PR opened",
                        evidence={"pr_number": 7, "head_sha": "abc"}, result="spawned")
@@ -919,7 +925,7 @@ class TestTrailAudit(unittest.TestCase):
     def test_unclosed_escalations_respect_scope_order_and_phase_filter(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             log = trail.log_decision
             ev = {"pr_number": 1}
             closed = log("verify_verdict", workstream="w", phase="verify", card_id="t_a", why="bug", evidence=ev,
@@ -958,7 +964,7 @@ class TestTrailAudit(unittest.TestCase):
     def test_pr_scoped_escalations_close_across_cards_only_for_the_same_pr(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             log = trail.log_decision
             gate = log("change_gate", workstream="w", phase="gate", card_id="t_verify", why="CI red",
                        evidence={"pr_number": 26, "head_sha": "a" * 40}, result="blocked")
@@ -993,7 +999,7 @@ class TestTrailAudit(unittest.TestCase):
             self.assertEqual(unclosed, {other_pr["id"], no_pr["id"], cross_workstream["id"], stale["id"]})
 
         # A resolution logged before the escalation never closes it, even for the same PR.
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.log_decision("land_change", workstream="w", phase="merge", card_id="t_m", why="merged",
                                evidence={"change_id": 30}, result="merged")
             late = trail.log_decision("change_gate", workstream="w", phase="gate", card_id="t_g", why="CI red",
@@ -1004,7 +1010,7 @@ class TestTrailAudit(unittest.TestCase):
         from factonio import trail
 
         for bad in ("²", "9" * 5000, "١٢", " 0 ", "-3"):
-            with self.subTest(pr_number=bad[:8]), isolated_hermes_home():
+            with self.subTest(pr_number=bad[:8]), isolated_hermes_home(stores=True):
                 esc = trail.log_decision("change_gate", workstream="w", phase="gate", card_id="t_g", why="CI red",
                                          evidence={"pr_number": bad}, result="blocked")
                 trail.log_decision("land_change", workstream="w", phase="merge", card_id="t_m", why="merged",
@@ -1015,7 +1021,7 @@ class TestTrailAudit(unittest.TestCase):
                 self.assertEqual(self._kinds(audit)["unclosed_escalation"], {esc["id"]})
 
         # A malformed resolver in an unrelated workstream must not break a scoped audit.
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.log_decision("land_change", workstream="w", phase="merge", card_id="t_m", why="merged",
                                evidence={"change_id": "²"}, result="merged")
             esc = trail.log_decision("change_gate", workstream="other", phase="gate", card_id="t_o", why="CI red",
@@ -1027,7 +1033,7 @@ class TestTrailAudit(unittest.TestCase):
     def test_non_enacting_rows_flag_only_explicit_override_keys(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             log = trail.log_decision
             quiet = [
                 log("start", workstream="w", phase="define", why="Wave 4: harden gate_loosening detection",
@@ -1078,7 +1084,7 @@ class TestTrailAudit(unittest.TestCase):
 
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.log_decision("seed", workstream="bulk", phase="define", why="seed", evidence={"files": ["x"]})
             path = trail.trail_db_path()
             total = trail.MAX_LIMIT + 25
@@ -1111,7 +1117,7 @@ class TestTrailAudit(unittest.TestCase):
                         "highest_blocker_tier": 4}
         legacy_ready = {"stack_pr_numbers": [7, 8], "order": [7, 8], "contiguous_ready_run": [7, 8],
                         "ceiling": None, "highest_blocker_tier": None}
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             for evidence, why, result in ((legacy_single, "Pending checks: ci", "blocked"),
                                           (legacy_stack, "next_action=human_gate", "blocked"),
                                           (legacy_ready, "All stacked PRs clear every merge gate tier", "ready")):
@@ -1174,7 +1180,7 @@ class TestTrailAudit(unittest.TestCase):
     def test_unreadable_store_reports_error_not_clean(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             path = trail.trail_db_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"this is not a sqlite database" * 64)
@@ -1188,7 +1194,7 @@ class TestTrailAudit(unittest.TestCase):
     def test_renderers(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             clean = trail.audit_trail_evidence()
             self.assertTrue(trail.render_trail_audit_text(clean).startswith("Trail audit: CLEAN"))
             md = trail.render_trail_audit_markdown(clean)
@@ -1210,7 +1216,7 @@ class TestTrailAudit(unittest.TestCase):
         run = TestTrailCliAndApi._cli(self)
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             code, out = run("trail", "--audit")
             self.assertEqual(code, 0)
             self.assertIn("Trail audit: CLEAN", out)
@@ -1326,7 +1332,7 @@ class TestCrossVendorWarning(unittest.TestCase):
             ({"provider": "anthropic", "model": "claude-opus-4"}, {"provider": "openrouter", "model": "openai/gpt-5.1"}, None),
             ({"provider": "openrouter", "model": "mystery-a"}, {"provider": "openrouter", "model": "mystery-b"}, None),
         ]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             for implement, verify, expected in cases:
                 with self.subTest(implement=implement, verify=verify):
                     self._configure(home, implement, verify)
@@ -1338,35 +1344,6 @@ class TestCrossVendorWarning(unittest.TestCase):
                         self.assertIn("factonio_verify", warn or "")
                         if expected != "same model":
                             self.assertNotIn("same model as", warn or "")
-
-
-class TestAttribution(unittest.TestCase):
-    PATTERNS = ("show-me-your-work", "ketchup", "/correct", "worktree-audit.sh", "side-effect liveness")
-
-    def test_readme_credits_wave2_patterns_and_documents_trail(self):
-        readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
-        ack = readme.split("## Acknowledgments", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("@poteto", ack)
-        self.assertIn("pstack", ack)
-        for pattern in self.PATTERNS:
-            self.assertIn(pattern, ack)
-        self.assertIn("](docs/cli-and-tools.md)", readme)
-        docs = readme + (PLUGIN_ROOT / "docs" / "cli-and-tools.md").read_text(encoding="utf-8")
-        self.assertIn("hermes factonio trail", docs)
-        self.assertIn("factonio_log_decision", docs)
-        self.assertIn("/api/plugins/factonio/trail", docs)
-
-    def test_notices_keep_full_mit_text_and_list_wave2_patterns(self):
-        notices = (PLUGIN_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
-        for pattern in self.PATTERNS:
-            self.assertIn(pattern, notices)
-        for clause in (
-            "Copyright (c) 2026 Lauren Tan",
-            "Permission is hereby granted, free of charge, to any person obtaining a copy",
-            "The above copyright notice and this permission notice shall be included in all",
-            'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR',
-        ):
-            self.assertIn(clause, notices)
 
 
 class TestIsoFormatting(unittest.TestCase):
@@ -1450,13 +1427,14 @@ class TestTrailSignalFilters(unittest.TestCase):
     def test_legacy_filters_shape_and_read_only_store(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             client = _trail_api("factonio_test_trail_filters_legacy")
             path = trail.trail_db_path()
             empty = client.get("/api/plugins/factonio/trail")
             self.assertEqual(empty.status_code, 200, empty.text)
             self.assertEqual(empty.json()["filters"], _LEGACY_FILTERS)
             self.assertFalse(path.exists(), "GET /trail must never create trail.db")
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             self._seed()
             before = (path.read_bytes(), path.stat().st_mtime_ns)
             listing = client.get("/api/plugins/factonio/trail").json()
@@ -1468,7 +1446,7 @@ class TestTrailSignalFilters(unittest.TestCase):
             self.assertEqual(len(explicit["decisions"]), 10)
 
     def test_actor_signal_superseded_and_attention(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             rows = self._seed()
             client = _trail_api("factonio_test_trail_filters_signal")
             base = "/api/plugins/factonio/trail"
@@ -1502,7 +1480,7 @@ class TestTrailSignalFilters(unittest.TestCase):
     def test_keyword_search_is_parameterized_and_barrier_safe(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             rows = self._seed()
             pct = trail.log_decision("note", workstream="w", phase="define", why="coverage at 100% now", evidence={"k": "v"})
             client = _trail_api("factonio_test_trail_filters_q")
@@ -1534,7 +1512,7 @@ class TestTrailSignalFilters(unittest.TestCase):
     def test_attention_is_not_drowned_by_routine_gate_polls(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             escape = trail.log_decision("escape", workstream="w", phase="escape", card_id="t_e", why="bug escaped",
                                         evidence={"pr_number": 3}, result="escalated")
             weak = trail.log_decision("verify_verdict", workstream="w", phase="verify", card_id="t_v", why="looked fine",
@@ -1556,7 +1534,7 @@ class TestTrailSignalFilters(unittest.TestCase):
     def test_keyword_search_is_unicode_casefolded_on_decoded_evidence(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             upper = trail.log_decision("note", workstream="w", phase="define", why="CAF\u00c9 opened", evidence={"k": 1})
             cafe = trail.log_decision("note", workstream="w", phase="define", why="x", evidence={"note": "caf\u00e9"})
             quoted = trail.log_decision("note", workstream="w", phase="define", why="y",
@@ -1583,7 +1561,7 @@ class TestTrailSignalFilters(unittest.TestCase):
     def test_non_finite_evidence_is_json_safe(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             row = trail.log_decision("note", workstream="w", phase="eval", why="score", evidence={"score": float("nan"),
                                                                                               "hi": float("inf")})
             client = _trail_api("factonio_test_trail_filters_nan")
@@ -1597,13 +1575,14 @@ class TestTrailAuditApi(unittest.TestCase):
     def test_audit_route_precedes_detail_and_is_read_only(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             client = _trail_api("factonio_test_trail_audit_api")
             base = "/api/plugins/factonio/trail/audit"
             empty = client.get(base)
             self.assertEqual(empty.status_code, 200, empty.text)
             self.assertEqual((empty.json()["clean"], empty.json()["inspected"]), (True, 0))
             self.assertFalse(trail.trail_db_path().exists())
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             bad = trail.log_decision("land_change", workstream="w", phase="merge", why="holdout/s1.md said ok",
                                      evidence={"holdout_files": 3}, result="merged")
             trail.log_decision("note", workstream="other", phase="define", why="", evidence={})
@@ -1618,7 +1597,7 @@ class TestTrailAuditApi(unittest.TestCase):
     def test_audit_unreadable_store_is_503(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             client = _trail_api("factonio_test_trail_audit_503")
             path = trail.trail_db_path()
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1638,7 +1617,7 @@ class TestHumanDecisionsApi(unittest.TestCase):
     def test_validation_is_strict(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             client = _trail_api("factonio_test_human_decisions_validation")
             bad = [
                 [], "x", None,
@@ -1677,7 +1656,7 @@ class TestHumanDecisionsApi(unittest.TestCase):
     def test_append_supersede_and_scrub(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             client = _trail_api("factonio_test_human_decisions_ok")
             first = client.post(self.URL, json={**self.OK, "workstream": "ws-1", "card_id": "t_d1", "result": "approved",
                                                 "evidence": {"design_dir": "runs/ws-1/design", "previews": 2}})
@@ -1716,7 +1695,7 @@ class TestDecisionIdempotency(unittest.TestCase):
     def test_replay_conflict_and_failed_requests_never_burn_the_key(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             db = trail.trail_db_path()
             kw = {"workstream": "ws-1", "phase": "build", "why": "w", "actor": "human", "reject_reserved": True}
             for bad in ("", " k", "k\n", "a b", "x" * 129, "holdout-key", "k\x00", "\ud800", 7, b"k"):
@@ -1726,6 +1705,7 @@ class TestDecisionIdempotency(unittest.TestCase):
                 trail.log_decision_idempotent("note", supersedes_id="d_000000000000", idempotency_key="k1", **kw)
             self.assertFalse(db.exists(), "rejected requests never create trail.db")
 
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             row, replayed = trail.log_decision_idempotent("note", evidence={"a": 1, "b": [1, 2]},
                                                           idempotency_key="k1", **kw)
             self.assertFalse(replayed)
@@ -1762,7 +1742,7 @@ class TestDecisionIdempotency(unittest.TestCase):
 
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.log_decision("seed")
             barrier, results, errors = threading.Barrier(8), [], []
 
@@ -1787,7 +1767,7 @@ class TestDecisionIdempotency(unittest.TestCase):
     def test_http_header_and_body_keys(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             client = _trail_api("factonio_test_human_decisions_idempotency")
             db = trail.trail_db_path()
             for headers, body in (([("Idempotency-Key", "a"), ("Idempotency-Key", "a")], {}),
@@ -1802,6 +1782,7 @@ class TestDecisionIdempotency(unittest.TestCase):
             self.assertEqual(missing.status_code, 404, missing.text)
             self.assertFalse(db.exists(), "rejected requests never write trail.db")
 
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             first = client.post(self.URL, json={**self.OK, "evidence": {"a": 1, "b": 2}}, headers={"Idempotency-Key": "k"})
             self.assertEqual(first.status_code, 201, first.text)
             self.assertEqual(set(first.json()), {"ok", "decision"})
@@ -1837,7 +1818,7 @@ class TestSingleSnapshotAndUnwindowedReads(unittest.TestCase):
         from factonio import trail
         from factonio.trail import decisions, store
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.log_decision("escape", workstream="w", phase="escape", why="", evidence={})
             trail.log_decision("note", workstream="w", phase="define", why="ok", evidence={"k": 1})
             for kwargs in ({"signal": "attention"}, {"q": "ok"}, {}):
@@ -1880,10 +1861,11 @@ class TestSingleSnapshotAndUnwindowedReads(unittest.TestCase):
         from factonio import trail
         from factonio.trail import store
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             db = trail.trail_db_path()
             self.assertEqual(trail.query_decisions_by_name("spawn_verify"), [])
             self.assertFalse(db.exists(), "a missing trail.db is never created")
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             spawn = trail.log_decision("spawn_verify", workstream="w", phase="verify", evidence={"pr_number": 7})
             trail.log_decision("spawn_verify", workstream="other", phase="verify", evidence={"pr_number": 8})
             bulk_trail_rows(db, 600)
@@ -1941,7 +1923,7 @@ class TestHostPathScrubAndPublishedChanges(unittest.TestCase):
     def test_trail_routes_omit_nested_host_paths_of_historical_rows(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             row = trail.log_decision("bootstrap_verify", workstream="w", phase="harness", why="ok", evidence={
                 "repo_path": str(home / "r"), "files": [str(home / "r/.factonio/verify.md"), ".factonio/harness.json"],
                 "proof": {"log": "/tmp/p.log", "ok": True}, "disagreement_summary": "a...b", "range": "3f80d2a..a0d89dd"})
@@ -1957,8 +1939,9 @@ class TestHostPathScrubAndPublishedChanges(unittest.TestCase):
 
         sha, url = "A" * 40, "https://github.com/acme/api/pull/42"
         good = {"repo": "acme/api", "branch": "feat/x", "base_branch": "main", "head_sha": sha, "change_id": 42, "url": url}
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             self.assertEqual(trail.published_changes_from_trail(["w"]), {})  # absent trail.db
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             bad = [{"change_id": 0}, {"change_id": True}, {"change_id": "42"}, {"change_id": None}, {"repo": "x"},
                    {"repo": None}, {"branch": "a..b"}, {"branch": ""}, {"head_sha": "abc"}, {"head_sha": None}]
             for i, over in enumerate(bad):

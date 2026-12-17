@@ -15,8 +15,11 @@ from ..config.config import (
 from ..foundation.store_kanban import (
     create_workstream_task,
     find_idempotent_task,
+    open_board,
+    preflight_card_creation,
     resolve_calling_session_id,
     resolve_kanban_db_path,
+    state_unknown_boundary,
 )
 from ..summaries import enqueue_best_effort
 from ..trail import record_transition
@@ -57,7 +60,7 @@ def spawn_design_card(
     repo = facade().get_repo(repo_spec)
     if repo is None:
         raise ValueError(f"Repository {repo_spec!r} is not registered with Factonio.")
-    with kanban_spawn_lock(resolve_kanban_db_path(board)):
+    with state_unknown_boundary(workstream), kanban_spawn_lock(resolve_kanban_db_path(board)):
         return spawn_design_locked(repo, workstream, title=title, brief=brief, provider=provider, parents=parents,
                                    session_id=session_id, board=board, idempotency_key=idempotency_key,
                                    allow_closed=allow_closed)
@@ -67,8 +70,7 @@ def spawn_design_locked(repo: dict[str, Any], workstream: str, *, title: Optiona
                         provider: Optional[str], parents: Optional[list[str]], session_id: Optional[str],
                         board: Optional[str], idempotency_key: Optional[str], allow_closed: bool) -> dict[str, Any]:
     """`spawn_design_card` under `kanban_spawn_lock`: an idempotent replay skips the closed-workstream refusal."""
-    from hermes_cli.kanban_db_connect import connect_closing
-
+    preflight_card_creation(workstream, board)  # paused or unknown state: refused before skip_design is recorded
     replay = find_idempotent_task(resolve_kanban_db_path(board), idempotency_key) is not None
     closed_override = False if replay else guard_closed_workstream(workstream, board, allow_closed)[0]
 
@@ -135,7 +137,7 @@ def spawn_design_locked(repo: dict[str, Any], workstream: str, *, title: Optiona
 
     card_title = f"[design] {short_title}"[:120]
     effective_session_id = resolve_calling_session_id(session_id)
-    with connect_closing(board=board) as conn:
+    with open_board(board) as conn:
         task_id = create_workstream_task(
             conn,
             title=card_title,

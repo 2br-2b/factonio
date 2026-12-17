@@ -683,7 +683,7 @@ class TestStoreKanban(unittest.TestCase):
     def test_resolve_kanban_db_path_honors_pinned_env(self):
         from factonio.foundation.store_kanban import resolve_kanban_db_path
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             pinned = home / "pinned" / "board.db"
             with mock.patch.dict(os.environ, {"HERMES_KANBAN_DB": str(pinned)}):
                 self.assertEqual(resolve_kanban_db_path(), pinned)
@@ -757,8 +757,7 @@ class TestStoreKanban(unittest.TestCase):
         conn.close()
 
     def test_hermes_tenant_contract_translates_to_workstream(self):
-        from hermes_cli.kanban_db_connect import connect_closing
-
+        from factonio.config.config import kanban_spawn_lock
         from factonio.foundation import store_kanban as sk
 
         self.assertEqual(sk.select_list(("id", "workstream"), {"id", "tenant"}), "id, tenant AS workstream")
@@ -771,9 +770,9 @@ class TestStoreKanban(unittest.TestCase):
             self.assertEqual(sk.resolve_env_workstream(), "ws-env")
         with mock.patch.dict(os.environ, {"HERMES_TENANT": ""}):
             self.assertIsNone(sk.resolve_env_workstream())
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
-            with connect_closing(db_path=db) as conn:
+            with kanban_spawn_lock(db), sk.open_board() as conn:
                 tid = sk.create_workstream_task(conn, workstream="ws-a", title="[build] x", assignee="factonio")
             with contextlib.closing(sqlite3.connect(db)) as raw:
                 self.assertEqual(raw.execute("SELECT tenant FROM tasks WHERE id = ?", (tid,)).fetchone(), ("ws-a",))
@@ -784,13 +783,13 @@ class TestStoreKanban(unittest.TestCase):
 
     def test_create_workstream_task_forwards_reasoning_effort_strictly(self):
         from hermes_cli import kanban_db as kb
-        from hermes_cli.kanban_db_connect import connect_closing
 
+        from factonio.config.config import kanban_spawn_lock
         from factonio.foundation import store_kanban as sk
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
-            with connect_closing(db_path=db) as conn:
+            with kanban_spawn_lock(db), sk.open_board() as conn:
                 set_id = sk.create_workstream_task(conn, workstream="ws", title="a", reasoning_effort=" XHigh ")
                 unset_id = sk.create_workstream_task(conn, workstream="ws", title="b", reasoning_effort="  ")
                 for bad in ("hgih", True, 0, ["high"]):
@@ -799,7 +798,9 @@ class TestStoreKanban(unittest.TestCase):
                 self.assertEqual((kb.get_task(conn, set_id).reasoning_effort, kb.get_task(conn, unset_id).reasoning_effort),
                                  ("xhigh", None))
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)
+                self._old_and_new_hermes(kb, sk, conn)
 
+    def _old_and_new_hermes(self, kb: Any, sk: Any, conn: Any) -> None:
         calls: list[dict[str, Any]] = []
 
         def old_create_task(conn: Any, *, tenant: str, title: str) -> str:  # a Hermes without reasoning_effort
@@ -811,14 +812,14 @@ class TestStoreKanban(unittest.TestCase):
             return "t_new"
 
         with mock.patch.object(kb, "create_task", old_create_task):
-            self.assertEqual(sk.create_workstream_task(None, workstream="ws", title="x", reasoning_effort=None), "t_old")
+            self.assertEqual(sk.create_workstream_task(conn, workstream="ws", title="x", reasoning_effort=None), "t_old")
             with self.assertRaisesRegex(ValueError, "upgrade Hermes or unset reasoning_effort"):
-                sk.create_workstream_task(None, workstream="ws", title="y", reasoning_effort="high")
+                sk.create_workstream_task(conn, workstream="ws", title="y", reasoning_effort="high")
             with self.assertRaisesRegex(ValueError, "upgrade Hermes"):
                 sk.require_reasoning_effort_support([None, "low"])
             sk.require_reasoning_effort_support([None, ""])
         with mock.patch.object(kb, "create_task", new_create_task):
-            sk.create_workstream_task(None, workstream="ws", title="z", reasoning_effort="MAX")
+            sk.create_workstream_task(conn, workstream="ws", title="z", reasoning_effort="MAX")
         self.assertEqual(calls, [{"tenant": "ws", "title": "x"},
                                  {"tenant": "ws", "title": "z", "reasoning_effort": "max"}])
 
@@ -835,7 +836,7 @@ class TestAutoSubscribe(unittest.TestCase):
 
         gateway = {"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_CHAT_ID": "c1",
                    "HERMES_SESSION_THREAD_ID": "7", "HERMES_SESSION_PROFILE": "owner"}
-        with isolated_hermes_home() as home, mock.patch.dict(sys.modules, {"tools.kanban_tools": None}), \
+        with isolated_hermes_home(stores=True) as home, mock.patch.dict(sys.modules, {"tools.kanban_tools": None}), \
                 connect_closing(db_path=home / "kanban.db") as conn:
             conn.execute("INSERT INTO tasks (id, title, assignee, status, created_at) VALUES ('t_1', 'x', 'a', 'ready', 1)")
             self.assertFalse(auto_subscribe_task(conn, "t_1"), "CLI / cron: no session, no row")
@@ -874,7 +875,7 @@ class TestVerificationExtract(unittest.TestCase):
     def test_acceptance_file_path_sits_beside_spec_md(self):
         from factonio.config.config import acceptance_file_path, run_data_dir, spec_file_path
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             path = acceptance_file_path("acme-svc-i7")
             self.assertEqual(path, run_data_dir("acme-svc-i7") / "acceptance.md")
             self.assertEqual(path.parent, spec_file_path("acme-svc-i7").parent)
@@ -913,7 +914,7 @@ class TestVerificationExtract(unittest.TestCase):
     def test_chunked_metrics_runs_query_over_many_cards(self):
         from factonio.metrics import compute_metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "big.db"
             conn = sqlite3.connect(db)
             conn.execute(
@@ -994,7 +995,7 @@ class TestWatchdogBatchedQueries(unittest.TestCase):
 
     def test_query_count_is_independent_of_card_count(self):
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             small, big = home / "small.db", home / "big.db"
             _seed_board(small, now, 4)
             _seed_board(big, now, 40)
@@ -1012,7 +1013,7 @@ class TestWatchdogBatchedQueries(unittest.TestCase):
         from factonio.runtime import watchdog
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "k.db"
             _seed_board(db, now, 2)
             conn = watchdog.open_kanban_ro(db)
@@ -1062,6 +1063,20 @@ class TestValidatorBarrierDiagnostics(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             validators.validate_retry_limit("abc")
         self.assertIn("'abc'", str(ctx.exception))
+
+
+class TestNamedRowId(unittest.TestCase):
+    def test_a_written_row_takes_the_named_id_and_a_malformed_id_writes_nothing(self):
+        from factonio import trail
+
+        with isolated_hermes_home():
+            named = trail.new_decision_id()
+            row, status = trail.log_decision_once("note", existing=lambda conn: None, why="named", row_id=named)
+            self.assertEqual((row["id"], status), (named, "written"))
+            for bad in ("", " d_0123456789ab", "d_0123456789AB", "d_0123456789a", "d_0123456789ab\x00", 7):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "row_id must be a decision id"):
+                    trail.log_decision_once("note", existing=lambda conn: None, row_id=bad)
+            self.assertEqual([r["id"] for r in trail.query_decisions(limit=10)], [named])
 
 
 class TestReportAndFormalPorts(unittest.TestCase):

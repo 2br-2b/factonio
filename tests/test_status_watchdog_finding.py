@@ -75,6 +75,7 @@ class TestStatusWatchdogFinding(unittest.TestCase):
         self.llm.complete.assert_not_called()
 
     def test_status_read_is_byte_identical_and_creates_no_summary_rows(self):
+        from factonio import trail
         from factonio.foundation.store_kanban import open_kanban_ro
 
         with isolated_hermes_home() as home:
@@ -83,6 +84,7 @@ class TestStatusWatchdogFinding(unittest.TestCase):
             assert conn is not None
             conn.execute("SELECT 1 FROM tasks").fetchall()
             conn.close()
+            trail.query_decisions(limit=1)  # so do the installed Decision Trail's
             before = _snapshot(home)
             _status_cards()
             self.assertEqual(_snapshot(home), before)

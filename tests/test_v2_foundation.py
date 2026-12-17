@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import Any, Iterator
 from unittest import mock
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home, leaked_threads
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home, leaked_threads
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -593,7 +593,7 @@ class TestWatermark(unittest.TestCase):
             self.assertGreater(m1.k, 0)
             _event(home, "t_1", "heartbeat")
             self.assertEqual(watermark.read_watermark(), m1)
-            _decide(client)
+            _decide(client, "ws-other")  # a Workstream with history: never one whose Cards have none (ws-a)
             m2 = watermark.read_watermark()
             self.assertEqual((m2.k, m2.t, m2.f), (m1.k, 1, m1.f))
             data = home / "plugin-data" / "factonio"
@@ -612,10 +612,10 @@ class TestWatermark(unittest.TestCase):
     def test_workstream_versions(self):
         with isolated_hermes_home() as home:
             _, client = _client()
+            _decide(client, "ws-b")  # its history first: a note never stands in for a lost one
             _card(home, "t_1", "ws-a")
             _card(home, "t_2", "ws-b")
             _event(home, "t_1", "heartbeat")
-            _decide(client, "ws-b")
             with watermark.open_kanban() as kconn, watermark.open_trail() as tconn:
                 both = {"until_k": 99, "until_t": 99}
                 self.assertEqual(watermark.workstream_versions(kconn, ["ws-a", "ws-b", "ws-z", "ws-a"], **both),
@@ -693,7 +693,7 @@ class TestWatermark(unittest.TestCase):
             with self.assertRaises(watermark.StoreUnavailableError) as ctx:
                 watermark.read_watermark()
             self.assertNotIn(str(home), str(ctx.exception))
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             (home / "plugin-data" / "factonio" / "trail.db").mkdir(parents=True)
             with self.assertRaises(watermark.StoreUnavailableError):
                 watermark.read_watermark()
@@ -907,6 +907,8 @@ class TestV2Routes(unittest.TestCase):
                     path = home / "kanban.db" if store == "kanban" else home / "plugin-data/factonio/trail.db"
                     for suffix in ("", "-wal", "-shm"):
                         Path(f"{path}{suffix}").unlink(missing_ok=True)
+                    if store == "trail":
+                        init_trail_store()  # Trail writers never recreate a lost store
                     self._rows(store, home, client, "new", new_rows)
                     current = self._get(client, "/v2/events").json()["cursor"]
                     self.assertNotEqual(current, old)
@@ -925,11 +927,11 @@ class TestV2Routes(unittest.TestCase):
         with isolated_hermes_home() as home:
             _, client = _client()
             with _kanban(home):
-                pass  # an existing, empty kanban.db (k == 0); trail.db does not exist yet
+                pass  # existing, empty kanban.db and trail.db (k == 0)
             cursor = self._get(client, "/v2/events").json()["cursor"]
             for i in (1, 2, 3):
+                _decide(client, f"ws-{i}")  # its history first: a note never stands in for a lost one
                 _card(home, f"t_{i}", f"ws-{i}")
-                _decide(client, f"ws-{i}")
                 res = self._get(client, "/v2/events", params={"since": cursor},
                                 headers={"If-None-Match": f'"{cursor}"'})
                 body = res.json()
@@ -963,8 +965,8 @@ class TestV2Routes(unittest.TestCase):
     def test_v2_gets_write_nothing_spawn_nothing_and_kick_nothing(self):
         with isolated_hermes_home() as home:
             api, client = _client()
-            _card(home, "t_1", "ws-a")
             _decide(client)
+            _card(home, "t_1", "ws-a")
             data = home / "plugin-data" / "factonio"
             (data / "pr-gates").mkdir(parents=True, exist_ok=True)
             (data / "pr-gates" / "acme__1.json").write_text("{}", encoding="utf-8")

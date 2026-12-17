@@ -103,7 +103,7 @@ class TestEnqueueBestEffort(unittest.TestCase):
     def test_never_raises_and_is_silent_when_off(self):
         from factonio import summaries
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self.assertIsNone(summaries.enqueue_best_effort("card_name", "t_1", {"title": "x"}))
             self.assertFalse(_db(home).exists())
             with _enabled():
@@ -118,7 +118,7 @@ class TestEnqueueBestEffort(unittest.TestCase):
     def test_kick_flag_is_forwarded(self):
         from factonio import summaries
 
-        with isolated_hermes_home(), _enabled() as kick:
+        with isolated_hermes_home(stores=True), _enabled() as kick:
             summaries.enqueue_best_effort("card_name", "t_1", {"title": "x"}, kick=False)
             kick.assert_not_called()
             summaries.enqueue_best_effort("card_name", "t_2", {"title": "x"})
@@ -129,7 +129,7 @@ class TestOrchestratorTriggers(unittest.TestCase):
     def test_off_by_default_creates_no_summaries_db(self):
         from factonio.orchestrator import spawn_design_card, spawn_build_card, start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             started = start_workstream("acme/svc", "Add rate limiting", mode="feature")
             spawn_design_card("acme/svc", started["workstream"], title="Rate limit UI")
@@ -140,7 +140,7 @@ class TestOrchestratorTriggers(unittest.TestCase):
     def test_define_workstream_names_workstream_and_card_but_no_unit(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with _enabled() as kick:
                 started = start_workstream("acme/svc", "Add rate limiting to POST /v1/events", mode="feature")
@@ -155,7 +155,7 @@ class TestOrchestratorTriggers(unittest.TestCase):
     def test_direct_build_adds_a_stable_unit_name(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with _enabled():
                 stamped = start_workstream("acme/svc", "Fix the typo", mode="quick", unit="typo-fix")
@@ -168,7 +168,7 @@ class TestOrchestratorTriggers(unittest.TestCase):
     def test_design_and_build_cards_are_named_and_verify_cards_are_not(self):
         from factonio.orchestrator import spawn_design_card, spawn_build_card, spawn_verification_pair
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             workstream = "acme-svc-ws"
             with _enabled():
@@ -190,7 +190,7 @@ class TestOrchestratorTriggers(unittest.TestCase):
     def test_idempotent_replay_does_not_duplicate_rows(self):
         from factonio.orchestrator import spawn_build_card
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with _enabled():
                 first = spawn_build_card("acme/svc", "acme-svc-ws", "Token bucket", "Body", unit="bucket",
@@ -203,7 +203,7 @@ class TestOrchestratorTriggers(unittest.TestCase):
     def test_enqueue_failure_never_breaks_the_spawn(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with mock.patch("factonio.summaries.enqueue_if_enabled", side_effect=sqlite3.OperationalError("locked")):
                 started = start_workstream("acme/svc", "Add rate limiting", mode="quick", unit="limits")
@@ -212,7 +212,7 @@ class TestOrchestratorTriggers(unittest.TestCase):
     def test_holdout_references_in_inputs_are_redacted(self):
         from factonio.orchestrator import spawn_design_card
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with _enabled():
                 card = spawn_design_card("acme/svc", "acme-svc-ws", title="Panel", brief="see holdout/s1.md")
@@ -227,7 +227,7 @@ class TestPanelAttention(unittest.TestCase):
     def test_reject_inconclusive_or_split_panels_are_queued_by_panel_id(self):
         from factonio.orchestrator import _enqueue_panel_attention
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with _enabled():
                 _enqueue_panel_attention(self.SUMMARY, enabled=True)
@@ -248,7 +248,7 @@ class TestPanelAttention(unittest.TestCase):
         from factonio import orchestrator
 
         lanes = {"vp_abc123": [{"task_id": "t_1"}]}
-        with isolated_hermes_home() as home, _enabled(), \
+        with isolated_hermes_home(stores=True) as home, _enabled(), \
                 mock.patch.object(orchestrator, "load_panel_lanes", return_value=lanes), \
                 mock.patch.object(orchestrator, "summarize_panel", return_value={**self.SUMMARY, "lanes": [],
                                                                                  "merge_allowed": False}), \
@@ -268,7 +268,7 @@ class TestArenaTriggers(unittest.TestCase):
         add_spawn_listener(on_arena_spawned)
         add_spawn_listener(on_arena_spawned)
         self.assertEqual(_SPAWN_LISTENERS.count(on_arena_spawned), 1)
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with _enabled():
                 res = _spawn(workstream=None)
@@ -286,7 +286,7 @@ class TestArenaTriggers(unittest.TestCase):
             raise RuntimeError("listener down")
 
         seen: list[dict] = []
-        with isolated_hermes_home() as home, mock.patch.object(arena, "_SPAWN_LISTENERS", [_boom, seen.append]):
+        with isolated_hermes_home(stores=True) as home, mock.patch.object(arena, "_SPAWN_LISTENERS", [_boom, seen.append]):
             _register(home)
             res = _spawn(workstream="acme-svc-arena")
         self.assertTrue(res["ok"])
@@ -297,7 +297,7 @@ class TestArenaTriggers(unittest.TestCase):
     def test_listener_is_silent_when_off(self):
         from factonio.runtime.summary_hooks import on_arena_spawned
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             on_arena_spawned({"repo_slug": "acme-svc", "workstream": "t", "new_workstream": True, "cards": [("t_1", "x")]})
             self.assertFalse(_db(home).exists())
 
@@ -320,7 +320,7 @@ class TestArenaEvaluateTriggers(unittest.TestCase):
     def test_observer_enqueue_kicks_the_real_drainer_to_ready_without_a_tick(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = self._arena(home)
             failed = res["candidate_task_ids"][0]
             _set_status(failed, "failed")
@@ -334,7 +334,7 @@ class TestArenaEvaluateTriggers(unittest.TestCase):
     def test_failed_candidate_queues_one_idempotent_attention_row_for_that_card(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = self._arena(home)
             failed = res["candidate_task_ids"][0]
             _set_status(failed, "failed")
@@ -353,7 +353,7 @@ class TestArenaEvaluateTriggers(unittest.TestCase):
         from factonio.arena.arena import evaluate_arena
         from tests.test_arena import _finish_candidates
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = self._arena(home)
             _finish_candidates(res)
             _set_status(res["judge_task_id"], "cancelled")
@@ -365,7 +365,7 @@ class TestArenaEvaluateTriggers(unittest.TestCase):
     def test_in_progress_dashboard_polling_and_off_are_silent(self):
         from factonio.arena.arena import evaluate_arena, evaluate_arena_public
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = self._arena(home)
             with _enabled():
                 self.assertEqual(evaluate_arena(arena_id=res["arena_id"])["status"], "candidates_in_progress")
@@ -384,7 +384,7 @@ class TestArenaEvaluateTriggers(unittest.TestCase):
             raise RuntimeError("listener down")
 
         seen: list[dict] = []
-        with isolated_hermes_home() as home, mock.patch.object(arena, "_EVALUATE_LISTENERS", [_boom, seen.append]):
+        with isolated_hermes_home(stores=True) as home, mock.patch.object(arena, "_EVALUATE_LISTENERS", [_boom, seen.append]):
             res = self._arena(home)
             ev = arena.evaluate_arena(arena_id=res["arena_id"])
         self.assertTrue(ev["ok"])
@@ -402,7 +402,7 @@ class TestGateTriggers(unittest.TestCase):
     def test_blocked_and_errored_gates_are_queued_but_ready_and_ci_waits_are_not(self):
         from factonio.repos.pr_gate import record_change_gate
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             with _enabled():
                 record_change_gate("acme/svc", 12, _gate(), workstream=None, card_id=None, actor=None)
                 record_change_gate("acme/svc", 13, _gate(pr_number=13, ready_to_merge=True, blockers=[]),
@@ -431,7 +431,7 @@ class TestGateTriggers(unittest.TestCase):
 
         common = dict(expected_head_sha=None, method="squash", delete_branch=True, allow_patch_continuity=False,
                       allow_stacked_merge=False, workstream=None, card_id=None, actor=None)
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             with _enabled():
                 record_land("acme/svc", 12, {"ok": False, "error": "PR failed merge gate: Failed checks: ci",
                                                "gate": _gate()}, **common)
@@ -445,7 +445,7 @@ class TestGateTriggers(unittest.TestCase):
     def test_override_hints_never_reach_the_summary_input(self):
         from factonio.repos.pr_gate import enqueue_gate_hold
 
-        with isolated_hermes_home() as home, _enabled():
+        with isolated_hermes_home(stores=True) as home, _enabled():
             enqueue_gate_hold("acme/svc", _gate(), decision="land_change", result="refused",
                               reason="stacked on 'base'; merge bottom-up, or pass allow_stacked_merge=True")
             self.assertNotIn("allow_stacked_merge", json.dumps(_rows(home)))
@@ -453,7 +453,7 @@ class TestGateTriggers(unittest.TestCase):
     def test_unidentifiable_gates_are_skipped(self):
         from factonio.repos.pr_gate import enqueue_gate_hold
 
-        with isolated_hermes_home() as home, _enabled():
+        with isolated_hermes_home(stores=True) as home, _enabled():
             for bad in ({"repo": "", "pr_number": 1}, {"repo": "a/b", "pr_number": True}, {"repo": "a/b"}):
                 enqueue_gate_hold("acme/svc", bad, decision="change_gate", result="blocked", reason="x")
             self.assertFalse(_db(home).exists())
@@ -463,7 +463,7 @@ class TestKanbanSummaryHooks(unittest.TestCase):
     def test_blocked_card_is_queued_by_card_id_and_kicks_the_drainer(self):
         from factonio.runtime.summary_hooks import on_task_blocked
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             tid = _create_card("[implement] Token bucket", "factonio:build")
             with _enabled() as kick:
@@ -479,7 +479,7 @@ class TestKanbanSummaryHooks(unittest.TestCase):
     def test_blocked_observer_enqueue_kicks_the_real_drainer_to_ready_without_a_tick(self):
         from factonio.runtime.summary_hooks import on_task_blocked
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             tid = _create_card("[implement] Token bucket", "factonio:build")
             with _real_drainer() as llm, \
@@ -495,7 +495,7 @@ class TestKanbanSummaryHooks(unittest.TestCase):
     def test_hooks_ignore_other_assignees_and_are_silent_when_off(self):
         from factonio.runtime.summary_hooks import on_task_blocked, on_worker_exited
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             tid = _create_card("[implement] x", "factonio:build")
             other = _create_card("Other", "x", assignee="default")
             self.assertIsNone(on_task_blocked(task_id=tid, assignee="factonio", reason="r"))
@@ -512,7 +512,7 @@ class TestKanbanSummaryHooks(unittest.TestCase):
         def _resolve(slug: Any = None) -> Any:
             return MODEL if slug == "acme-svc" else None
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with mock.patch("factonio.runtime.summary_hooks.resolve_explicit_summary_model", side_effect=_resolve):
                 self.assertTrue(_summary_enabled_anywhere())
@@ -522,7 +522,7 @@ class TestKanbanSummaryHooks(unittest.TestCase):
     def test_only_reject_or_inconclusive_verify_verdicts_are_queued(self):
         from factonio.runtime.summary_hooks import on_task_completed
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             rejected = _create_card("[verify:code] PR #7", "factonio:verify-code")
             inconclusive = _create_card("[verify:behavior] PR #7", "factonio:verify-behavior")
@@ -544,7 +544,7 @@ class TestKanbanSummaryHooks(unittest.TestCase):
     def test_worker_exit_failures_and_triage_are_queued_clean_exits_are_not(self):
         from factonio.runtime.summary_hooks import on_worker_exited
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             crashed = _create_card("[implement] crash", "factonio:build")
             clean = _create_card("[implement] clean", "factonio:build")
@@ -564,7 +564,7 @@ class TestKanbanSummaryHooks(unittest.TestCase):
     def test_missing_card_or_kanban_errors_never_raise(self):
         from factonio.runtime.summary_hooks import on_task_blocked, on_task_completed
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             with _enabled():
                 self.assertIsNone(on_task_blocked(task_id="t_missing", assignee="factonio", reason="r"))
                 with mock.patch("factonio.runtime.summary_hooks.open_kanban_ro", side_effect=sqlite3.DatabaseError("bad")):
@@ -574,14 +574,14 @@ class TestKanbanSummaryHooks(unittest.TestCase):
     def test_dispatch_tick_kicks_the_drainer_only_when_rows_are_due(self):
         from factonio.runtime.summary_hooks import on_dispatch_tick_drain
 
-        with isolated_hermes_home(), mock.patch("factonio.runtime.summary_hooks.kick_drainer_if_pending") as kick:
+        with isolated_hermes_home(stores=True), mock.patch("factonio.runtime.summary_hooks.kick_drainer_if_pending") as kick:
             on_dispatch_tick_drain(dry_run=True)
             kick.assert_not_called()
             on_dispatch_tick_drain(board=None, dry_run=False)
             kick.assert_called_once_with()
             kick.side_effect = RuntimeError("boom")
             on_dispatch_tick_drain()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             on_dispatch_tick_drain()
             self.assertFalse(_db(home).exists())
 
@@ -650,7 +650,7 @@ class TestWatchdogAlertSummaries(unittest.TestCase):
         return res, ctx
 
     def test_unset_slot_keeps_alerts_deterministic_and_creates_no_db(self):
-        with isolated_hermes_home() as home, mock.patch("factonio.summaries.call_summary_llm") as llm:
+        with isolated_hermes_home(stores=True) as home, mock.patch("factonio.summaries.call_summary_llm") as llm:
             res, ctx = self._tick(home)
             alert = res["alerts"][0]
             self.assertEqual(alert["kind"], "dead_worker")
@@ -660,7 +660,7 @@ class TestWatchdogAlertSummaries(unittest.TestCase):
             self.assertFalse(_db(home).exists())
 
     def test_configured_slot_rewrites_reason_and_keeps_raw_diagnostics(self):
-        with isolated_hermes_home() as home, _enabled(), \
+        with isolated_hermes_home(stores=True) as home, _enabled(), \
                 mock.patch("factonio.summaries.call_summary_llm", return_value=ATTN_OK) as llm:
             res, ctx = self._tick(home)
             alert = res["alerts"][0]
@@ -675,7 +675,7 @@ class TestWatchdogAlertSummaries(unittest.TestCase):
     def test_invalid_output_errors_and_timeouts_fall_back_deterministically(self):
         for effect in ({"return_value": "not json"}, {"side_effect": TimeoutError("slow")},
                        {"side_effect": RuntimeError("down")}):
-            with self.subTest(effect=effect), isolated_hermes_home() as home, _enabled(), \
+            with self.subTest(effect=effect), isolated_hermes_home(stores=True) as home, _enabled(), \
                     mock.patch("factonio.summaries.call_summary_llm", **effect):
                 res, _ = self._tick(home)
                 alert = res["alerts"][0]
@@ -686,7 +686,7 @@ class TestWatchdogAlertSummaries(unittest.TestCase):
         from factonio.runtime.watchdog import _summarize_alert
 
         item = {"task_id": "t_a", "kind": "dead_worker", "reason": "raw", "workstream": "acme-svc-i9"}
-        with isolated_hermes_home(), _enabled(), mock.patch("factonio.summaries.call_summary_llm") as llm:
+        with isolated_hermes_home(stores=True), _enabled(), mock.patch("factonio.summaries.call_summary_llm") as llm:
             _summarize_alert(item, {"slugs": None}, time.monotonic() - 1)
             llm.assert_not_called()
         self.assertEqual(item, {"task_id": "t_a", "kind": "dead_worker", "reason": "raw", "workstream": "acme-svc-i9"})

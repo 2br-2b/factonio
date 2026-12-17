@@ -87,7 +87,7 @@ class TestWorkstreamModeConstants(unittest.TestCase):
     def test_investigation_report_path(self):
         from factonio.orchestrator import investigation_report_path, run_data_dir
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             path = investigation_report_path("acme-sample-i3")
             self.assertEqual(path, run_data_dir("acme-sample-i3") / "investigation.md")
             self.assertTrue(path.is_relative_to(home))
@@ -98,7 +98,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
     def test_existing_modes_unchanged_with_additive_keys(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             feat = start_workstream("acme/sample", "Add caching", mode="feature", issue_number=1)
             bug = start_workstream("acme/sample", "Crash on empty body", mode="bug", issue_number=2)
@@ -123,7 +123,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
     def test_unknown_mode_rejected_before_any_card(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for mode in ("chore", "", None, False):
                 with self.subTest(mode=mode), self.assertRaises(ValueError) as ctx:
@@ -134,7 +134,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
     def test_mode_is_canonicalized(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream("acme/sample", "Speed up parse", mode="  PERF ", issue_number=4)
             self.assertEqual(res["mode"], "perf")
@@ -142,7 +142,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
     def test_bug_card_probes_in_a_clone_or_worktree_never_a_scratch_copy(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             body = _task(start_workstream("acme/sample", "Crash", mode="bug", issue_number=5)["task_id"]).body
         contract = body[body.index("## Bug Regression Contract"):]
@@ -155,7 +155,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
     def test_refactor_embeds_behavior_preservation_pins(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream("acme/sample", "Split repos.py into modules", mode="refactor", issue_number=7)
             self.assertEqual((res["mode"], res["phase"], res["read_only"], res["report_path"]),
@@ -178,7 +178,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
             start_workstream,
         )
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream("acme/sample", "Cut p95 of /v1/events", mode="perf", issue_number=8)
             self.assertEqual(res["mode"], "perf")
@@ -204,7 +204,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
     def test_refactor_and_perf_skip_define_carry_contract_on_implement_card(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             ref = start_workstream("acme/sample", "Rename helper", mode="refactor", skip_define=True, issue_number=10)
             perf = start_workstream("acme/sample", "Cache regex", mode="perf", skip_define=True, issue_number=11)
@@ -218,7 +218,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
         from factonio.metrics import classify_phase
         from factonio.orchestrator import investigation_report_path, start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream(
                 "acme/sample", "Why do webhooks double-fire?\nSeen in prod.", mode="investigate", issue_number=12,
@@ -249,7 +249,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
         from factonio import trail
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with self.assertRaises(ValueError) as ctx:
                 start_workstream("acme/sample", "Look into it", mode="investigate", skip_define=True)
@@ -261,7 +261,7 @@ class TestStartWorkstreamModes(unittest.TestCase):
         from factonio import trail
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream("acme/sample", "Root-cause flaky CI", mode="investigate", issue_number=13)
             rows = trail.query_decisions(workstream=res["workstream"])
@@ -283,7 +283,7 @@ class TestStartToolSchema(unittest.TestCase):
     def test_mode_enum_matches_workstream_modes(self):
         from factonio.orchestrator import WORKSTREAM_MODES
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             schema = self._tools()["factonio_start"]["schema"]
         mode = schema["parameters"]["properties"]["mode"]
         self.assertEqual(mode["enum"], list(WORKSTREAM_MODES))
@@ -291,7 +291,7 @@ class TestStartToolSchema(unittest.TestCase):
         self.assertNotIn("kind", schema["parameters"]["properties"])
 
     def test_tool_starts_investigate_and_reports_errors(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             handler = self._tools()["factonio_start"]["handler"]
             ok = json.loads(handler({"repo": "acme/sample", "request": "Trace leak", "mode": "investigate",
@@ -309,7 +309,7 @@ class TestStartToolSchema(unittest.TestCase):
     def test_tool_rejects_explicit_invalid_mode_without_side_effects(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             handler = self._tools()["factonio_start"]["handler"]
             for mode in (False, None, 0, "", "   ", ["feature"], {"mode": "feature"}, True):
@@ -327,7 +327,7 @@ class TestStartToolSchema(unittest.TestCase):
     def test_tool_rejects_legacy_kind_without_side_effects(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             handler = self._tools()["factonio_start"]["handler"]
             for args in ({"kind": "bug"}, {"kind": "bug", "mode": "bug"}, {"kind": None}):
@@ -364,7 +364,7 @@ class TestStartCli(unittest.TestCase):
     def test_start_json_for_every_mode(self):
         from factonio.orchestrator import WORKSTREAM_MODES
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             run = self._cli()
             for n, kind in enumerate(WORKSTREAM_MODES, 1):
@@ -379,7 +379,7 @@ class TestStartCli(unittest.TestCase):
             self.assertEqual(_task_count(), len(WORKSTREAM_MODES))
 
     def test_start_flags_title_skip_define_and_escape(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             run = self._cli()
             code, out, _ = run("--json", "start", "acme/sample", "Long request text", "--title", "Short",
@@ -390,7 +390,7 @@ class TestStartCli(unittest.TestCase):
             self.assertEqual(_task(res["task_id"]).title, "[escape] [build] Short")
 
     def test_start_text_output(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             run = self._cli()
             code, out, _ = run("start", "acme/sample", "Why slow?", "--mode", "investigate", "--issue", "5")
@@ -399,7 +399,7 @@ class TestStartCli(unittest.TestCase):
             self.assertIn("investigation.md", out)
 
     def test_start_errors_exit_nonzero(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             run = self._cli()
             code, out, _ = run("start", "acme/sample", "x", "--mode", "investigate", "--skip-define", "--json")
@@ -421,7 +421,7 @@ class TestStartCli(unittest.TestCase):
             self.assertEqual(_task_count(), 0)
 
     def test_usage_mentions_start(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             code, out, _ = self._cli()()
         self.assertEqual(code, 0)
         self.assertIn("start", out)
@@ -531,7 +531,7 @@ class TestDefinePlannedUnits(unittest.TestCase):
         from factonio import metrics
         from tests.test_merged_pr_unit_settlement import _client, _load_plugin_api
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             with connect_closing(db_path=db) as conn:
                 for i, (tid, workstream, meta) in enumerate((("t_a", "ws-a", {"planned_units": 3}),
@@ -562,7 +562,7 @@ class TestDefinePlannedUnits(unittest.TestCase):
         from factonio import metrics
         from tests.test_merged_pr_unit_settlement import _client, _load_plugin_api
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             with connect_closing(db_path=db) as conn:
                 conn.execute("INSERT INTO tasks (id, title, assignee, status, tenant, skills, created_at)"
@@ -601,7 +601,7 @@ class TestDefineHandoffGate(unittest.TestCase):
 
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        self.home = stack.enter_context(isolated_hermes_home())
+        self.home = stack.enter_context(isolated_hermes_home(stores=True))
         for key in ("HERMES_TENANT", "HERMES_KANBAN_TASK"):
             stack.enter_context(mock.patch.dict(os.environ, {key: ""}))
             os.environ.pop(key)
@@ -852,7 +852,7 @@ class TestInterventionProducer(unittest.TestCase):
 
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        self.home = stack.enter_context(isolated_hermes_home())
+        self.home = stack.enter_context(isolated_hermes_home(stores=True))
         for key in ("HERMES_TENANT", "HERMES_KANBAN_TASK", "HERMES_KANBAN_RUN_ID"):
             stack.enter_context(mock.patch.dict(os.environ, {key: ""}))
             os.environ.pop(key)
@@ -1280,7 +1280,7 @@ class TestRoleDriftGuard(unittest.TestCase):
 
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        self.home = stack.enter_context(isolated_hermes_home())
+        self.home = stack.enter_context(isolated_hermes_home(stores=True))
         for key in ("HERMES_TENANT", "HERMES_KANBAN_TASK"):
             stack.enter_context(mock.patch.dict(os.environ, {key: ""}))
             os.environ.pop(key)

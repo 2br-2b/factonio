@@ -15,7 +15,7 @@ import unittest
 import unittest.mock
 from typing import Any
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -433,7 +433,7 @@ class TestSpecialistsListCli(unittest.TestCase):
         return path.read_bytes()
 
     def test_lists_a_configured_policy_read_only(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             before = self._registry(home, POLICY)
             code, out, _ = self._run("specialists", "list", "acme/svc", "--json")
             self.assertEqual(code, 0, out)
@@ -606,7 +606,7 @@ class TestSpecialistPolicyWrites(unittest.TestCase):
             self.assertIn("Updated specialist reviewers for acme-svc: x (added)", text)
 
     def test_every_refusal_leaves_registry_and_trail_unchanged(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             before = self._store(home, [reviewer(brief=BRIEF)])
             digest = sp.policy_digest(self._entry(home)["specialist_reviewers"])
             new = ("set", "acme/svc", "maint", "--name", "Maintainability", "--role", "advisory", "--brief", "B")
@@ -652,7 +652,7 @@ class TestSpecialistPolicyWrites(unittest.TestCase):
             self.assertNotEqual(before, invalid)
 
     def test_a_worker_context_is_refused_before_any_flag_is_read(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             before = self._store(home, [reviewer()])
             with unittest.mock.patch.dict("os.environ", {"HERMES_KANBAN_TASK": "t_worker"}):
                 for argv in (("set", "acme/svc", "maint", "--name", "M", "--role", "advisory", "--brief", "B"),
@@ -675,7 +675,7 @@ class TestSpecialistPolicyWrites(unittest.TestCase):
     def test_unavailable_stores_fail_closed_and_roll_back(self):
         from factonio.repos import SpecialistPolicyUnavailableError, write_specialist_policy
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             before = self._store(home, [reviewer()])
             (home / "plugin-data" / "factonio" / "trail.db").mkdir()
             with self.assertRaises(SpecialistPolicyUnavailableError):
@@ -712,7 +712,7 @@ class TestSpecialistPolicyWrites(unittest.TestCase):
         """Lock acquisition and the first save fail closed as `SpecialistPolicyUnavailableError` (HTTP 503)."""
         from factonio.repos import SpecialistPolicyUnavailableError, write_specialist_policy
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             data = home / "plugin-data" / "factonio"
             before = self._store(home, [reviewer()])
             lock = data / "repos.json.lock"
@@ -738,6 +738,7 @@ class TestSpecialistPolicyWrites(unittest.TestCase):
                     self.assertEqual((data / "repos.json").read_bytes(), before)
                     self.assertFalse((data / "trail.db").exists(), "a refused write appends no success row")
                     self.assertEqual([p.name for p in data.iterdir() if p.name.startswith(".repos.")], [])
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             code, res = self._set(*add)
             self.assertEqual((code, res["changed"]), (0, True), "healthy control: the same edit lands once storage is back")
             self.assertEqual(len(self._rows()), 1)

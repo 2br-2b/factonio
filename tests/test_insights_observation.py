@@ -1013,7 +1013,7 @@ class TestObservationRetention(unittest.TestCase):
     def setUp(self) -> None:
         stack = ExitStack()
         self.addCleanup(stack.close)
-        self.home = stack.enter_context(isolated_hermes_home())
+        self.home = stack.enter_context(isolated_hermes_home(fresh=True))  # the store directory starts empty
         self.now = time.time()
         _seed(self.home / "kanban.db", self.now)
         self.db = self.home / "plugin-data/factonio/observations.db"

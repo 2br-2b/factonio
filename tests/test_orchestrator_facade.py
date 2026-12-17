@@ -16,12 +16,14 @@ from tests._env import PLUGIN_ROOT, isolated_hermes_home
 
 SUBMODULES = (
     "common", "contracts", "guards", "start", "design", "build", "verify_cards", "mechanical_verify", "verify", "panel",
-    "define_guardrails", "specialists", "workstream_done", "verify_prior",
+    "define_guardrails", "specialists", "pause", "pause_actions", "pause_owner", "pause_resume", "workstream_done",
+    "verify_prior",
 )
 SEAMS = {
     "run_mechanical_verify", "acceptance_file_path", "get_repo", "_format_impl_verification_contract",
     "_format_harness_section", "_closure_snapshot", "_mv_log", "render_recall_markdown", "load_panel_lanes",
     "summarize_panel", "expected_panel_lane_ids", "discover_harness", "auto_subscribe_task", "logger",
+    "spawn_verification_pair", "needs_you_total",
 }
 # Legacy private name -> (owning submodule, public definition).
 LEGACY_PRIVATE = {
@@ -51,6 +53,7 @@ PUBLIC = {
     "run_mechanical_verify": "mechanical_verify", "spawn_design_card": "design", "spawn_build_card": "build",
     "spawn_verification_pair": "verify", "start_workstream": "start", "verification_gap_section": "common",
     "workstream_closure_status": "guards", "workstream_status": "panel",
+    "pause_workstream": "pause_actions", "resume_workstream": "pause_resume",
 }
 # Names the former ``orchestrator.py`` imported from other factonio modules; still importable from the facade.
 LEGACY_REEXPORTS = {
@@ -124,12 +127,12 @@ class TestFacadeSurface(unittest.TestCase):
         from factonio import orchestrator
 
         reexports = {name for names in LEGACY_REEXPORTS.values() for name in names}
-        self.assertEqual(len(PUBLIC), 18)
+        self.assertEqual(len(PUBLIC), 20)
         self.assertEqual(len(reexports), 89)
         self.assertEqual(len(orchestrator.__all__), len(set(orchestrator.__all__)))
         # The former ``orchestrator.py`` had no ``__all__``: ``import *`` exported every public module name.
         self.assertEqual(set(orchestrator.__all__), set(PUBLIC) | reexports | set(LEGACY_STDLIB) | {"annotations"})
-        self.assertEqual(len(orchestrator.__all__), 123)
+        self.assertEqual(len(orchestrator.__all__), 125)
         for name, sub in PUBLIC.items():
             owner = importlib.import_module(f"factonio.orchestrator.{sub}")
             target = "run_mechanical_verify" if name == "run_mechanical_verification" else name
@@ -210,7 +213,8 @@ class TestSeamsGoThroughTheFacade(unittest.TestCase):
                 for name in names:
                     if name in SEAMS:
                         bound.setdefault(name, []).append(mod)
-        self.assertEqual(bound, {"logger": ["common"], "run_mechanical_verify": ["mechanical_verify"]})
+        self.assertEqual(bound, {"logger": ["common"], "run_mechanical_verify": ["mechanical_verify"],
+                                 "spawn_verification_pair": ["verify"]})
 
     def test_facade_attributes_are_seams_and_resolve_on_the_package(self):
         from factonio import orchestrator
@@ -242,7 +246,7 @@ class TestSeamsReachEverySubmodule(unittest.TestCase):
             "mechanical_verify": lambda: orchestrator.run_mechanical_verify("acme/svc", "t-seam", 1),
             "verify": lambda: orchestrator.spawn_verification_pair("acme/svc", "t-seam", 1),
         }
-        with isolated_hermes_home(), mock.patch("factonio.orchestrator.get_repo", side_effect=_seam_error()) as seam:
+        with isolated_hermes_home(stores=True), mock.patch("factonio.orchestrator.get_repo", side_effect=_seam_error()) as seam:
             for sub, call in calls.items():
                 with self.subTest(submodule=sub), self.assertRaisesRegex(RuntimeError, SENTINEL):
                     call()
@@ -279,7 +283,7 @@ class TestSeamsReachEverySubmodule(unittest.TestCase):
     def test_acceptance_file_path_patch_reaches_verify_cards(self):
         from factonio import orchestrator
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             missing = Path(home) / "absent" / "acceptance.md"
             with mock.patch("factonio.orchestrator.acceptance_file_path", return_value=missing) as seam:
                 self.assertIsNone(orchestrator._has_acceptance_file("t-seam"))
@@ -315,7 +319,7 @@ class TestSeamsReachEverySubmodule(unittest.TestCase):
         from tests._mechanical_verify import skipped_mechanical_verify
         from tests.test_verify_panel import _register
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with mock.patch("factonio.orchestrator.auto_subscribe_task", return_value=True) as sub, \
                     mock.patch("factonio.orchestrator.run_mechanical_verify", side_effect=skipped_mechanical_verify) as gate, \
@@ -338,7 +342,7 @@ class TestMechanicalVerifyLogSeam(unittest.TestCase):
         from factonio.orchestrator import run_mechanical_verify
         from tests._mechanical_verify import WORKSTREAM, _feature_repo, _register_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, _, head = _feature_repo(home)
             _register_repo(repo)
             with mock.patch("factonio.orchestrator._mv_log", side_effect=_seam_error()) as seam:

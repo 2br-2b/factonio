@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 from unittest import mock
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -495,11 +495,19 @@ class TestBehaviorBasenameBarrier(unittest.TestCase):
 
 
 def _register(home: Path, **kw: Any) -> None:
+    """Register the repository on an installed board whose Workstream ``WS`` has its start entry (Factonio creates
+    no Card for a Workstream whose Cards have no Decision Trail history)."""
+    from hermes_cli.kanban_db_connect import connect_closing
+
+    from factonio import trail
     from factonio.repos import add_repo
 
     local = home / "dev" / "svc"
     (local / ".git").mkdir(parents=True, exist_ok=True)
     add_repo(REPO, local_path=str(local), clone=False, inspect_remote=False, **kw)
+    with connect_closing(db_path=_board()):
+        pass
+    trail.log_decision("start_workstream", workstream=WS, repo_slug=REPO, phase="define", result="spawned")
 
 
 def _board() -> Path:
@@ -865,12 +873,13 @@ class TestMechanicalReceiptsInTrailOrder(unittest.TestCase):
         from factonio import trail
         from factonio.orchestrator.guards import mechanical_receipts
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             self.assertEqual(mechanical_receipts(WS), [])
             for bad in ((), ("",), (" ",), ("mechanical_verify", 7)):
                 with self.assertRaisesRegex(ValueError, "decisions must be non-empty strings"):
                     trail.query_decisions_in_append_order(bad, workstream=WS)  # type: ignore[arg-type]  # bad input
             self.assertFalse(trail.trail_db_path().exists())
+            init_trail_store()
             trail.log_decision("mechanical_verify", workstream="other-ws", why="x", evidence={"status": "fail"})
             trail.log_decision("spawn_build", workstream=WS, why="x")
             ids = self._append([("mechanical_verify", "fail", ["ruff"])], ["2026-01-01T00:00:00+00:00"])

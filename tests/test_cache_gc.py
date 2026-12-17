@@ -199,7 +199,7 @@ class TestCacheStatus(unittest.TestCase):
                 lay.root.chmod(0o700)
             self.assertFalse(res["repos"][0]["cache_root"]["usable"])
             self.assertEqual((res["ok"], res["caches"]["usable"], res["work"]["usable"]), (False, True, False))
-        with isolated_hermes_home() as home, tempfile.TemporaryDirectory() as empty:
+        with isolated_hermes_home(fresh=True) as home, tempfile.TemporaryDirectory() as empty:
             plugin = home / "plugin-data" / "factonio"
             plugin.parent.mkdir(parents=True)
             plugin.symlink_to(empty, target_is_directory=True)

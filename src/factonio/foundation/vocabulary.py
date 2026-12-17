@@ -61,6 +61,18 @@ MECHANICAL_VERIFY_DECISIONS: tuple[str, ...] = (MECHANICAL_VERIFY_DECISION, "det
 # `trail.db` decision name of an owner's exact acceptance of one Change's journey-contract loosening (reserved).
 JOURNEY_ACCEPTANCE_DECISION = "journey_contract_acceptance"
 JOURNEY_ACCEPTANCE_SCHEMA_VERSION = 1
+# `trail.db` decision names of an owner's Workstream pause / resume (reserved); the latest of the two is authoritative.
+PAUSE_WORKSTREAM_DECISION = "pause_workstream"
+RESUME_WORKSTREAM_DECISION = "resume_workstream"
+WORKSTREAM_PAUSE_DECISIONS: tuple[str, ...] = (PAUSE_WORKSTREAM_DECISION, RESUME_WORKSTREAM_DECISION)
+# `trail.db` decision name of the board a Workstream's first Card was created on, when no start entry recorded one
+# (reserved); with ``start_workstream`` these are the origin rows naming the one board a Workstream lives on.
+WORKSTREAM_BOARD_DECISION = "workstream_board"
+ORIGIN_DECISIONS: tuple[str, ...] = ("start_workstream", WORKSTREAM_BOARD_DECISION)
+# Idempotency-key prefix of a pause's unassigned hold Card.
+PAUSE_HOLD_KEY_PREFIX = "factonio-pause:"
+# Idempotency-key prefix of a Verify Card the owner's resume creates: ``<prefix><pause id>:<run nonce>:...``.
+RESUME_CARD_KEY_PREFIX = "factonio-resume:"
 JOURNEY_ACCEPTANCE_ACTOR = "cli"  # only the owner CLI writes one
 WORKSTREAM_MODES: tuple[str, ...] = ("feature", "bug", "quick", "refactor", "perf", "investigate")
 # Global `otlp_export` setting: which live pipeline-trace sinks run (`off` is the default).
@@ -699,3 +711,16 @@ def scrub_loosening_hints(why: str, fallback: str) -> str:
     clauses = re.split(r"\s*;\s*|,\s+or\s+", why)
     kept = [c for c in clauses if c and not any(t in norm_token_text(c) for t in tokens)]
     return "; ".join(kept) or fallback
+
+
+class StateUnknown(Exception):
+    """``state_unknown``: a store (the board or the Decision Trail) or a Workstream's history cannot be established, so
+    nothing was created or decided. Every surface renders it as ``{ok: false, workstream, blocked_by: "state_unknown",
+    error}``; the stores raise it themselves, as their own failure type (`store_kanban.CardStateUnknown`, a refused
+    Card, and `trail.store.TrailUnavailable`, a ``sqlite3.OperationalError``)."""
+
+    blocked_by = "state_unknown"
+
+    def __init__(self, message: str, workstream: Optional[str] = None) -> None:
+        super().__init__(message if message.startswith("state_unknown") else f"state_unknown: {message}")
+        self.workstream = workstream

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -130,7 +130,7 @@ class TestSchemaV2Migration(unittest.TestCase):
     def test_fresh_store_is_v2_with_snapshot_table_indexes_and_triggers(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.record_metric_snapshot(_snapshot_metrics(), source="manual")
             path = trail.trail_db_path()
             self.assertEqual(_meta(path)["schema_version"], "5")
@@ -159,7 +159,7 @@ class TestSchemaV2Migration(unittest.TestCase):
     def test_v1_store_migrates_preserving_every_decision_idempotently(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "legacy" / "trail.db"
             before = _make_v1_store(db, decisions=40)
             self.assertEqual(_meta(db)["schema_version"], "1")
@@ -202,7 +202,7 @@ class TestSchemaV2Migration(unittest.TestCase):
     def test_missing_version_migrates_and_newer_version_is_never_downgraded(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             unversioned = home / "unversioned" / "trail.db"
             unversioned.parent.mkdir(parents=True)
             with contextlib.closing(sqlite3.connect(str(unversioned))) as conn:
@@ -224,7 +224,7 @@ class TestSchemaV2Migration(unittest.TestCase):
     def test_concurrent_cold_v1_migration_with_snapshot_writes_across_processes(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             env = dict(os.environ)
             env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
             go = home / "go"
@@ -258,7 +258,7 @@ class TestSchemaV2Migration(unittest.TestCase):
 
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             stores = [home / f"th-{i}" / "trail.db" for i in range(6)]
             for db in stores:
                 _make_v1_store(db, decisions=3)
@@ -296,7 +296,7 @@ class TestSnapshotStore(unittest.TestCase):
     def test_snapshots_are_append_only(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             snap = trail.record_metric_snapshot(_snapshot_metrics(cards_total=2))
             self.assertRegex(snap["id"], r"^ms_[0-9a-f]{12}$")
             with contextlib.closing(sqlite3.connect(str(trail.trail_db_path()), isolation_level=None)) as raw:
@@ -324,7 +324,7 @@ class TestSnapshotStore(unittest.TestCase):
                                     "disagreements": 1},
             "trail": {"decision_count": 17},
         }
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, "acme/api")
             real_connect = trail._connect
             calls = {"n": 0}
@@ -379,10 +379,11 @@ class TestSnapshotStore(unittest.TestCase):
     def test_query_filters_since_limit_and_chronological_order(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             self.assertEqual(trail.query_metric_snapshots(), [])
             self.assertEqual(trail.summarize_metric_snapshots()["total"], 0)
             self.assertFalse(trail.trail_db_path().exists(), "queries must never create trail.db")
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
 
             _register(home, "acme/api")
             now = time.time()
@@ -448,7 +449,7 @@ class TestCaptureAndMetrics(unittest.TestCase):
     def test_compute_metrics_adds_first_pass_rate_and_history_block(self):
         from factonio.metrics import compute_metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             empty = compute_metrics(home / "kanban.db")
             self.assertIsNone(empty["rework"]["first_pass_rate"])
             self.assertEqual(empty["history"], {"snapshot_count": 0, "latest_ts": None})
@@ -466,7 +467,7 @@ class TestCaptureAndMetrics(unittest.TestCase):
         from factonio import trail
         from factonio.metrics import capture_metrics_snapshot, compute_metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             kanban = home / "kanban.db"
             _seed_kanban_db(kanban, time.time())
             snap = capture_metrics_snapshot(kanban, source="manual", workstream="acme-api-i1", repo_slug="acme/api")
@@ -499,7 +500,7 @@ class TestCaptureAndMetrics(unittest.TestCase):
         from factonio import trail
         from factonio.metrics import capture_metrics_snapshot, compute_metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             path = trail.trail_db_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"this is not a sqlite database" * 64)
@@ -528,7 +529,7 @@ class TestCaptureAndMetrics(unittest.TestCase):
 
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             return
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             locked = home / "ro"
             locked.mkdir()
             locked.chmod(0o500)
@@ -555,7 +556,7 @@ class TestCaptureAndMetrics(unittest.TestCase):
         if hasattr(os, "mkfifo"):
             cases.append(("fifo", os.mkfifo, 503))
         for name, make, status in cases:
-            with self.subTest(name), isolated_hermes_home():
+            with self.subTest(name), isolated_hermes_home(fresh=True):
                 path = trail.trail_db_path()
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if make is not None:
@@ -617,7 +618,7 @@ class TestMilestoneHooks(unittest.TestCase):
         from factonio import trail
         from factonio.orchestrator import evaluate_verification_panel, spawn_verification_pair
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = spawn_verification_pair("acme/svc", "t-snap", 9, rigor="high", panel_models=TWO_VENDORS)
             pid = res["panel"]["panel_id"]
@@ -653,7 +654,7 @@ class TestMilestoneHooks(unittest.TestCase):
     def test_retro_decision_captures_snapshot_other_phases_do_not(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home, _no_worker_env():
+        with isolated_hermes_home(stores=True) as home, _no_worker_env():
             _register(home, "acme/api")
             tools = _tools()
             handler = tools["factonio_log_decision"]["handler"]
@@ -708,7 +709,7 @@ class TestHistoryApiAndCli(unittest.TestCase):
         return rows
 
     def test_history_api_filters_order_limits_and_metrics_history_block(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, "acme/api")
             client = _api_client("factonio_test_history_api")
             empty = client.get("/api/plugins/factonio/metrics/history")
@@ -764,7 +765,7 @@ class TestHistoryApiAndCli(unittest.TestCase):
     def test_cli_metrics_json_snapshot_and_history(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home, _no_worker_env():
+        with isolated_hermes_home(stores=True) as home, _no_worker_env():
             _register(home, "acme/api")
             _seed_kanban_db(home / "kanban.db", time.time())
             run = _cli()
@@ -915,7 +916,7 @@ class TestShortRangeHistoryAndCli(unittest.TestCase):
             resolve_since("2h", now=now)
 
     def test_history_api_since_1d_3d_and_422_hint(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, "acme/api")
             seeded = self._seed()
             client = _api_client("factonio_test_history_short_ranges")
@@ -931,7 +932,7 @@ class TestShortRangeHistoryAndCli(unittest.TestCase):
             self.assertIn("1d, 3d, 7d, 30d, 90d, all", bad.text)
 
     def test_cli_short_ranges_default_and_invalid(self):
-        with isolated_hermes_home() as home, _no_worker_env():
+        with isolated_hermes_home(stores=True) as home, _no_worker_env():
             _register(home, "acme/api")
             _seed_kanban_db(home / "kanban.db", time.time())
             self._seed()
@@ -965,7 +966,7 @@ class TestBestEffortLockBudget(unittest.TestCase):
         from factonio.repos import merge_pr
         from tests._repo_fixtures import HEAD_SHA, FakeGh, _pr
 
-        with isolated_hermes_home() as home, _no_worker_env():
+        with isolated_hermes_home(fresh=True) as home, _no_worker_env():
             (_register(home, "acme/sample") / ".git").rmdir()  # no readable checkout: the pinned formal_spec gate is skipped
             _seed_kanban_db(home / "kanban.db", time.time())
             db = trail.trail_db_path()
@@ -986,13 +987,14 @@ class TestBestEffortLockBudget(unittest.TestCase):
                 self.assertIn("refusing to land any Change until Factonio's trail.db is restored", res["error"])
                 self.assertFalse([c for c in merged.calls if c[:2] == ["pr", "merge"]])
 
-                # Durable writes still wait for the lock, but only up to a bounded deadline.
+                # Durable writes never create the store (only Workstream start does): they refuse at once.
                 with mock.patch.object(trail, "_DURABLE_DEADLINE_S", 0.3):
                     start = time.monotonic()
-                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "missing"):
                         trail.log_decision("durable_but_bounded", workstream="t1")
                     self.assertLess(time.monotonic() - start, 2.0)
 
+            init_trail_store()  # Workstream start creates the store on a fresh install
             self.assertIsNotNone(capture_metrics_snapshot(source="merge", workstream="t1"))
             # Once the store is initialized, a held init lock no longer matters at all.
             with _flock_held_by_child(db.with_name(db.name + ".lock")):
@@ -1005,17 +1007,17 @@ class TestBestEffortLockBudget(unittest.TestCase):
         """Regression for the CI flake: slow uncontended cold init must not read as lock contention.
 
         A spent best-effort budget (``lock_budget_s=0``) stands in for a slow CI disk eating 0.75 s
-        in the WAL switch + schema creation; the empty `trail.db` mirrors what earlier refused
-        attempts leave behind.
+        in the schema migration; an unmigrated v1 `trail.db` takes the init lock on its first write (writers
+        never create or initialize a store).
         """
         from factonio import trail
         from factonio.metrics import capture_metrics_snapshot
 
-        with isolated_hermes_home() as home, _no_worker_env():
+        with isolated_hermes_home(fresh=True) as home, _no_worker_env():
             _seed_kanban_db(home / "kanban.db", time.time())
             db = trail.trail_db_path()
             db.parent.mkdir(parents=True, exist_ok=True)
-            db.touch()
+            _make_rollback_v1_store(db)
             lock = db.with_name(db.name + ".lock")
             with _flock_held_by_child(lock), self.assertLogs("factonio.metrics", level="WARNING") as logs:
                 start = time.monotonic()
@@ -1031,10 +1033,10 @@ class TestBestEffortLockBudget(unittest.TestCase):
         from factonio import trail
         from factonio.metrics import capture_metrics_snapshot
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _seed_kanban_db(home / "kanban.db", time.time())
             wal = home / "wal" / "trail.db"
-            trail.log_decision("seed", db_path=wal)
+            trail.log_decision("seed", db_path=init_trail_store(wal))
             rollback = home / "rollback" / "trail.db"
             _make_rollback_v1_store(rollback)
             for db in (wal, rollback):
@@ -1050,15 +1052,15 @@ class TestBestEffortLockBudget(unittest.TestCase):
     def test_snapshot_write_runs_a_single_retry_loop(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "rollback" / "trail.db"
             _make_rollback_v1_store(db)
             real_open = trail._open
             calls = []
 
-            def spy(path):
+            def spy(path, **kw):
                 calls.append(path)
-                return real_open(path)
+                return real_open(path, **kw)
 
             with _exclusive_txn(db), mock.patch.object(trail, "_BUSY_TIMEOUT_MS", 5), \
                     mock.patch.object(trail, "_open", side_effect=spy):
@@ -1076,7 +1078,7 @@ class TestHistoryContractFixes(unittest.TestCase):
     def test_history_summary_reports_snapshot_count_independent_of_limit(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home, _no_worker_env():
+        with isolated_hermes_home(stores=True) as home, _no_worker_env():
             _register(home, "acme/api")
             client = _api_client("factonio_test_history_count")
             base = "/api/plugins/factonio/metrics/history"
@@ -1106,7 +1108,7 @@ class TestHistoryContractFixes(unittest.TestCase):
         from factonio import trail
 
         boundary = ("0001-01-01T00:00:00+02:00", "9999-12-31T23:59:59-02:00")
-        with isolated_hermes_home() as home, _no_worker_env():
+        with isolated_hermes_home(stores=True) as home, _no_worker_env():
             _register(home, "acme/api")
             trail.record_metric_snapshot(_snapshot_metrics())
             client = _api_client("factonio_test_history_overflow")
@@ -1172,7 +1174,7 @@ class TestTrailReadPathsKeepJournalMode(unittest.TestCase):
 
     def test_get_endpoints_preserve_delete_journal_bytes(self):
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _seed_unit_cards(home / "kanban.db", [{"id": "t_1", "unit": "auth", "runs": [_pr_meta(7)]}], now)
             path = self._delete_journal_store()
             before, files = path.read_bytes(), set(path.parent.iterdir())
@@ -1189,7 +1191,7 @@ class TestTrailReadPathsKeepJournalMode(unittest.TestCase):
     def test_pre_v2_store_reads_snapshots_as_empty_without_migrating(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             path = self._delete_journal_store(drop_snapshots=True)
             before, files = path.read_bytes(), set(path.parent.iterdir())
             self.assertEqual(trail.query_metric_snapshots(), [])
@@ -1372,7 +1374,7 @@ class TestSeamsReachEverySubmodule(unittest.TestCase):
     def test_compute_and_record_patches_reach_capture_snapshot(self):
         from factonio import metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             with mock.patch.object(metrics, "compute_metrics", return_value={"k": 1}) as compute, \
                     mock.patch.object(metrics, "record_metric_snapshot", return_value={"id": "s"}) as record, \
@@ -1654,7 +1656,7 @@ class TestMergedPrVerifyParentFolding(unittest.TestCase):
     def test_blocked_pre_pr_child_of_merged_pr_verify_cards_counts_as_unresolved_attention(self):
         from factonio import metrics, trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             workstream = "ws-merged-vp"
             _seed_merged_verify_parent_cards(home / "kanban.db", workstream)
             trail.log_decision(
@@ -1680,7 +1682,7 @@ class TestMergedPrVerifyParentFolding(unittest.TestCase):
     def test_open_pr_verify_parent_fix_round_still_inherits_and_supersedes_reject(self):
         from factonio import metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             workstream = "ws-open-vp"
             _seed_merged_verify_parent_cards(
                 home / "kanban.db",
@@ -1855,7 +1857,7 @@ class TestCardVendorField(unittest.TestCase):
             "t_unknown": (None, None, None, None),
             "t_build": ("anthropic", None, "bedrock", "us.anthropic.claude-3-7-sonnet"),
         }
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._seed(home / "kanban.db", time.time())
             direct = {c["id"]: c for c in metrics.thread_cards(home / "kanban.db", workstream="ws-v")["cards"]}
             resp = _api().get("/api/plugins/factonio/cards?workstream=ws-v")
@@ -1879,7 +1881,7 @@ class TestSingleSnapshotHistoryAndUnwindowedKpi(unittest.TestCase):
         from factonio import trail
         from factonio.trail import snapshots, store
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             for i in range(3):
                 trail.record_metric_snapshot(_snapshot_metrics(cards_total=i), source="manual")
             with mock.patch("factonio.trail._open_trail_ro", wraps=store.open_trail_ro) as op:
@@ -1903,7 +1905,7 @@ class TestSingleSnapshotHistoryAndUnwindowedKpi(unittest.TestCase):
         from factonio import trail
         from factonio.metrics import kpi
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.log_decision("spawn_verify", workstream="ws", phase="verify",
                                evidence={"blackbox_mode": "mechanical_only", "verify_code_task_id": "t_d"})
             bulk_trail_rows(trail.trail_db_path(), 600, workstream="ws")

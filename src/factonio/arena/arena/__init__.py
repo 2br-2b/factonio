@@ -21,12 +21,16 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from ...config.config import PLUGIN_ID, WORKER_PROFILE, get_repo, single_line, spec_file_path
+from ...config.config import PLUGIN_ID, WORKER_PROFILE, get_repo, kanban_spawn_lock, single_line, spec_file_path
 from ...foundation.store_kanban import (
     auto_subscribe_task,
     create_workstream_task,
+    open_board,
+    preflight_card_creation,
+    require_known_state,
     resolve_calling_session_id,
     resolve_kanban_db_path,
+    state_unknown_boundary,
 )
 from ...trail import record_transition
 from ...foundation.validators import ARENA_ID_RE as ARENA_ID_RE  # public re-export
@@ -292,8 +296,6 @@ def spawn_arena(
     distinct known vendor families, or ``strict_cross_vendor`` and the judge is not provably from
     another vendor family. ``workstream`` may be empty to derive a new workstream.
     """
-    from hermes_cli.kanban_db_connect import connect_closing
-
     workstream = optional_workstream(workstream)
     spec = validate_spawn_arena(
         repo_spec,
@@ -309,6 +311,7 @@ def spawn_arena(
     short_title = single_line(title or request_text.splitlines()[0])[:72].strip() or "arena"
     workstream_arg = workstream
     workstream = workstream or validate_workstream_slug(make_workstream(slug, label=short_title))
+    require_known_state(workstream, board)  # unknown state: refused before any preparation
     arena_id = f"ar_{uuid.uuid4().hex[:10]}"
     arena_dir = arena_dir_path(workstream, arena_id)
     manifest_path = arena_dir / MANIFEST_NAME
@@ -329,9 +332,9 @@ def spawn_arena(
     committed = False
     try:
         candidates = prepare_candidate_slots(panel["entries"], arena_dir, canon_target)
-        with connect_closing(board=board) as conn:
-            # One outer transaction: a failure on any card, or on the manifest write, rolls back
-            # every card so the dispatcher never sees a partial arena.
+        # One lock hold and one outer transaction: the Card creation point refuses a paused Workstream there, and a
+        # failure on any card, or on the manifest write, rolls back every card, so no partial arena is ever seen.
+        with kanban_spawn_lock(resolve_kanban_db_path(board)), open_board(board) as conn:
             with write_txn(conn):
                 judge_info = _commit_arena_spawn(
                     conn,
@@ -534,7 +537,7 @@ def _spawn_judge_card_txn(
     session_id: Optional[str],
     board: Optional[str],
 ) -> tuple[Any, Any, bool, Optional[dict[str, Any]]]:
-    from hermes_cli.kanban_db_connect import connect_closing, write_txn
+    from hermes_cli.kanban_db_connect import write_txn
 
     effective_session_id = resolve_calling_session_id(session_id)
     judge_key = f"arena:{aid}:judge"
@@ -545,7 +548,7 @@ def _spawn_judge_card_txn(
     updated_manifest: Optional[dict[str, Any]] = None
     committed = False
     try:
-        with connect_closing(board=board) as conn:
+        with kanban_spawn_lock(resolve_kanban_db_path(board)), open_board(board) as conn:
             # The manifest write happens inside the judge card's transaction so a failed write
             # rolls the card back: kanban.db and manifest.json must never diverge.
             with write_txn(conn):
@@ -676,6 +679,14 @@ def _maybe_spawn_deferred_judge(
     }
 
 
+def _require_judge_creatable(spawn_judge: bool, workstream: str, board: Optional[str]) -> None:
+    """When a judge is asked for, the manifest's Workstream passes the Card creation gate (paused: refused; unknown
+    state: ``state_unknown``) before any availability or existing-judge shortcut."""
+    if spawn_judge:
+        with state_unknown_boundary(workstream), kanban_spawn_lock(resolve_kanban_db_path(board)):
+            preflight_card_creation(validate_workstream_slug(workstream), board)
+
+
 def evaluate_arena(
     *,
     arena_id: Optional[str] = None,
@@ -707,6 +718,7 @@ def evaluate_arena(
     aid = str(manifest["arena_id"])
     target = str(manifest.get("target") or "define")
     arena_workstream = str(manifest.get("workstream") or "")
+    _require_judge_creatable(spawn_judge, arena_workstream, board)
     cand_meta = manifest_candidates(manifest)
     ids = [str(c["task_id"]) for c in cand_meta if c.get("task_id")]
     db_path = resolve_kanban_db_path(board)

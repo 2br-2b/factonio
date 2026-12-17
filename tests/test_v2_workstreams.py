@@ -22,7 +22,7 @@ import unittest
 from typing import Any, Iterator, Optional
 from unittest import mock
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home, leaked_threads
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home, leaked_threads
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -1289,9 +1289,9 @@ def _client() -> tuple[Any, Any]:
 
 
 @contextlib.contextmanager
-def _home() -> Iterator[Any]:
+def _home(*, fresh: bool = False) -> Iterator[Any]:
     memo.clear()
-    with isolated_hermes_home() as home:
+    with isolated_hermes_home(fresh=fresh) as home:
         yield home
     memo.clear()
 
@@ -1630,7 +1630,7 @@ class TestV2WorkstreamRoutes(unittest.TestCase):
     def test_an_immutable_read_changed_by_every_attempt_fails_closed(self):
         from factonio.foundation import store_kanban
 
-        with _home() as home:
+        with _home(fresh=True) as home:
             enrichment = _seed(home)
             _, client = _client()
             tokens = iter(range(100))  # every stat differs: a checkpoint lands under each immutable read attempt
@@ -1673,7 +1673,7 @@ class TestV2WorkstreamRoutes(unittest.TestCase):
     def test_human_decision_count_matches_the_active_human_ledger_rows(self):
         from factonio import trail
 
-        with _home() as home:
+        with _home(fresh=True) as home:
             _fixtures()[1]._insert_cards(home / "kanban.db", "ws-hd", [
                 {"id": "t_d", "title": "[define] Plan", "status": "done", "skill": "factonio:define", "offset": 0}])
             _, client = _client()
@@ -1684,6 +1684,8 @@ class TestV2WorkstreamRoutes(unittest.TestCase):
                     "human_decision_count"]
 
             self.assertEqual(counts(), (None, None))  # no trail.db yet
+            init_trail_store()  # its start creates it, with the Workstream's first row (a note never stands in)
+            trail.log_decision("start_workstream", workstream="ws-hd", actor="factonio", why="Plan")
             note = {"kind": "note", "phase": "define", "workstream": "ws-hd", "why": "checkpoint", "confirmed": True}
 
             def post(body: dict[str, Any]) -> str:

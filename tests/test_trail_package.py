@@ -13,12 +13,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
 
-SUBMODULES = ("store", "live_progress", "decisions", "audit", "snapshots", "recall", "render", "countersign", "loosening_acceptance")
+SUBMODULES = ("store", "live_progress", "decisions", "audit", "snapshots", "recall", "render", "countersign", "loosening_acceptance",
+              "pause")
 
 # Every public name the monolithic `trail.py` exposed (incl. config/validators imports), plus private names callers use.
 LEGACY_PUBLIC = (
@@ -43,7 +44,8 @@ ADDED_PUBLIC = ("merged_prs_from_trail", "workstream_repos_from_trail", "mechani
                 "PENDING_TTL_S", "TERMINAL_TTL_S", "capture_gate_snapshot", "is_gate_snapshot_due",
                 "public_gate_snapshot", "read_gate_snapshot", "read_gate_snapshots_for_targets", "write_gate_snapshot",
                 "published_changes_from_trail", "log_decision_once", "gate_snapshots_dir",
-                "read_trail_snapshot", "gate_snapshot_tokens", "journey_acceptances", "workstream_closure_marks_from_trail")
+                "read_trail_snapshot", "gate_snapshot_tokens", "journey_acceptances", "workstream_closure_marks_from_trail",
+                "new_decision_id")
 # Stdlib/typing names `trail.py` had at module scope (reachable as `factonio.trail.<name>`, e.g. by `mock.patch`).
 LEGACY_MODULE_SCOPE = (
     "Any", "Callable", "ContextVar", "Counter", "Iterable", "Iterator", "Mapping", "Optional", "Path", "TypeVar",
@@ -111,12 +113,47 @@ class TestTrailWritable(unittest.TestCase):
                 self.assertFalse(trail.trail_writable())
 
 
+class TestStoreErrorsAreStateUnknown(unittest.TestCase):
+    def test_a_store_failure_is_state_unknown_and_a_request_error_is_not(self):
+        from factonio import trail
+        from factonio.foundation.vocabulary import StateUnknown
+        from factonio.trail.store import TrailUnavailable
+
+        with isolated_hermes_home():
+            trail.log_decision("note", why="seed", idempotency_key="k-1")
+            with self.assertRaises(trail.IdempotencyConflictError):
+                trail.log_decision("note", why="other", idempotency_key="k-1")
+            db = trail.trail_db_path()
+            damages = ["corrupt"] + ([] if os.geteuid() == 0 else ["read-only"])  # root ignores file modes
+            for damage in damages:
+                with self.subTest(damage=damage):
+                    raw = db.read_bytes()
+                    if damage == "corrupt":
+                        db.write_bytes(b"not a database" * 100)
+                    else:
+                        db.chmod(0o444)
+                    try:
+                        with self.assertRaises(TrailUnavailable) as caught:
+                            trail.log_decision("note", workstream="ws-a", why="x")
+                        self.assertIsNone(trail.record_transition("note", why="best effort"))
+                    finally:
+                        db.chmod(0o644)
+                        db.write_bytes(raw)
+                    exc = caught.exception
+                    self.assertIsInstance(exc, StateUnknown)
+                    self.assertIsInstance(exc, sqlite3.OperationalError)  # Trail-tolerant callers still catch it
+                    self.assertNotIsInstance(exc, ValueError)  # routes map ValueError to 422, a Trail failure to 503
+                    self.assertEqual((exc.blocked_by, exc.workstream), ("state_unknown", "ws-a"))
+                    problem = "corrupt" if damage == "corrupt" else "unreadable"
+                    self.assertIn(f"state_unknown: the Decision Trail trail.db is {problem}", str(exc))
+
+
 class TestSeamsResolveThroughFacade(unittest.TestCase):
     def test_patched_trail_db_path_reaches_every_reader_and_writer(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
-            db = home / "elsewhere" / "trail.db"
+        with isolated_hermes_home(fresh=True) as home:
+            db = init_trail_store(home / "elsewhere" / "trail.db")
             with mock.patch("factonio.trail.trail_db_path", return_value=db):
                 row = trail.log_decision("seam_probe", workstream="t1", phase="verify", result="reject")
                 trail.record_metric_snapshot({"totals": {"cards": 3}}, source="manual")
@@ -131,22 +168,24 @@ class TestSeamsResolveThroughFacade(unittest.TestCase):
 
     def test_patched_connect_open_and_tunables_are_used(self):
         from factonio import trail
+        from factonio.trail.store import TrailUnavailable
 
         with isolated_hermes_home() as home:
-            db = home / "trail.db"
+            db = init_trail_store(home / "trail.db")
             real_open = trail._open
             opened = []
 
-            def spy(path):
+            def spy(path, **kw):
                 opened.append(path)
-                return real_open(path)
+                return real_open(path, **kw)
 
             with mock.patch("factonio.trail._open", side_effect=spy):
                 trail.log_decision("via_open", db_path=db)
             self.assertEqual(opened, [db])
             with mock.patch("factonio.trail._connect", side_effect=PermissionError("ro fs")):
-                with self.assertRaises(PermissionError):
+                with self.assertRaises(TrailUnavailable) as unavailable:
                     trail.record_metric_snapshot({}, db_path=db)
+            self.assertIsInstance(unavailable.exception.__cause__, PermissionError)
             locked = sqlite3.OperationalError("database is locked")
             with mock.patch.object(trail, "_RETRY_ATTEMPTS", 1), \
                     mock.patch("factonio.trail._open", side_effect=locked) as failing:
@@ -158,7 +197,7 @@ class TestSeamsResolveThroughFacade(unittest.TestCase):
         from factonio import trail
 
         with isolated_hermes_home() as home:
-            db = home / "trail.db"
+            db = init_trail_store(home / "trail.db")
             trail.log_decision("seed", db_path=db)
             with mock.patch("factonio.trail.log_decision", side_effect=RuntimeError("boom")), \
                     self.assertLogs("factonio.trail", level="WARNING"):
@@ -202,7 +241,7 @@ class TestPackageLayering(unittest.TestCase):
     def test_submodules_import_only_layer0_config_and_lower_trail_modules(self):
         allowed_external = {"config.config", "foundation.vocabulary", "foundation.validators"}
         order = ["trail.store", "trail.live_progress", "trail.audit", "trail.decisions", "trail.snapshots", "trail.recall", "trail.render",
-                 "trail.countersign", "trail.loosening_acceptance"]
+                 "trail.countersign", "trail.loosening_acceptance", "trail.pause"]
         for name in SUBMODULES:
             deps = _imports(PLUGIN_ROOT / "src/factonio/trail" / f"{name}.py")
             internal = {d for d in deps if d.startswith("trail")}
@@ -245,7 +284,7 @@ class TestStandaloneNoSite(unittest.TestCase):
         with isolated_hermes_home() as home:
             env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
             proc = subprocess.run(
-                [sys.executable, "-S", "-c", code, str(PLUGIN_ROOT / "src" / "factonio"), str(home / "trail.db")],
+                [sys.executable, "-S", "-c", code, str(PLUGIN_ROOT / "src" / "factonio"), str(init_trail_store(home / "trail.db"))],
                 capture_output=True, text=True, timeout=60, env=env,
             )
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -256,6 +295,35 @@ class TestStandaloneNoSite(unittest.TestCase):
         self.assertTrue(out["root_home"])
         self.assertFalse(out["site"])
         self.assertEqual(out["hermes"], [])
+
+
+class TestAttribution(unittest.TestCase):
+    PATTERNS = ("show-me-your-work", "ketchup", "/correct", "worktree-audit.sh", "side-effect liveness")
+
+    def test_readme_credits_wave2_patterns_and_documents_trail(self):
+        readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
+        ack = readme.split("## Acknowledgments", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("@poteto", ack)
+        self.assertIn("pstack", ack)
+        for pattern in self.PATTERNS:
+            self.assertIn(pattern, ack)
+        self.assertIn("](docs/cli-and-tools.md)", readme)
+        docs = readme + (PLUGIN_ROOT / "docs" / "cli-and-tools.md").read_text(encoding="utf-8")
+        self.assertIn("hermes factonio trail", docs)
+        self.assertIn("factonio_log_decision", docs)
+        self.assertIn("/api/plugins/factonio/trail", docs)
+
+    def test_notices_keep_full_mit_text_and_list_wave2_patterns(self):
+        notices = (PLUGIN_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        for pattern in self.PATTERNS:
+            self.assertIn(pattern, notices)
+        for clause in (
+            "Copyright (c) 2026 Lauren Tan",
+            "Permission is hereby granted, free of charge, to any person obtaining a copy",
+            "The above copyright notice and this permission notice shall be included in all",
+            'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR',
+        ):
+            self.assertIn(clause, notices)
 
 
 if __name__ == "__main__":

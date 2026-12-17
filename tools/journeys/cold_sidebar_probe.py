@@ -98,6 +98,8 @@ def seed_home(scale: Mapping[str, int]) -> dict[str, int]:
             blocked = kb.create_task(conn, title=f"[build] {ws} needs owner", tenant=ws, assignee="factonio",
                                      skills=["factonio:build"], parents=[define], body="synthetic")
             kb.block_task(conn, blocked, reason="Which retention window?", kind="needs_input")
+    from factonio.trail.store import connect
+    connect(create=True).close()  # the store a Workstream start creates; Trail writers never create it
     for i in range(int(scale["trail-rows"])):
         log_decision(f"Synthetic decision {i}", workstream=names[rng.randrange(workstreams)], phase="build",
                      actor="factonio", why="seeded by the cold sidebar probe", evidence={"seed": SEED, "row": i})

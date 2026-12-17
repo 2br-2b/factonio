@@ -24,7 +24,7 @@ from types import ModuleType
 from typing import Any, Iterator
 from unittest import mock
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -76,7 +76,7 @@ def _kanban_template() -> Path:
         root = Path(tempfile.mkdtemp(prefix="factonio-kanban-template-"))
         atexit.register(shutil.rmtree, root, True)
         path = root / "kanban.db"
-        with isolated_hermes_home(), connect_closing(db_path=path) as conn:
+        with isolated_hermes_home(stores=True), connect_closing(db_path=path) as conn:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         _CACHE["kanban_template"] = path
     return path
@@ -103,7 +103,7 @@ def _kanban_conn(db_path: Path) -> Iterator[sqlite3.Connection]:
 
 
 class _SeededHome(unittest.TestCase):
-    """One ``isolated_hermes_home()`` per class, seeded once by ``seed_home`` and only read by the tests."""
+    """One ``isolated_hermes_home(stores=True)`` per class, seeded once by ``seed_home`` and only read by the tests."""
 
     home: Path
     now_ts: float
@@ -115,7 +115,7 @@ class _SeededHome(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
-        cls.home = cls.enterClassContext(isolated_hermes_home())
+        cls.home = cls.enterClassContext(isolated_hermes_home(stores=True))
         cls.now_ts = time.time()
         cls.seed_home(cls.home, cls.now_ts)
 
@@ -239,7 +239,7 @@ class TestWatchdogMetricsAndApi(unittest.TestCase):
     def test_watchdog_detects_throttles_and_deduplicates(self):
         from factonio.runtime.watchdog import run_watchdog_tick
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             now_ts = time.time()
             db_path = home / "kanban.db"
             _seed_kanban_db(db_path, now_ts)
@@ -263,7 +263,7 @@ class TestWatchdogMetricsAndApi(unittest.TestCase):
             self.assertEqual(third["alerts"], [])
 
     def test_metrics_and_dashboard_api_routes(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             now_ts = time.time()
             _seed_kanban_db(home / "kanban.db", now_ts)
 
@@ -296,7 +296,7 @@ class TestWatchdogMetricsAndApi(unittest.TestCase):
         from factonio.config.config import save_settings
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             local = home / "dev" / "sample"
             (local / ".git").mkdir(parents=True)
             add_repo("acme/sample", local_path=str(local), clone=False, inspect_remote=False)
@@ -397,7 +397,7 @@ class TestWatchdogMetricsAndApi(unittest.TestCase):
         from factonio.config.config import list_repos, save_repos_store, save_settings
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             for name in ("sample", "legacy"):
                 local = home / "dev" / name
                 (local / ".git").mkdir(parents=True)
@@ -448,7 +448,7 @@ class TestWatchdogMetricsAndApi(unittest.TestCase):
     def test_dashboard_manifest_discovered_by_hermes(self):
         from hermes_cli.web_server_dashboard import _discover_dashboard_plugins
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             plugins_dir = home / "plugins"
             plugins_dir.mkdir(parents=True, exist_ok=True)
             (plugins_dir / "factonio").symlink_to(PLUGIN_ROOT)
@@ -628,7 +628,7 @@ class TestCardsEnrichment(_SeededHome):
     def test_thread_cards_minimal_legacy_schema_and_missing_db(self):
         from factonio import metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             missing = metrics.thread_cards(home / "nope.db")
             self.assertEqual(missing["cards"], [])
             self.assertEqual(missing["counts"]["total"], 0)
@@ -794,7 +794,7 @@ class TestShortRanges(unittest.TestCase):
     def test_compute_metrics_1d_3d_cutoffs_include_boundary(self):
         from factonio import metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             now_ts = time.time()
             _seed_window_tasks(home / "kanban.db", now_ts)
             cards = {
@@ -807,7 +807,7 @@ class TestShortRanges(unittest.TestCase):
     def test_compute_metrics_trail_decisions_follow_1d_3d_windows(self):
         from factonio import metrics, trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             logged = time.time()
             trail.log_decision("explicit:window", workstream="ws-win")
             db = home / "kanban.db"
@@ -823,13 +823,13 @@ class TestShortRanges(unittest.TestCase):
     def test_compute_metrics_rejects_non_literal_ranges(self):
         from factonio import metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             for bad in self.BAD_RANGES:
                 with self.assertRaisesRegex(ValueError, "1d, 3d, 7d, 30d, 90d, all"):
                     metrics.compute_metrics(home / "kanban.db", range_key=bad)
 
     def test_metrics_api_default_short_ranges_and_422(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             now_ts = time.time()
             # The route reads the wall clock, so keep a margin around each boundary.
             _seed_window_tasks(home / "kanban.db", now_ts, slack=600)
@@ -917,10 +917,10 @@ class TestWorkstreamModes(unittest.TestCase):
     def test_trail_modes_newest_valid_row_and_read_only(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             db = trail.trail_db_path()
             self.assertEqual(trail.workstream_modes_from_trail(["ws"]), {})
-            self.assertFalse(db.exists())
+            init_trail_store(absent=True)  # the reads above created none: only Workstream start does
             trail.log_decision("start_workstream", workstream="ws", evidence={"mode": "perf"})
             trail.log_decision("start_workstream", workstream="ws", evidence={"mode": "bogus", "kind": "bug"})
             trail.log_decision("start_workstream", workstream="ws-inv", evidence={"mode": "investigate"})
@@ -948,7 +948,7 @@ class TestWorkstreamModes(unittest.TestCase):
     def test_thread_cards_workstreams_resolution(self):
         from factonio import metrics, trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             now_ts = time.time()
             report = home / "reports" / "investigation.md"
             report.parent.mkdir()
@@ -1002,7 +1002,7 @@ class TestWorkstreamModes(unittest.TestCase):
     def test_cards_never_create_kanban_trail_or_runs(self):
         from factonio import metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             data_dir = home / "plugin-data"
             client = _api()
             for url in ("/api/plugins/factonio/cards", "/api/plugins/factonio/cards?workstream=ws-x",
@@ -1020,7 +1020,7 @@ class TestWorkstreamModes(unittest.TestCase):
     def test_cards_api_exposes_workstreams_and_card_modes(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             now_ts = time.time()
             _seed_mode_cards(home / "kanban.db", now_ts, home / "nowhere.md")
             trail.log_decision("start_workstream", workstream="ws-legacy", evidence={"mode": "quick"})
@@ -1080,10 +1080,10 @@ class TestWorkstreamEnrichment(unittest.TestCase):
     def test_workstream_repos_newest_public_slug_and_read_only(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             db = trail.trail_db_path()
             self.assertEqual(trail.workstream_repos_from_trail(["ws"]), {})
-            self.assertFalse(db.exists())
+            init_trail_store(absent=True)  # the reads above created none: only Workstream start does
             trail.log_decision("start_workstream", workstream="ws", repo_slug="acme-old")
             trail.log_decision("start_workstream", workstream="ws", repo_slug="acme-api")
             trail.log_decision("start_workstream", workstream="ws", repo_slug="")
@@ -1107,10 +1107,10 @@ class TestWorkstreamEnrichment(unittest.TestCase):
     def test_merged_prs_match_exclude_dedupe_sort_and_withhold_barrier(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             db = trail.trail_db_path()
             self.assertEqual(trail.merged_prs_from_trail(["ws-a"]), {})
-            self.assertFalse(db.exists())
+            init_trail_store(absent=True)  # the reads above created none: only Workstream start does
             self._merge(trail, 5, workstream="ws-a")                       # by workstream
             self._merge(trail, 5, workstream="ws-a")                       # duplicate
             self._merge(trail, 5, workstream="ws-a", repo="ACME/api")      # case-insensitive duplicate
@@ -1186,7 +1186,7 @@ class TestWorkstreamEnrichment(unittest.TestCase):
             ("t_unreg", "ws-unreg", {"repo": "zzz/unknown", "pr_number": 2}),
             ("t_none", "ws-none", None),
         ]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _write_registry(home, repos, {"default_max_fix_rounds": 4})
             _seed_pr_cards(home / "kanban.db", time.time(), cards)
             trail.log_decision("start_workstream", workstream="ws-web", repo_slug="acme-web")
@@ -1220,7 +1220,7 @@ class TestWorkstreamEnrichment(unittest.TestCase):
             self.assertEqual((ws["ws-web"]["max_retries"], ws["acme-api-i1"]["max_retries"]), (None, 5))
 
     def test_cards_api_fail_closed_on_corrupt_stores(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             _seed_pr_cards(home / "kanban.db", time.time(), [("t_api", "acme-api-i1",
                                                               {"repo": "acme/api", "pr_number": 7})])
             data_dir = home / "plugin-data" / "factonio"
@@ -1242,7 +1242,7 @@ class TestWorkstreamEnrichment(unittest.TestCase):
 
         from factonio import metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _write_registry(home, {"acme-api": {"repo": "acme/api", "max_fix_rounds": 5}}, None)
             def cards():
                 return metrics.thread_cards(home / "kanban.db", workstream="acme-api-i1")["workstreams"]
@@ -1269,7 +1269,7 @@ class TestWorkstreamEnrichmentFailClosed(unittest.TestCase):
     def test_oversized_url_pr_number_on_unrelated_workstream_never_crashes_cards(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _write_registry(home, {"acme-api": {"repo": "acme/api"}}, None)
             _seed_pr_cards(home / "kanban.db", time.time(), self._CARDS)
             trail.log_decision("land_change", workstream="other-unrelated-workstream", repo_slug="", phase="merge",
@@ -1292,7 +1292,7 @@ class TestWorkstreamEnrichmentFailClosed(unittest.TestCase):
                  ("non-mapping root", b"- a\n- b\n"), ("non-mapping settings", b"plugins: [1]\n"),
                  ("explicit null default", b"plugins: {entries: {factonio: {settings: {default_max_fix_rounds: null}}}}\n"),
                  ("unreadable", None)]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _write_registry(home, {"acme-api": {"repo": "acme/api"}}, None)
             _seed_pr_cards(home / "kanban.db", time.time(), self._CARDS)
             trail.log_decision("start_workstream", workstream="acme-api-i1", repo_slug="acme-api")
@@ -1323,7 +1323,7 @@ class TestWorkstreamEnrichmentFailClosed(unittest.TestCase):
     def test_yaml_constructor_failures_fail_closed_for_cards(self):
         from factonio.config import config
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _write_registry(home, {"acme-api": {"repo": "acme/api"}}, None)
             _seed_pr_cards(home / "kanban.db", time.time(), self._CARDS)
             cfg = home / "config.yaml"
@@ -1340,7 +1340,7 @@ class TestWorkstreamEnrichmentFailClosed(unittest.TestCase):
     def test_yaml_constructor_failures_keep_permissive_settings_consumers(self):
         from factonio.config import config
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             cfg = home / "config.yaml"
             for label, raw in self._CONSTRUCTOR_FAILURES:
                 with self.subTest(label=label):
@@ -1351,7 +1351,7 @@ class TestWorkstreamEnrichmentFailClosed(unittest.TestCase):
                     self.assertEqual(cfg.read_text(encoding="utf-8"), raw)
 
     def test_absent_config_yaml_uses_default_and_is_never_created(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _write_registry(home, {"acme-api": {"repo": "acme/api"}}, None)
             _seed_pr_cards(home / "kanban.db", time.time(), self._CARDS)
             cfg = home / "config.yaml"
@@ -1364,7 +1364,7 @@ class TestWorkstreamEnrichmentFailClosed(unittest.TestCase):
                 self.assertEqual(entry["max_retries"], 3)
 
     def test_explicit_null_repo_override_fails_closed(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _seed_pr_cards(home / "kanban.db", time.time(), self._CARDS)
             _write_registry(home, {"acme-api": {"repo": "acme/api", "max_fix_rounds": None}},
                             {"default_max_fix_rounds": 4})
@@ -1402,7 +1402,7 @@ class TestHarnessSummary(unittest.TestCase):
     def test_summary_shapes_and_malformed_manifests(self):
         from factonio.harness import summarize_harness_readonly
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             for bad in (None, "", "   ", str(home / "missing"), home / "file.txt"):
                 if isinstance(bad, Path):
                     bad.write_text("x", encoding="utf-8")
@@ -1457,7 +1457,7 @@ class TestHarnessSummary(unittest.TestCase):
         def boom(*a, **k):
             raise AssertionError("subprocess spawned")
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = home / "repo"
             (repo / ".git").mkdir(parents=True)
             _write_harness(repo, {"schema_version": 3, "hooks": _HOOKS})
@@ -1483,7 +1483,7 @@ class TestHarnessSummary(unittest.TestCase):
         def boom(*a, **k):
             raise AssertionError("subprocess spawned")
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             good = home / "dev" / "good"
             (good / ".git").mkdir(parents=True)
             _write_harness(good, {"schema_version": 3, "hooks": _HOOKS})
@@ -1552,7 +1552,7 @@ def _arena_stamp(aid: str, role: str, target: str, vendor: str, slot: str | None
 
 class TestArenaInformationBarrierApi(unittest.TestCase):
     def test_cards_never_leak_holdout_in_any_arena_field(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             aid = "ar_1111111111"
             _seed_arena_cards(home / "kanban.db", time.time(), {
                 "t_a1": _arena_stamp(aid, "candidate", "define", "holdout-vendor", slot="c1-holdout-slot"),
@@ -1615,7 +1615,7 @@ class TestArenaInformationBarrierApi(unittest.TestCase):
         self.assertEqual(_created_ns({"created_at_ns": float("inf")}), 0)
         self.assertEqual(_created_ns({"created_at_ns": float("nan"), "created_at": 3}), 3_000_000_000)
         self.assertEqual(_created_ns({"created_at_ns": True}), 0)
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _seed_arena_cards(home / "kanban.db", time.time(), {"t_c1": "plain body"})
             good = {"arena_id": "ar_aaaaaaaaaa", "workstream": "ws-arena", "target": "define", "title": "Good",
                     "created_at_ns": 5_000_000_000, "candidates": []}
@@ -1641,7 +1641,7 @@ class TestArenaInformationBarrierApi(unittest.TestCase):
             ("false", False),
             ("null", None),
         )
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             aid = "ar_dddddddddd"
             _seed_arena_cards(home / "kanban.db", time.time(), {
                 "t_j1": _arena_stamp(aid, "judge", "define", "google"),
@@ -1661,7 +1661,7 @@ class TestArenaInformationBarrierApi(unittest.TestCase):
                     self.assertIs(type(judge["cross_vendor"]), type(expected))
 
     def test_cards_arena_fields_reject_non_string_manifest_values(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             aid = "ar_eeeeeeeeee"
             _seed_arena_cards(home / "kanban.db", time.time(), {
                 "t_c1": _arena_stamp(aid, "candidate", "define", "openai", slot="c1"),
@@ -1690,7 +1690,7 @@ class TestTrailInformationBarrierApi(unittest.TestCase):
     def test_trail_list_and_detail_scrub_holdout_keys_paths_counts_and_text(self):
         from factonio import trail
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             leak = trail.log_decision(
                 "arena_synthesis", workstream="ws-t", phase="define", actor="judge",
                 why="Judge read holdout/scenario-1.md before synthesis",
@@ -1766,7 +1766,7 @@ class TestLocalBranchVerificationStatus(unittest.TestCase):
         from factonio.metrics import local_branch_verification_status as status
         from factonio.orchestrator import spawn_verification_pair
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             missing = status(home / "nope.db", repo="acme/svc", branch="feat/x", head_sha=_SHA)
             self.assertEqual((missing["verified"], missing["mode"]), (False, "none"))
@@ -1786,7 +1786,7 @@ class TestLocalBranchVerificationStatus(unittest.TestCase):
             _cp_complete(again["verify_behavior_task_id"], "pass")
             self.assertFalse(status(db, repo="acme/svc", branch="feat/x", head_sha=_SHA)["verified"])
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _cp_register(home)
             pair = spawn_verification_pair("acme/svc", "ws-loc", branch="feat/x", head_sha=_SHA)
@@ -1811,7 +1811,7 @@ class TestLocalBranchVerificationStatus(unittest.TestCase):
         from factonio.orchestrator import spawn_verification_pair
         from tests._repo_fixtures import TWO_VENDORS
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _cp_register(home)
             loc = spawn_verification_pair("acme/svc", "ws-p", branch="feat/p", head_sha=_SHA, rigor="high",
@@ -1851,7 +1851,7 @@ class TestPublishPrApi(unittest.TestCase):
     def test_strict_validation_and_unregistered(self):
         from unittest import mock
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _cp_register(home)
             mod = _load_plugin_api()
             client = _client(mod)
@@ -1882,7 +1882,7 @@ class TestPublishPrApi(unittest.TestCase):
         import subprocess as sp
         from unittest import mock
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _cp_register(home)
             mod = _load_plugin_api()
             client = _client(mod)
@@ -1911,7 +1911,7 @@ class TestPublishPrApi(unittest.TestCase):
     def test_verified_publish_maps_outcomes(self):
         from unittest import mock
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _cp_register(home)
             self._verified(home)
             mod = _load_plugin_api()
@@ -1939,7 +1939,7 @@ class TestPublishPrApi(unittest.TestCase):
     def test_real_head_drift_is_refused_before_push(self):
         from tests._repo_fixtures import _git, _git_env
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             repo = _cp_register(home, git_repo=True)
             _git(repo, "checkout", "-q", "-b", "feat/x")
             (repo / "new.txt").write_text("x\n", encoding="utf-8")
@@ -1965,7 +1965,7 @@ class TestInvestigationReportApi(unittest.TestCase):
         return home / "plugin-data" / "factonio" / "runs"
 
     def test_absent_present_truncated_and_scrubbed(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             r = client.get(f"{_CP}/workstreams/ws-inv/report")
             self.assertEqual(r.status_code, 200, r.text)
@@ -2003,7 +2003,7 @@ class TestInvestigationReportApi(unittest.TestCase):
     def test_workstream_validation_and_confinement(self):
         import os as _os
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             for workstream in ("..", ".hidden", "-x", "a..b", "holdout", "ws-holdout-1", "a%00b", "a%0Ab", "a b",
                            "x" * 129, "%2E%2E", "ws%5Cx", "ws~1"):
@@ -2035,7 +2035,7 @@ class TestInvestigationReportApi(unittest.TestCase):
         import shutil
         from unittest import mock
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             client = _api()
             outside = home / "outside"
             (outside / "ws-a").mkdir(parents=True)
@@ -2081,7 +2081,7 @@ class TestInvestigationReportApi(unittest.TestCase):
 
     def test_utf8_cap_path_redaction_and_post_redaction_cap(self):
         cap = 256 * 1024
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             run = self._runs(home) / "ws-u"
             run.mkdir(parents=True)
@@ -2116,7 +2116,7 @@ class TestInvestigationReportApi(unittest.TestCase):
         return client.get(f"{_CP}/workstreams/ws-r/report").json()
 
     def test_holdout_and_terminal_control_lines_redacted(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             run = self._runs(home) / "ws-r"
             run.mkdir(parents=True)
@@ -2139,7 +2139,7 @@ class TestInvestigationReportApi(unittest.TestCase):
         import os as _os
         from unittest import mock
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             real = home.parent / "real-home"
             real.mkdir()
             link = home.parent / "linked-home"
@@ -2166,7 +2166,7 @@ class TestInvestigationReportApi(unittest.TestCase):
                         self.assertEqual(body["filename"], "investigation.md")
 
     def test_ordinary_markdown_prose_preserved(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             run = self._runs(home) / "ws-r"
             run.mkdir(parents=True)
@@ -2190,7 +2190,7 @@ class TestHarnessAuditApi(unittest.TestCase):
         from factonio.harness import bootstrap_verify_harness
         from tests.test_verify_harness import _commit_all, _index_fingerprint
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             self.assertEqual(client.post(f"{_CP}/repos/acme-svc/harness/audit").status_code, 404)
             repo = _cp_register(home, git_repo=True)
@@ -2232,7 +2232,7 @@ class TestHarnessAuditApi(unittest.TestCase):
         import subprocess as sp
         from unittest import mock
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _cp_register(home, git_repo=True)
             client = _api()
             with mock.patch.object(sp, "run", side_effect=AssertionError("no subprocess")), \
@@ -2245,7 +2245,7 @@ class TestPanelAndArenaEvaluateApi(unittest.TestCase):
         from factonio.orchestrator import spawn_verification_pair
         from tests._repo_fixtures import TWO_VENDORS
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _cp_register(home)
             client = _api()
             url = f"{_CP}/panels/evaluate"
@@ -2270,7 +2270,7 @@ class TestPanelAndArenaEvaluateApi(unittest.TestCase):
             self.assertEqual(len(_trail_rows("verify_panel_consensus")), 1)
 
     def test_arena_evaluate_is_read_only_and_path_free(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             url = f"{_CP}/arenas/evaluate"
             for payload in (None, [], {}, {"arena_id": "ar_1111111111", "spawn_judge": True}, {"arena_id": 5},
@@ -2320,7 +2320,7 @@ class TestPanelAndArenaEvaluateApi(unittest.TestCase):
 
 
     def test_arena_evaluate_malformed_candidates_is_404_not_500(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             url = f"{_CP}/arenas/evaluate"
             for i, bad in enumerate((123, True, "c1", {"slot": "c1"})):
@@ -2404,7 +2404,7 @@ class TestWorkstreamArchiveApi(unittest.TestCase):
             self.assertEqual([(r["result"], r["actor"]) for r in rows], [("archived", "human"), ("refused", "human")])
 
     def test_corrupt_kanban_is_503_and_unchanged(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             board = home / "kanban.db"
             board.write_bytes(b"not sqlite" * 100)
@@ -2432,7 +2432,7 @@ class TestWorkstreamArchiveApi(unittest.TestCase):
                     self.assertNotIn("missing-target", r.text)
 
     def test_holdout_text_is_scrubbed_from_responses(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             client = _api()
             _seed_archive_cards(home / "kanban.db", [("t_holdout_x", "ws-a", "running")])
             r = client.post(f"{_CP}/workstreams/ws-a/archive", json={"confirmed": True})
@@ -2993,7 +2993,7 @@ class TestThreadCardUnitFields(unittest.TestCase):
         from factonio import metrics
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _seed_unit_cards(db, [
                 {"id": "t_a", "unit": "auth-flow", "runs": [{}, {}, {}]},
@@ -3011,7 +3011,7 @@ class TestThreadCardUnitFields(unittest.TestCase):
 
     def test_cards_api_surfaces_unit_and_workstream_units(self):
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _seed_unit_cards(home / "kanban.db", [{"id": "t_a", "unit": "u1", "runs": [{}, {}]}], now)
             client = _api()
             body = client.get("/api/plugins/factonio/cards?workstream=ws-u").json()
@@ -3035,7 +3035,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
         from factonio import metrics
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _write_registry(home, self.REPOS, None)
             _seed_unit_cards(db, [
@@ -3062,7 +3062,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
         from factonio import metrics
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _write_registry(home, self.REPOS, None)
             _seed_unit_cards(db, [
@@ -3081,7 +3081,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
         from factonio import metrics, trail
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             db = home / "kanban.db"
             _seed_unit_cards(db, [{"id": "t_1", "body": "legacy\n", "runs": [{}]}], now)
             before = db.read_bytes()
@@ -3096,7 +3096,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
         from factonio import metrics
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _write_registry(home, self.REPOS, None)
             _seed_unit_cards(db, [{"id": "t_1", "unit": "auth", "runs": [_pr_meta(7)]}], now)
@@ -3113,7 +3113,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
         from factonio import metrics, trail
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _seed_unit_cards(db, [
                 {"id": "t_1", "unit": "auth", "runs": [_pr_meta(7)]},
@@ -3136,7 +3136,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
     def test_retry_limit_independent_of_card_page(self):
         now = time.time()
         stamp = "- Repository: `acme/api` (`/src/api`)\n"
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _write_registry(home, {"acme-api": {"repo": "acme/api", "slug": "acme-api", "max_retries": 2}}, None)
             _seed_unit_cards(db, [
@@ -3163,7 +3163,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
         now = time.time()
         handoff = {"publish_policy": "ask", "repo": "acme/api", "branch": "feat/auth",
                    "base_branch": "main", "head_sha": "a" * 40}
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _write_registry(home, {"acme-api": {"repo": "acme/api", "slug": "acme-api", "max_fix_rounds": 7}}, None)
             _seed_unit_cards(db, [
@@ -3186,7 +3186,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
 
         now = time.time()
         handoff = {"repo": "acme/api", "branch": "feat/x", "head_sha": "b" * 40}
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _seed_unit_cards(db, [
                 {"id": "t_pr", "workstream": "zz-t", "runs": [_pr_meta(7)]},
@@ -3204,7 +3204,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
 
         now = time.time()
         define = json.dumps(["factonio:define"])
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             report = home / "plugin-data" / "factonio" / "runs" / "ws-inv" / "investigation.md"
             report.parent.mkdir(parents=True)
@@ -3236,7 +3236,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
         from factonio import metrics
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _write_registry(home, {"acme-api": {"repo": "acme/api", "max_retries": 3}}, None)
             _seed_unit_cards(db, [
@@ -3253,7 +3253,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
     def test_missing_db_for_queried_workstream(self):
         from factonio import metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "nope" / "kanban.db"
             ws = metrics.thread_cards(db, workstream="ws-u")["workstreams"]["ws-u"]
             self.assertEqual((ws["closed"], ws["units"]), (False, {}))
@@ -3272,7 +3272,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
             ({"max_retries": 0}, None, None),
             ({}, {"default_max_retries": "x", "default_max_fix_rounds": 2}, None),
         ]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _seed_unit_cards(db, [{"id": "t_1", "unit": "auth", "runs": [_pr_meta(7), {}]}], now)
             for overrides, settings, expected in cases:
@@ -3290,7 +3290,7 @@ class TestWorkstreamUnitProjection(unittest.TestCase):
         from factonio import metrics
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _write_registry(home, {"acme-api": {"repo": "acme/api"}}, None)
             (home / "config.yaml").write_text("plugins: [unclosed\n", encoding="utf-8")
@@ -3306,7 +3306,7 @@ class TestReworkUnits(unittest.TestCase):
         from factonio import metrics
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _seed_unit_cards(db, [
                 {"id": "t_a1", "unit": "auth", "runs": [{}]},
@@ -3332,7 +3332,7 @@ class TestReworkUnits(unittest.TestCase):
         from factonio import metrics
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _seed_unit_cards(db, [
                 {"id": "t_1", "body": "x\n", "runs": [{}, {}]},
@@ -3359,7 +3359,7 @@ class TestReworkUnits(unittest.TestCase):
              {"units_total": 0, "units_with_retries": 0, "total_retries": 0, "cards_with_rework": 0}),
         ]
         for cards, expected in cases:
-            with self.subTest(cards=[c["id"] for c in cards]), isolated_hermes_home() as home:
+            with self.subTest(cards=[c["id"] for c in cards]), isolated_hermes_home(stores=True) as home:
                 db = home / "kanban.db"
                 _seed_unit_cards(db, cards, now)
                 rework = metrics.compute_metrics(db, range_key="all", now=now)["rework"]
@@ -3370,7 +3370,7 @@ class TestReworkUnits(unittest.TestCase):
     def test_empty_board_has_additive_keys(self):
         from factonio import metrics
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             rework = metrics.compute_metrics(home / "kanban.db", range_key="all")["rework"]
             self.assertEqual(rework, {
                 "avg_runs_per_build_card": None, "cards_with_rework": 0, "first_pass_rate": None,
@@ -3418,7 +3418,7 @@ class TestMechanicalChecksCanonicalKeys(unittest.TestCase):
         from factonio.metrics import kpi
 
         now = time.time()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             db = home / "kanban.db"
             _seed_unit_cards(db, [{"id": "t_d", "body": "x\n"}, {"id": "t_e", "body": "y\n"}], now)
             found = kpi._mechanical_checks_diff_cards(db, [{"verify_code_task_id": "t_d"}, {"verify_diff_task_id": "t_e"},
@@ -3438,7 +3438,7 @@ class TestDashboardRetryLimitsAndBuildPhase(unittest.TestCase):
             "c": {"repo": "acme/c"},
             "d": {"repo": "acme/d", "max_retries": 0, "max_fix_rounds": 2},
         }
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             body = self._repos(home, repos, {"default_max_retries": 5, "default_max_fix_rounds": 4})
             self.assertEqual(set(body["defaults"]), {
                 "merge_policy", "merge_method", "publish_policy", "max_retries", "design_provider", "design_approval",
@@ -3449,10 +3449,10 @@ class TestDashboardRetryLimitsAndBuildPhase(unittest.TestCase):
             self.assertEqual(got, {"a": 7, "b": 2, "c": 5, "d": None})
 
     def test_invalid_and_corrupt_defaults_fail_closed(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             body = self._repos(home, {"c": {"repo": "acme/c"}}, {"default_max_retries": None})
             self.assertEqual((body["defaults"]["max_retries"], body["repos"][0]["max_retries"]), (None, None))
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             body = self._repos(home, {"c": {"repo": "acme/c"}}, None)
             self.assertEqual((body["defaults"]["max_retries"], body["repos"][0]["max_retries"]), (3, 3))
             self.assertFalse((home / "config.yaml").exists())
@@ -3462,12 +3462,12 @@ class TestDashboardRetryLimitsAndBuildPhase(unittest.TestCase):
 
         url = "/api/plugins/factonio/trail/decisions"
         ok = {"decision": "approve_build", "why": "Looks right", "confirmed": True}
-        with isolated_hermes_home():
+        with isolated_hermes_home(fresh=True):
             client = _api()
             for bad in ("BUILD", "Build", "bogus", "verify-code", " build", "implement"):
                 with self.subTest(phase=bad):
                     self.assertEqual(client.post(url, json={**ok, "phase": bad}).status_code, 422)
-            self.assertFalse(trail.trail_db_path().exists())
+            init_trail_store(absent=True)  # the reads above created none: only Workstream start does
             res = client.post(url, json={**ok, "phase": "build"})
             self.assertEqual(res.status_code, 201, res.text)
             self.assertEqual(res.json()["decision"]["phase"], "build")
@@ -3493,10 +3493,10 @@ class TestRegistryRetryAliases(unittest.TestCase):
         return (home / "plugin-data" / "factonio" / "repos.json").read_text(encoding="utf-8")
 
     def test_settings_default_max_retries_on_add(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _write_registry(home, None, {"default_max_retries": 6, "default_max_fix_rounds": 2})
             self.assertEqual(self._add(home)["max_retries"], 6)
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _write_registry(home, None, {"default_max_fix_rounds": 2})
             self.assertEqual(self._add(home)["max_retries"], 2)
 
@@ -3512,7 +3512,7 @@ class TestRegistryRetryAliases(unittest.TestCase):
         return json.loads(self._store(home))["acme-sample"]
 
     def test_existing_max_retries_wins_and_explicit_arg_wins(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._seed_existing(home, {"max_retries": 4, "max_fix_rounds": 2})
             entry = self._add(home)
             self.assertEqual((entry["max_retries"], "max_fix_rounds" in entry), (4, False))
@@ -3525,7 +3525,7 @@ class TestRegistryRetryAliases(unittest.TestCase):
     def test_update_rewrites_stale_max_fix_rounds(self):
         from factonio.repos import update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._seed_existing(home, {"max_retries": 4, "max_fix_rounds": 2})
             update_repo("acme-sample", merge_policy="ask")
             self.assertEqual((self._stored(home)["max_retries"], self._stored(home)["merge_policy"]), (4, "ask"))
@@ -3542,7 +3542,7 @@ class TestRegistryRetryAliases(unittest.TestCase):
             self.assertEqual(self._effective(home), (6, 6))
 
     def test_invalid_explicit_add_keeps_max_retries(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._seed_existing(home, {"max_retries": 4})
             for bad in (0, -1, "bad", True):
                 with self.subTest(bad=bad):
@@ -3554,7 +3554,7 @@ class TestRegistryRetryAliases(unittest.TestCase):
     def test_patch_explicit_limit_takes_effect(self):
         from factonio.config import config
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._seed_existing(home, {"max_retries": 4, "max_fix_rounds": 2})
             client = _api()
             url = "/api/plugins/factonio/repos/acme-sample"
@@ -3581,7 +3581,7 @@ class TestRegistryRetryAliases(unittest.TestCase):
             ({}, {"default_max_fix_rounds": 0}),
             ({}, {"default_max_retries": None, "default_max_fix_rounds": 2}),
         ):
-            with self.subTest(existing=existing, settings=settings), isolated_hermes_home() as home:
+            with self.subTest(existing=existing, settings=settings), isolated_hermes_home(stores=True) as home:
                 self._seed_existing(home, existing)
                 _write_registry(home, None, settings)
                 before = self._store(home)
@@ -3590,7 +3590,7 @@ class TestRegistryRetryAliases(unittest.TestCase):
                 self.assertEqual(self._store(home), before)
 
     def test_corrupt_config_fails_closed_only_when_inheriting(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._seed_existing(home, {})
             (home / "config.yaml").write_text("plugins: [unclosed\n", encoding="utf-8")
             before = self._store(home)

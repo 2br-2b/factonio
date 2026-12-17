@@ -63,7 +63,7 @@ class TestArenaFailsClosed(unittest.TestCase):
         self.assertEqual(_trail_rows("spawn_arena"), [])
 
     def test_single_vendor_or_too_few_candidates_creates_zero_cards(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for models in (SAME_VENDOR, ["openai/gpt-5"], ["anthropic/claude-opus-4-6", "mystery-model-x"]):
                 with self.assertRaisesRegex(ValueError, "2 distinct known vendor families"):
@@ -77,7 +77,7 @@ class TestArenaFailsClosed(unittest.TestCase):
     def test_invalid_target_and_unregistered_repo(self):
         from factonio.arena.arena import spawn_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with self.assertRaisesRegex(ValueError, "target must be one of define, design"):
                 _spawn(target="implement")
@@ -86,7 +86,7 @@ class TestArenaFailsClosed(unittest.TestCase):
             self._assert_nothing_created(home)
 
     def test_strict_cross_vendor_rejects_overlapping_or_unknown_judge_before_creating_cards(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with self.assertRaisesRegex(ValueError, "shares vendor family openai"):
                 _spawn(judge_model="openai/gpt-5-mini", strict_cross_vendor=True)
@@ -108,7 +108,7 @@ class TestArenaFailsClosed(unittest.TestCase):
 
         from hermes_cli import kanban_db as kb
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with mock.patch.object(kb, "create_task", side_effect=sqlite3.OperationalError("unable to open database file")):
                 with self.assertRaises(sqlite3.OperationalError):
@@ -116,7 +116,7 @@ class TestArenaFailsClosed(unittest.TestCase):
             self._assert_nothing_created(home)
 
     def test_non_strict_overlapping_judge_is_an_advisory(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(judge_model="anthropic/claude-haiku-4-5")
             self.assertFalse(res["judge"]["cross_vendor"])
@@ -127,7 +127,7 @@ class TestDefineArena(unittest.TestCase):
     def test_candidates_isolated_judge_depends_on_all_and_trail_logged(self):
         from factonio.orchestrator import holdout_dir_path, spec_file_path
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn()
             self.assertTrue(res["ok"])
@@ -191,7 +191,7 @@ class TestDefineArena(unittest.TestCase):
             self.assertTrue(Path(res["manifest_path"]).is_file())
 
     def test_default_judge_prefers_a_vendor_no_candidate_uses(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             _set_repo_field("acme-svc", models={"define": "anthropic/claude-opus-4-6", "verify": GOOGLE_JUDGE})
             res = _spawn(judge_model=None)
@@ -200,7 +200,7 @@ class TestDefineArena(unittest.TestCase):
             self.assertEqual(res["judge"]["source"], "repo:acme-svc.models.verify")
 
     def test_parents_and_derived_workstream(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             parent = _spawn(workstream="acme-svc-parent", auto_judge=False)["candidate_task_ids"][0]
             res = _spawn(workstream=None, parents=[parent])
@@ -213,7 +213,7 @@ class TestDesignArena(unittest.TestCase):
     def test_design_candidates_never_see_holdout(self):
         from factonio.orchestrator import design_dir_path, run_data_dir
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(target="design")
             workstream = res["workstream"]
@@ -242,7 +242,7 @@ class TestDesignArena(unittest.TestCase):
     def test_design_judge_emits_multi_variant_preview_switcher(self):
         from factonio.orchestrator import design_dir_path
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(target="design")
             design_dir = design_dir_path(res["workstream"])
@@ -258,7 +258,7 @@ class TestDesignArena(unittest.TestCase):
             self.assertIn("Do not search for or read any `holdout/` files.", body)
 
     def test_define_judge_has_no_preview_switcher(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn()
             body = _get_task(res["judge_task_id"]).body
@@ -271,7 +271,7 @@ class TestEvaluateArena(unittest.TestCase):
     def test_lifecycle_is_read_only_until_synthesized(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn()
             aid = res["arena_id"]
@@ -313,7 +313,7 @@ class TestEvaluateArena(unittest.TestCase):
     def test_spawn_judge_on_demand_once(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(auto_judge=False)
             self.assertIsNone(res["judge_task_id"])
@@ -349,7 +349,7 @@ class TestEvaluateArena(unittest.TestCase):
     def test_unknown_or_invalid_arena_and_missing_kanban_db_never_created(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with self.assertRaisesRegex(ValueError, "Invalid arena_id"):
                 evaluate_arena(arena_id="../../etc")
@@ -393,7 +393,7 @@ class TestArenaFixRound1(unittest.TestCase):
     def test_deferred_judge_reuses_saved_model_and_strict_policy(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(auto_judge=False, strict_cross_vendor=True)
             ev = evaluate_arena(arena_id=res["arena_id"], spawn_judge=True)
@@ -412,7 +412,7 @@ class TestArenaFixRound1(unittest.TestCase):
     def test_deferred_judge_on_strict_arena_rejects_overlap_without_repeating_flag(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(auto_judge=False, strict_cross_vendor=True)
             with self.assertRaisesRegex(ValueError, "shares vendor family anthropic"):
@@ -423,7 +423,7 @@ class TestArenaFixRound1(unittest.TestCase):
             self.assertEqual(_manifest(res)["judge"]["label"], GOOGLE_JUDGE)
 
     def test_unknown_vendor_candidate_is_never_cross_vendor(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             models = TWO_VENDORS + ["mystery-model-x"]
             with self.assertRaisesRegex(ValueError, "could not be inferred"):
@@ -448,7 +448,7 @@ class TestArenaFixRound1(unittest.TestCase):
                     raise sqlite3.OperationalError("disk I/O error")
                 return real(*args, **kwargs)
 
-            with self.subTest(fail_at=fail_at), isolated_hermes_home() as home:
+            with self.subTest(fail_at=fail_at), isolated_hermes_home(stores=True) as home:
                 _register(home)
                 with mock.patch.object(kb, "create_task", side_effect=flaky):
                     with self.assertRaises(sqlite3.OperationalError):
@@ -462,7 +462,7 @@ class TestArenaFixRound1(unittest.TestCase):
 
         from factonio.arena import arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             with mock.patch.object(arena, "_write_json_atomic", side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
@@ -472,7 +472,7 @@ class TestArenaFixRound1(unittest.TestCase):
     def test_no_false_synthesis_with_unfinished_or_missing_candidate_artifacts(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn()
             Path(res["canonical"]["spec_path"]).write_text("# Canonical\n", encoding="utf-8")
@@ -497,7 +497,7 @@ class TestArenaFixRound1(unittest.TestCase):
         from factonio.orchestrator import design_dir_path, spec_file_path
 
         for target in ("define", "design"):
-            with self.subTest(target=target), isolated_hermes_home() as home:
+            with self.subTest(target=target), isolated_hermes_home(stores=True) as home:
                 _register(home)
                 workstream = f"acme-svc-stale-{target}"
                 canonical = spec_file_path(workstream) if target == "define" else design_dir_path(workstream) / "DESIGN.md"
@@ -525,7 +525,7 @@ class TestArenaFixRound1(unittest.TestCase):
         from factonio.arena.arena import evaluate_arena
 
         for state, expected in (("archived", "degraded"), ("failed", "needs_attention"), ("cancelled", "needs_attention")):
-            with self.subTest(state=state), isolated_hermes_home() as home:
+            with self.subTest(state=state), isolated_hermes_home(stores=True) as home:
                 _register(home)
                 res = _spawn(auto_judge=False)
                 c1, c2 = res["candidates"]
@@ -546,7 +546,7 @@ class TestArenaFixRound1(unittest.TestCase):
     def test_spawn_judge_reports_actual_ready_status(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(auto_judge=False)
             _finish_candidates(res)
@@ -558,7 +558,7 @@ class TestArenaFixRound1(unittest.TestCase):
     def test_same_second_workstream_lookup_is_deterministic(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             first = _spawn(auto_judge=False)
             second = _spawn(auto_judge=False)
@@ -572,7 +572,7 @@ class TestArenaFixRound1(unittest.TestCase):
             self.assertGreater(_manifest(second)["created_at_ns"], 0)
 
     def test_auto_provider_is_stripped_from_judge(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             _set_repo_field("acme-svc", models={"define": {"provider": "auto", "model": "gemini-2.5-pro"}})
             for judge_model in (None, "auto/gemini-2.5-pro", {"provider": "AUTO", "model": "gemini-2.5-pro"}):
@@ -585,7 +585,7 @@ class TestArenaFixRound1(unittest.TestCase):
                     self.assertEqual(task.model_override, "gemini-2.5-pro")
 
     def test_design_judge_body_names_hermes_provider(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(target="design")
             self.assertIn("- Design provider: `hermes` (pure-Hermes synthesis on this judge's own model)",
@@ -620,7 +620,7 @@ class TestArenaFixRound2(unittest.TestCase):
         from factonio.arena import arena
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(auto_judge=False, judge_model="vertex/gemini-2.5-flash")
             _finish_candidates(res)
@@ -636,7 +636,7 @@ class TestArenaFixRound2(unittest.TestCase):
     def test_deferred_judge_read_only_arena_dir_rolls_back_and_cli_reports_json_error(self):
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             self.skipTest("root ignores directory permissions")
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn(auto_judge=False)
             _finish_candidates(res)
@@ -661,7 +661,7 @@ class TestArenaFixRound2(unittest.TestCase):
         from factonio.arena.arena import evaluate_arena
 
         for state in ("failed", "cancelled"):
-            with self.subTest(state=state), isolated_hermes_home() as home:
+            with self.subTest(state=state), isolated_hermes_home(stores=True) as home:
                 _register(home)
                 res = _spawn()
                 _finish_candidates(res)
@@ -679,7 +679,7 @@ class TestArenaFixRound2(unittest.TestCase):
         from factonio.arena.arena import _canonical_changed, evaluate_arena
         from factonio.orchestrator import spec_file_path
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             workstream = "acme-svc-unreadable"
             canonical = spec_file_path(workstream)
@@ -734,7 +734,7 @@ class TestArenaDashboardSummaries(unittest.TestCase):
         from factonio.arena.arena import evaluate_arena, list_arena_summaries
         from factonio.metrics import thread_cards
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _spawn()
             workstream, aid = res["workstream"], res["arena_id"]
@@ -793,7 +793,7 @@ class TestArenaDashboardSummaries(unittest.TestCase):
         from factonio.arena import arena
         from factonio.arena.arena import list_arena_summaries
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             first = _spawn(target="define")
             second = _spawn(target="design")
@@ -835,7 +835,7 @@ class TestArenaDashboardSummaries(unittest.TestCase):
     def test_missing_kanban_db_and_holdout_strings_fail_closed(self):
         from factonio.arena.arena import list_arena_summaries
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             arena_dir = _arena_root(home) / "ws-h" / "arena" / "ar_1234567890"
             arena_dir.mkdir(parents=True)
             (arena_dir / "manifest.json").write_text(json.dumps({
@@ -872,7 +872,7 @@ class TestArenaReasoningEffort(unittest.TestCase):
         return [_get_task(tid).reasoning_effort for tid in ids]
 
     def test_candidates_use_own_effort_and_phase_judge_inherits_phase_effort(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             (home / "config.yaml").write_text(
                 "model:\n  provider: google\n  default: gemini-2.5-pro\n"
@@ -898,7 +898,7 @@ class TestArenaReasoningEffort(unittest.TestCase):
     def test_deferred_judge_revalidates_manifest_effort(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             judge = {"provider": "google", "model": "gemini-2.5-pro", "reasoning_effort": "medium"}
             for saved, want in (("medium", "medium"), (None, None)):  # None: an older manifest without the key
@@ -924,7 +924,7 @@ class TestArenaReasoningEffort(unittest.TestCase):
             self.assertEqual(_trail_rows("spawn_arena_judge", res["workstream"]), [])
 
     def test_tool_schema_accepts_member_effort(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             props = _tools()["factonio_spawn_arena"]["schema"]["parameters"]["properties"]
             for schema in (props["candidate_models"]["items"], props["judge_model"]):
                 effort = schema["anyOf"][1]["properties"]["reasoning_effort"]
@@ -933,7 +933,7 @@ class TestArenaReasoningEffort(unittest.TestCase):
 
 class TestArenaToolsAndCli(unittest.TestCase):
     def test_tools(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             tools = _tools()
             manifest = (PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8")
@@ -959,7 +959,7 @@ class TestArenaToolsAndCli(unittest.TestCase):
             self.assertEqual((ev["ok"], ev["arena_id"]), (True, ok["arena_id"]))
 
     def test_cli_spawn_and_status(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             run = _cli()
             code, out, _ = run("arena", "spawn", "acme/svc", "--request", "Contested spec", "--candidate", SAME_VENDOR[0],
@@ -994,7 +994,7 @@ class TestArenaToolsAndCli(unittest.TestCase):
     def test_padded_or_newline_arena_ids_and_workstreams_fail_closed_on_every_entrypoint(self):
         from factonio.arena.arena import evaluate_arena
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             aid = _spawn(auto_judge=False)["arena_id"]
             tools, run = _tools(), _cli()

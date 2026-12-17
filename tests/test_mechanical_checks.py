@@ -92,7 +92,7 @@ class TestNoHoldoutScriptExecution(unittest.TestCase):
     def test_every_script_kind_is_listed_as_prose_and_never_executed(self):
         from factonio.harness import run_mechanical_checks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             before = _git_state(repo)
             markers = {ext: home / f"ran-{ext}.txt" for ext in ("py", "js", "mjs", "cjs", "sh")}
@@ -120,7 +120,7 @@ class TestRunBlackboxMechanicalChecks(unittest.TestCase):
         from factonio.harness import run_mechanical_checks
         from factonio.foundation.vocabulary import contains_holdout_reference
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             marker = home / "ran.txt"
             top = _scenarios(home, {
@@ -159,7 +159,7 @@ class TestRunBlackboxMechanicalChecks(unittest.TestCase):
     def test_no_scenario_directory_runs_repository_checks_only(self):
         from factonio.harness import run_mechanical_checks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             res = run_mechanical_checks(str(repo))
             self.assertTrue(res["ok"], res["errors"])
@@ -174,7 +174,7 @@ class TestRunBlackboxMechanicalChecks(unittest.TestCase):
         from factonio import harness
         from factonio.harness import run_mechanical_checks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             top = _scenarios(home, {"real_check.py": "print(1)\n"})
             os.symlink(repo / "pyproject.toml", top / "linked_secret.py")
@@ -185,7 +185,7 @@ class TestRunBlackboxMechanicalChecks(unittest.TestCase):
             self.assertEqual(res["mechanical_checks_result"], PASSING_RECEIPT)
             for leak in ("linked", "pipe", "secret", str(top)):
                 self.assertNotIn(leak, json.dumps(res))
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             top = _scenarios(home, {f"s{i}.md": "x" for i in range(harness.MECHANICAL_CHECKS_MAX_ENTRIES + 1)})
             res = run_mechanical_checks(str(repo), holdout_dir=top)
@@ -195,7 +195,7 @@ class TestRunBlackboxMechanicalChecks(unittest.TestCase):
     def test_unreadable_prose_scenario_is_unclassified_without_leaking(self):
         from factonio.harness import run_mechanical_checks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             top = _scenarios(home, {"real_check.py": "print(1)\n", "notes.md": "secret prose"})
             notes = top / "notes.md"
@@ -214,7 +214,7 @@ class TestRunBlackboxMechanicalChecks(unittest.TestCase):
     def test_invalid_inputs_raise_without_naming_the_directory(self):
         from factonio.harness import run_mechanical_checks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             top = _scenarios(home, {"a.md": "x"})
             link = home / "linked-dir"
@@ -231,7 +231,7 @@ class TestRunBlackboxMechanicalChecks(unittest.TestCase):
     def test_failing_harness_hook_fails_the_receipt(self):
         from factonio.harness import bootstrap_verify_harness, run_mechanical_checks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             top = home / "runs" / "t-la" / "holdout"
             noisy = f"printf '\\n  \\n' ; echo '{repo}/src/x.py: missing {top}/x.md' >&2; exit 3"
@@ -415,7 +415,7 @@ class TestFailingHookDiagnostics(unittest.TestCase):
         t = {"target_mode": "pr", "full_repo": "acme/svc", "slug": "acme-svc", "workstream": "ws-diag", "head_sha": SHA,
              "pr": 7, "branch": None, "base_branch": "main", "local": False, "unit": None}
         ci = {"status": "skipped", "ok": True, "reasons": []}
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             mv_log(t, mv_receipt(t, ci, fields), impl_card_id=None, actor="test")
             row = find_mechanical_verify_receipt(workstream="ws-diag", repo_slug="acme-svc", target_mode="pr",
                                                  head_sha=SHA, pr_number=7, branch=None, base_branch="main", unit=None)
@@ -467,7 +467,7 @@ class TestFailingHookPublicError(unittest.TestCase):
     def test_cli_and_tool_entrypoints(self):
         from factonio.entrypoints.agent_tools import _tool_bootstrap_verify
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             marker = home / "ran.txt"
             top = _scenarios(home, {"check_ok.py": _marker_script(marker, exit_code=2)})
@@ -525,7 +525,7 @@ class TestMechanicalChecksParallelHooks(unittest.TestCase):
     def test_rendezvous_hooks_overlap_in_manifest_order_without_checkout_writes(self):
         from factonio.harness import run_mechanical_checks
 
-        with isolated_hermes_home() as home, mock.patch("os.cpu_count", return_value=4):
+        with isolated_hermes_home(stores=True) as home, mock.patch("os.cpu_count", return_value=4):
             repo, markers = _rendezvous_repo(home)
             before = _git_state(repo)
             res = run_mechanical_checks(str(repo))
@@ -550,7 +550,7 @@ class TestMechanicalChecksParallelHooks(unittest.TestCase):
             return check_harness(repo_spec, run_doctor=run_doctor, run_hooks=run_hooks, run_read_only_probes=run_read_only_probes,
                                  base_ref=base_ref)
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             with mock.patch("factonio.harness.mechanical_checks.check_harness", spy):
                 self.assertTrue(run_mechanical_checks(str(repo))["ok"])
@@ -568,7 +568,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
     def test_resolve_holdout_scope_modes(self):
         from factonio.harness import resolve_holdout_scope
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             top = _scenarios(home, {"api/check_api.py": _PASS, "web/check_web.py": _FAIL, "shared.md": "x"})
             root = top.resolve()
             self.assertEqual(resolve_holdout_scope(top), {"root": root, "scoped_dir": root, "unit": None,
@@ -579,7 +579,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
             self.assertEqual(resolve_holdout_scope(top, unit="cli"),
                              {"root": root, "scoped_dir": None, "unit": "cli", "mode": "missing", "subdir": None,
                               "errors": [_MISSING_API.replace("'api'", "'cli'")]})
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             top = _scenarios(home, {"check_flat.py": _PASS, ".pytest_cache/x": "", "__pycache__/y.pyc": "",
                                     "node_modules/z.js": ""})
             scope = resolve_holdout_scope(top, unit="api")
@@ -588,7 +588,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
     def test_symlinks_and_special_entries_fail_closed_without_following(self):
         from factonio.harness import resolve_holdout_scope
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             top = _scenarios(home, {"web/check_web.py": _PASS})
             elsewhere = home / "elsewhere"
             elsewhere.mkdir()
@@ -596,7 +596,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
             scope = resolve_holdout_scope(top, unit="api")
             self.assertEqual((scope["mode"], scope["scoped_dir"], scope["subdir"]), ("bad", None, None))
             self.assertEqual(scope["errors"], [f"1 {_BAD_ENTRIES}"])
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             top = _scenarios(home, {"api/check_api.py": _PASS})
             os.symlink(home, top / "__pycache__")
             os.mkfifo(top / "pipe")
@@ -613,7 +613,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
                                   (".pytest_cache", {".pytest_cache/v_secret": "x"}),
                                   ("__pycache__", {"__pycache__/x_secret.pyc": "x"}),
                                   ("notes_secret.md", {"notes_secret.md": "x"})):
-            with self.subTest(locked=locked_rel), isolated_hermes_home() as home:
+            with self.subTest(locked=locked_rel), isolated_hermes_home(stores=True) as home:
                 repo = _harnessed_repo(home)
                 marker = home / "ran.txt"
                 top = _scenarios(home, {"api/check_api.py": _marker_script(marker), **files})
@@ -638,7 +638,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
     def test_invalid_unit_raises_before_touching_disk(self):
         from factonio.harness import resolve_holdout_scope, run_mechanical_checks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             missing = home / "no-such-dir"
             for bad in ("../api", "a/b", "", "  ", "a\x00b", "holdout", "a_b", 5, True, ["api"]):
                 with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^unit "):
@@ -649,7 +649,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
     def test_walk_prunes_real_cache_dirs_but_not_symlinked_ones(self):
         from factonio.harness.mechanical_checks import walk_scenarios
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             top = _scenarios(home, {"a.py": "", "api/b.py": "", "api/__pycache__/b.pyc": "", ".pytest_cache/v": "",
                                     "node_modules/m.js": "", "api/.hidden/c.py": ""})
             self.assertEqual(walk_scenarios(top), (["a.py", "api/b.py"], []))
@@ -660,7 +660,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
         from factonio.harness import run_mechanical_checks
         from factonio.foundation.vocabulary import contains_holdout_reference
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             marker = home / "ran.txt"
             top = _scenarios(home, {"api/check_api_secret.py": _marker_script(marker), "api/story.md": "x",
@@ -683,7 +683,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
         from factonio.harness import run_mechanical_checks
         from factonio.foundation.vocabulary import contains_holdout_reference, scrub_public
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             marker = home / "ran.txt"
             top = _scenarios(home, {"web/check_web.py": _marker_script(marker)})
@@ -698,7 +698,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
     def test_flat_dir_with_unit_falls_back_to_every_scenario(self):
         from factonio.harness import run_mechanical_checks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             top = _scenarios(home, {"check_one.py": _PASS, "check_two.py": _PASS, "__pycache__/x.pyc": "",
                                     ".pytest_cache/README.md": "x"})
@@ -709,7 +709,7 @@ class TestUnitScopedHoldoutDirs(unittest.TestCase):
     def test_cli_and_tool_forward_unit(self):
         from factonio.entrypoints.agent_tools import _tool_bootstrap_verify
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _harnessed_repo(home)
             top = _scenarios(home, {"api/check_api.py": _PASS, "web/check_web.py": _FAIL})
             base = ("harness", "run-mechanical-checks", str(repo), "--holdout-dir", str(top))
@@ -766,7 +766,7 @@ class TestMechanicalOnlySingleCard(unittest.TestCase):
         from tests._repo_fixtures import _get_task
         from tests.test_verify_panel import _task_count
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = _spawn(home, fast_path=_eligible_fast_path())
             self.assertEqual(_task_count(), 1)
             self.assertEqual((res["verify_behavior_task_id"], res["blackbox_card_id"], res["behavior_model"]),
@@ -803,7 +803,7 @@ class TestMechanicalOnlySingleCard(unittest.TestCase):
             "not a mapping": {"fast_path": _eligible_fast_path(mechanical_checks_result=[True])},
         }
         for label, kwargs in cases.items():
-            with self.subTest(label), isolated_hermes_home() as home:
+            with self.subTest(label), isolated_hermes_home(stores=True) as home:
                 res = _spawn(home, **kwargs)
                 self.assertEqual(_task_count(), 2)
                 self.assertEqual(res["blackbox_mode"], "full")
@@ -818,7 +818,7 @@ class TestMechanicalOnlySingleCard(unittest.TestCase):
     def test_high_rigor_panel_never_skips_blackbox(self):
         from tests.test_verify_panel import _task_count
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = _spawn(home, fast_path=_eligible_fast_path(), rigor="high",
                          panel_models=["openai/gpt-5", "anthropic/claude-opus-4-6"])
             self.assertEqual(_task_count(), 4)
@@ -838,7 +838,7 @@ class TestMechanicalOnlySingleCard(unittest.TestCase):
         props = _SPAWN_VERIFY_TOOL.parameters["properties"]
         self.assertEqual(set(props["fast_path"]["properties"]), set(_FAST_PATH_KEYS))
         self.assertNotIn("fast_path", _SPAWN_VERIFY_TOOL.parameters["required"])
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = _tool_spawn_verify({"repo": "acme/svc", "workstream": "t-la", "change_id": 5, "head_sha": SHA,
                                       "fast_path": _eligible_fast_path()})
@@ -864,7 +864,7 @@ class TestDownstreamConsumers(unittest.TestCase):
         from factonio.metrics import compute_metrics
         from factonio.verification.panel import local_branch_verification_status
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res, _ = self._local(home)
             db = Path(os.environ["HERMES_KANBAN_DB"])
             status = local_branch_verification_status(db, repo="acme/svc", branch="feat", head_sha=res["sha"])
@@ -881,7 +881,7 @@ class TestDownstreamConsumers(unittest.TestCase):
 
         for label, receipt in (("failing", {**PASSING_RECEIPT, "ok": False}), ("missing", None),
                                ("holdout", {**PASSING_RECEIPT, "note": "holdout/x.md"})):
-            with self.subTest(label), isolated_hermes_home() as home:
+            with self.subTest(label), isolated_hermes_home(stores=True) as home:
                 res, _ = self._local(home, receipt=receipt)
                 db = Path(os.environ["HERMES_KANBAN_DB"])
                 status = local_branch_verification_status(db, repo="acme/svc", branch="feat", head_sha=res["sha"])
@@ -894,7 +894,7 @@ class TestDownstreamConsumers(unittest.TestCase):
     def test_pending_diff_card_keeps_local_status_pending(self):
         from factonio.verification.panel import local_branch_verification_status
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res, _ = self._local(home, verdict="")
             db = Path(os.environ["HERMES_KANBAN_DB"])
             status = local_branch_verification_status(db, repo="acme/svc", branch="feat", head_sha=res["sha"])
@@ -903,7 +903,7 @@ class TestDownstreamConsumers(unittest.TestCase):
                                                "verify-code.")
 
     def test_metrics_cli_prints_mechanical_only(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self._local(home)
             code, out, _ = _run_cli("metrics")
             self.assertEqual(code, 0)
@@ -968,7 +968,7 @@ class TestMechanicalChecksMetricsTargetMatching(unittest.TestCase):
 
     def test_exact_local_and_pr_targets_pass(self):
         for label, make in (("local", self._local), ("pr", self._pr)):
-            with self.subTest(label), isolated_hermes_home() as home:
+            with self.subTest(label), isolated_hermes_home(stores=True) as home:
                 make(home)
                 self._assert_counts(passed=1)
 
@@ -976,7 +976,7 @@ class TestMechanicalChecksMetricsTargetMatching(unittest.TestCase):
         legacy = {"blackbox_mode": "layer_a_deterministic", "layer_a_receipt": dict(PASSING_RECEIPT)}
         for label, make, workstream in (("local", self._local, "t-loc"), ("pr", self._pr, "t-la")):
             for receipt, passed in ((PASSING_RECEIPT, 1), ({**PASSING_RECEIPT, "read_only_probes_ok": False}, 0)):
-                with self.subTest(label, passed=passed), isolated_hermes_home() as home:
+                with self.subTest(label, passed=passed), isolated_hermes_home(stores=True) as home:
                     make(home)
                     _supersede(workstream, drop=("mechanical_checks_receipt",), **{**legacy, "layer_a_receipt": receipt})
                     self._assert_counts(passed=passed)
@@ -991,7 +991,7 @@ class TestMechanicalChecksMetricsTargetMatching(unittest.TestCase):
         }
         for kind, (make, workstream, changes) in cases.items():
             for field, value in changes.items():
-                with self.subTest(kind=kind, field=field), isolated_hermes_home() as home:
+                with self.subTest(kind=kind, field=field), isolated_hermes_home(stores=True) as home:
                     make(home)
                     # A legacy-only row (no canonical key) is matched through `verify_diff_task_id`.
                     _supersede(workstream, drop=_LEGACY_ONLY_DROP.get(field, ()), **{field: value})
@@ -1001,15 +1001,15 @@ class TestMechanicalChecksMetricsTargetMatching(unittest.TestCase):
         cases = {"superseded": "d" * 40, "missing": None, "abbreviated": "c" * 12, "non-hex": "z" * 40,
                  "not a string": 7, "padded": f" {SHA}"}
         for label, value in cases.items():
-            with self.subTest(label), isolated_hermes_home() as home:
+            with self.subTest(label), isolated_hermes_home(stores=True) as home:
                 self._pr(home)
                 _supersede("t-la", head_sha=value)
                 self._assert_counts(passed=0)
-        with self.subTest("key removed"), isolated_hermes_home() as home:
+        with self.subTest("key removed"), isolated_hermes_home(stores=True) as home:
             self._pr(home)
             _supersede("t-la", drop=("head_sha",))
             self._assert_counts(passed=0)
-        with self.subTest("case-insensitive exact SHA"), isolated_hermes_home() as home:
+        with self.subTest("case-insensitive exact SHA"), isolated_hermes_home(stores=True) as home:
             self._pr(home)
             _supersede("t-la", head_sha=SHA.upper())
             self._assert_counts(passed=1)
@@ -1020,7 +1020,7 @@ class TestMechanicalChecksMetricsTargetMatching(unittest.TestCase):
         from tests.test_verify_panel import _task_count
 
         for label, head in (("missing", None), ("abbreviated", "c" * 12)):
-            with self.subTest(label), isolated_hermes_home() as home:
+            with self.subTest(label), isolated_hermes_home(stores=True) as home:
                 _register(home)
                 res = spawn_verification_pair("acme/svc", "t-la", 5, head_sha=head, fast_path=_eligible_fast_path())
                 self.assertEqual((res["blackbox_mode"], _task_count()), ("full", 2))
@@ -1040,11 +1040,11 @@ class TestMechanicalChecksMetricsTargetMatching(unittest.TestCase):
 
     def test_pr_number_must_be_an_exact_int_and_workstream_must_match(self):
         for label, changes in (("bool", {"pr_number": True}), ("str", {"pr_number": "5"})):
-            with self.subTest(label), isolated_hermes_home() as home:
+            with self.subTest(label), isolated_hermes_home(stores=True) as home:
                 self._pr(home)
                 _supersede("t-la", **changes)
                 self._assert_counts(passed=0)
-        with self.subTest("workstream"), isolated_hermes_home() as home:
+        with self.subTest("workstream"), isolated_hermes_home(stores=True) as home:
             res = self._pr(home)
             _supersede("t-la", new_workstream="t-other", verify_diff_task_id=res["verify_code_task_id"])
             from factonio.metrics import compute_metrics
@@ -1065,13 +1065,13 @@ class TestMechanicalChecksMetricsAssigneeScope(unittest.TestCase):
                 bb.get("mechanical_only", 0), out["escapes"]["verified_total"])
 
     def test_matching_assignee_counts_the_pass(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _spawn_local(home, verdict="pass")
             self.assertEqual(self._counts(), (1, 1, 1, 0, 1, 1))
             self.assertEqual(self._counts(assignee="factonio"), (1, 1, 1, 0, 1, 1))
 
     def test_other_assignee_excludes_the_row_entirely(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _spawn_local(home, verdict="pass")
             self.assertEqual(self._counts(assignee="does-not-exist"), (0, 0, 0, 0, 0, 0))
 
@@ -1079,7 +1079,7 @@ class TestMechanicalChecksMetricsAssigneeScope(unittest.TestCase):
         import sqlite3
         from contextlib import closing
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = _spawn_local(home, verdict="pass")
             with closing(sqlite3.connect(os.environ["HERMES_KANBAN_DB"])) as conn, conn:
                 conn.execute("UPDATE tasks SET assignee = 'someone-else' WHERE id = ?", (res["verify_code_task_id"],))
@@ -1087,7 +1087,7 @@ class TestMechanicalChecksMetricsAssigneeScope(unittest.TestCase):
             self.assertEqual(self._counts(assignee="someone-else"), (1, 1, 1, 0, 1, 1))
 
     def test_missing_diff_card_on_matching_assignee_stays_inconclusive(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _spawn_local(home, verdict="pass")
             _supersede("t-loc", verify_code_task_id="t_missing", verify_diff_task_id="t_missing")
             self.assertEqual(self._counts()[2:5], (0, 1, 0))
@@ -1099,7 +1099,7 @@ class TestMechanicalChecksTempDirCleanup(unittest.TestCase):
     def test_tmpdir_replaced_by_a_symlink_is_unlinked_not_followed(self):
         from factonio.harness import _remove_temp_dir
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             target = home / "outside"
             target.mkdir()
             (target / "keep.txt").write_text("k")
@@ -1166,7 +1166,7 @@ class TestStrictMechanicalChecksBooleanFlags(unittest.TestCase):
         from tests._repo_fixtures import _register
         from tests.test_verify_panel import _task_count
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for pr, (flag, value, receipt) in enumerate(_malformed_receipts(), start=10):
                 with self.subTest(flag=flag, value=value):
@@ -1188,7 +1188,7 @@ class TestStrictMechanicalChecksBooleanFlags(unittest.TestCase):
         from factonio.metrics import compute_metrics
         from factonio.verification.panel import local_branch_verification_status
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = _spawn_local(home, verdict="pass")
             self.assertEqual(res["blackbox_mode"], "mechanical_only")
             db = Path(os.environ["HERMES_KANBAN_DB"])
@@ -1237,7 +1237,7 @@ class TestHyphenatedCheckout(unittest.TestCase):
     def test_mypy_and_static_hooks_pass_from_a_hyphenated_checkout(self):
         from factonio.harness import check_harness, run_harness_hooks
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _copy_tracked_checkout(PLUGIN_ROOT, home / "work" / "factonio-audit")
             approve_test_repo(repo)
             env = {k: v for k, v in os.environ.items() if k != "MYPY_CACHE_DIR"}
@@ -1328,7 +1328,7 @@ class TestCoveredSha256HookMetadata(unittest.TestCase):
         md = render_verify_md({"hooks": [hook]})
         self.assertIn(f"trace_config: `{TRACE_CFG}`; covered_sha256: `{DIGEST}`]", md)
         self.assertEqual(parse_md_hooks(md)[0]["covered_sha256"], DIGEST)
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             bootstrap_verify_harness(str(repo), hooks=[{**hook, "sync_commit": _git(repo, "rev-parse", "HEAD")}])
             path = repo / ".factonio" / "harness.json"
@@ -1380,7 +1380,7 @@ class TestCoveredDigestFreshness(unittest.TestCase):
             "chmod": chmod_x,
             "symlink": symlink_swap,
         }
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, head, digest = _digest_repo(home)
             chk = check_harness(str(repo))
             self.assertTrue(chk["valid"], chk["errors"])
@@ -1418,7 +1418,7 @@ class TestCoveredDigestFreshness(unittest.TestCase):
     def test_unreadable_covered_file_and_optional_specs(self):
         from factonio.harness import check_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, _, _ = _digest_repo(home, optional=True)
             _write(repo, "api/util.py", "y = 3\n")
             chk = check_harness(str(repo))
@@ -1428,7 +1428,7 @@ class TestCoveredDigestFreshness(unittest.TestCase):
                                 for w in chk["warnings"]), chk["warnings"])
         if os.geteuid() == 0:
             self.skipTest("root reads mode-000 files")
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, _, _ = _digest_repo(home)
             (repo / "api/util.py").chmod(0)
             try:
@@ -1442,7 +1442,7 @@ class TestCoveredDigestFreshness(unittest.TestCase):
     def test_invalid_covered_sha256_is_a_manifest_error_and_nothing_runs(self):
         from factonio.harness import check_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, _, digest = _digest_repo(home)
             path = repo / ".factonio" / "harness.json"
             manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -1491,7 +1491,7 @@ class TestSquashMergeProvenance(unittest.TestCase):
     def test_orphaned_verified_commit_stays_valid_with_reachable_sync_commit(self):
         from factonio.harness import audit_harness, check_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, _, _ = self._repo(home, sync="INITIAL")
             chk = check_harness(str(repo))
             self.assertTrue(chk["valid"], chk["errors"])
@@ -1502,7 +1502,7 @@ class TestSquashMergeProvenance(unittest.TestCase):
     def test_unreachable_sync_commit_fails_closed(self):
         from factonio.harness import audit_harness, check_harness
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo, _, orphan = self._repo(home, sync="d" * 40)
             chk = check_harness(str(repo))
             self.assertFalse(chk["valid"])
@@ -1517,7 +1517,7 @@ class TestSquashMergeProvenance(unittest.TestCase):
         from factonio.harness import audit_harness, bootstrap_verify_harness, check_formal_specs_at_commit, check_harness
         from tests.test_verify_harness import _formal, _git
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _make_repo(home)
             _git(repo, "checkout", "-q", "-b", "feature")
             _write(repo, "api/server.py", "def items():\n    return [1]\n")
@@ -1804,7 +1804,7 @@ class TestMvLog(unittest.TestCase):
     def test_mv_log_is_private_to_the_owner(self):
         old = os.umask(0)  # the modes are explicit, never left to the umask
         try:
-            with isolated_hermes_home() as home:
+            with isolated_hermes_home(fresh=True) as home:
                 ref = self._publish()
                 self._assert_owner_only(home, ref)
         finally:
@@ -1821,7 +1821,7 @@ class TestMvLog(unittest.TestCase):
 
         for name, unsafe in (("symlinked", self._symlinked), ("group-writable", self._group_writable),
                              ("foreign lock", self._lock_symlink)):
-            with self.subTest(name), isolated_hermes_home() as home, tempfile.TemporaryDirectory() as elsewhere:
+            with self.subTest(name), isolated_hermes_home(fresh=True) as home, tempfile.TemporaryDirectory() as elsewhere:
                 unsafe(home, Path(elsewhere))
                 self.assertEqual(failure_log_fields("c" * 40, [_failed("lint")]), {"failure_log_ref": "unavailable"})
                 self.assertEqual(os.listdir(elsewhere), [] if name != "foreign lock" else ["x"])

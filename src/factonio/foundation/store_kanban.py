@@ -13,13 +13,23 @@ import os
 import re
 import sqlite3
 import stat
-from contextlib import closing, contextmanager
+import threading
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, Union
 
+from .kanban_subscribe import auto_subscribe_task as auto_subscribe_task  # re-export for callers
+from .kanban_subscribe import resolve_calling_session_id as resolve_calling_session_id  # re-export for callers
 from .vocabulary import INACTIVE_CARD_STATUSES as INACTIVE_CARD_STATUSES  # re-export for callers
-from .vocabulary import REASONING_EFFORT_LEVELS, WORKER_PROFILE, canonical_or_legacy, contains_holdout_reference
+from .vocabulary import (
+    PAUSE_HOLD_KEY_PREFIX,
+    REASONING_EFFORT_LEVELS,
+    WORKER_PROFILE,
+    StateUnknown,
+    canonical_or_legacy,
+    contains_holdout_reference,
+)
 
 PathLike = Union[str, Path]
 # Hermes Agent's external `kanban.db` contract: its `tasks` column (and `create_task` kwarg / `HERMES_TENANT` env var)
@@ -255,21 +265,377 @@ def require_reasoning_effort_support(efforts: Iterable[Any]) -> None:
         )
 
 
+class CardCreationRefused(ValueError):
+    """`create_workstream_task` refused before any Card exists: no `kanban_spawn_lock` held for the board, or the
+    Workstream is paused. An unknown state is `CardStateUnknown` instead."""
+
+
+class CardStateUnknown(StateUnknown):
+    """``state_unknown`` refusing a Card: the board, the Decision Trail or the Workstream's history cannot be
+    established. Nothing was created or decided. Like every `StateUnknown`, it is not a ``ValueError``."""
+
+
+class BoardUnavailable(CardStateUnknown):
+    """``state_unknown``: `kanban.db` is missing or not a regular file."""
+
+
+class WorkstreamOnOtherBoard(CardCreationRefused):
+    """``other_board``: the Workstream's Cards live on the board its start or pause entry recorded (owner decision
+    d_26a3bed82418), and this is another board; the error names both. Nothing was created or decided."""
+
+    blocked_by = "other_board"
+
+    def __init__(self, workstream: str, recorded: str, here: Optional[str], action: str = "creating a Card") -> None:
+        super().__init__(f"Workstream {workstream!r} lives on board {recorded}, which its start or pause entry "
+                         f"recorded: {action} on board {here or '?'} is refused; use board {recorded}.")
+        self.workstream: Optional[str] = workstream
+
+
+# ``(conn, workstream, resume_of, card {title, skills, body, parents}) -> refusal or None``: the pause gate, installed
+# once by the package (`register_card_gate`; Foundation cannot import the Trail it reads). It raises `StateUnknown`
+# when the state cannot be established, and `WorkstreamOnOtherBoard` on a board the Workstream does not live on.
+CardGate = Callable[[Any, str, Optional[str], Mapping[str, Any]], Optional[str]]
+_CARD_GATE: list[CardGate] = []
+# ``(conn, workstream)``: records, before the Card's board transaction commits, the board of a Workstream whose
+# Trail names none yet (`register_card_gate`), so the gate reads the board the Workstream's first Card is on.
+CardOrigin = Callable[[Any, str], None]
+_CARD_ORIGIN: list[CardOrigin] = []
+_SPAWN_LOCKS = threading.local()
+_OPEN_BOARDS = threading.local()
+_CREATED = threading.local()  # Cards this thread created under its current `kanban_spawn_lock` holds
+_OWNER_ACTIONS = threading.local()  # ``(workstream, pause decision id)`` of each owner pause / resume this thread runs
+
+
+def register_card_gate(gate: CardGate, origin: CardOrigin) -> None:
+    """Install the pause gate every `create_workstream_task` consults and the recorder of a Workstream's board it
+    runs inside the Card's transaction; a re-registration replaces both."""
+    _CARD_GATE[:] = [gate]
+    _CARD_ORIGIN[:] = [origin]
+
+
+def _thread_list(store: threading.local) -> list[Any]:
+    held: Optional[list[Any]] = getattr(store, "items", None)
+    if held is None:
+        held = store.items = []
+    return held
+
+
+@contextmanager
+def mark_spawn_lock_held(kanban_db: PathLike) -> Iterator[None]:
+    """Record that this thread holds `kanban_spawn_lock` for ``kanban_db`` (only that lock calls this)."""
+    key = os.path.realpath(kanban_db)
+    _thread_list(_SPAWN_LOCKS).append(key)
+    created = len(_thread_list(_CREATED))
+    try:
+        yield
+    finally:
+        _thread_list(_SPAWN_LOCKS).remove(key)
+        del _thread_list(_CREATED)[created:]
+
+
+@contextmanager
+def owner_action(workstream: str, decision_id: str) -> Iterator[None]:
+    """Mark this thread as running the owner's pause or resume of ``workstream`` under pause ``decision_id``: only
+    inside it may a Card use that pause's hold (``pause_hold``) or resume (``resume_of``) exemption."""
+    _thread_list(_OWNER_ACTIONS).append(item := (workstream, str(decision_id)))
+    try:
+        yield
+    finally:
+        _thread_list(_OWNER_ACTIONS).remove(item)
+
+
+def created_in_this_hold() -> frozenset[str]:
+    """The Cards this thread created under the `kanban_spawn_lock` hold it is in: one spawn's own earlier Cards,
+    which are not a Workstream's history."""
+    return frozenset(_thread_list(_CREATED))
+
+
+_BOARD_TABLES = ("tasks", "task_links", "task_events", "task_runs", "task_comments")
+_BOARD_TASK_COLUMNS = ("id", "title", "status", "assignee", "created_by", "idempotency_key", KANBAN_WORKSTREAM_COLUMN)
+_RW = os.R_OK | os.W_OK
+
+
+class StoreProblem(sqlite3.OperationalError):
+    """A store that `store_health` found unusable; ``problem`` is its verdict (``"corrupt (…)"``, …)."""
+
+    def __init__(self, name: str, problem: str) -> None:
+        super().__init__(f"{name} is {problem}")
+        self.problem = problem
+
+
+def sqlite_problem(exc: BaseException) -> str:
+    """``missing``, ``uninitialized``, ``corrupt`` or ``unreadable`` (permissions, read-only, a lock that did not
+    clear), with `StoreProblem`'s own detail: what a store failure says about a SQLite file."""
+    if isinstance(exc, StoreProblem):
+        return exc.problem
+    if isinstance(exc, FileNotFoundError):
+        return "missing"
+    text = str(exc).lower()
+    if "is not initialized" in text:
+        return "uninitialized"
+    return "corrupt" if "not a database" in text or "malformed" in text else "unreadable"
+
+
+def store_health(path: Path, *, tables: Sequence[str], columns: Mapping[str, Sequence[str]],
+                 check: Optional[Callable[[sqlite3.Connection], Optional[str]]] = None, busy_s: float,
+                 write_probe: bool = True) -> Optional[str]:
+    """What is wrong with the SQLite store at ``path`` (``"missing"``, ``"corrupt (…)"``, …), ``None`` when it is
+    healthy: a regular, non-empty file with every ``tables`` / ``columns`` (and ``check``'s verdict) whose file,
+    directory and sidecars are readable and writable and which takes a write lock within ``busy_s``. The one store
+    health check of the board and the Decision Trail: it never creates, initializes, migrates, writes or changes the
+    permissions of anything (``mode=rw`` open, a rolled-back ``BEGIN IMMEDIATE``). ``write_probe=False`` skips the
+    lock probe, for a caller whose own open transaction holds that lock."""
+    problem = _file_problem(path)
+    if problem is not None:
+        return problem
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True, timeout=busy_s)) as conn:
+            names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if not names & set(tables):
+                return "uninitialized (it holds none of its schema)"
+            gaps = [f"no {t} table" for t in tables if t not in names] + [
+                f"table {t} has no {c} column" for t, cols in columns.items() if t in names
+                for c in sorted(set(cols) - {r[1] for r in conn.execute(f'PRAGMA table_info("{t}")')})]
+            problem = f"incomplete ({'; '.join(gaps)})" if gaps else (check(conn) if check is not None else None)
+            if problem is None and write_probe:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.rollback()
+            return problem
+    except sqlite3.Error as exc:
+        return f"{sqlite_problem(exc)} ({exc})"
+
+
+def _file_problem(path: Path) -> Optional[str]:
+    """`store_health`'s file checks: a regular, non-empty file whose file, directory and sidecars are readable and
+    writable."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return "missing"
+    except OSError as exc:
+        return f"unreadable ({exc.strerror or exc})"
+    if not stat.S_ISREG(st.st_mode):
+        return "unreadable (not a regular file)"
+    if st.st_size == 0:
+        return "uninitialized (an empty file with no schema)"
+    for item, mode in ((path.parent, _RW | os.X_OK), (path, _RW)):
+        if not os.access(item, mode):
+            return f"unreadable (read-only: {item.name} is not readable and writable)"
+    for sidecar in (path.with_name(path.name + end) for end in ("-wal", "-shm", "-journal")):
+        if _unwritable(sidecar):
+            return f"unreadable (read-only: {sidecar.name} is not readable and writable)"
+    return None
+
+
+def _unwritable(sidecar: Path) -> bool:
+    """Whether an existing SQLite sidecar refuses a read-write open (``O_RDWR``, never created): one that SQLite
+    removes or recreates meanwhile is no problem."""
+    try:
+        os.close(os.open(sidecar, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
+def board_health(path: Path) -> None:
+    """`BoardUnavailable` unless the board at ``path`` passes `store_health` (never initialized or repaired: Hermes's
+    own open would create, initialize or ``chmod`` it). Its lock probe is skipped while this thread holds an open
+    transaction on that board (`open_board`), which already holds the lock."""
+    real = os.path.realpath(path)
+    in_txn = any(c.in_transaction and board_file(c) == real for c in _thread_list(_OPEN_BOARDS))
+    problem = store_health(path, tables=_BOARD_TABLES, columns={"tasks": _BOARD_TASK_COLUMNS},
+                           busy_s=_board_busy_s(), write_probe=not in_txn)
+    if problem == "missing":
+        raise BoardUnavailable(f"the board {path.name} is missing; Factonio never creates it "
+                               "(run `hermes kanban init` once on a new install)")
+    if problem is not None:
+        raise BoardUnavailable(f"the board {path.name} is {problem}")
+
+
+def _board_busy_s() -> float:
+    """Hermes's board busy timeout (``HERMES_KANBAN_BUSY_TIMEOUT_MS``, default 120 s): a lock held longer makes the
+    board unreadable."""
+    raw = os.environ.get("HERMES_KANBAN_BUSY_TIMEOUT_MS", "").strip()
+    return int(raw) / 1000 if raw.isdigit() and int(raw) > 0 else 120.0
+
+
+@contextmanager
+def open_board(board: Optional[str] = None) -> Iterator[Any]:
+    """Hermes's read-write connection to an existing, healthy `kanban.db` (`board_health` first, so Hermes never
+    initializes, repairs or re-permissions it); raises `BoardUnavailable` instead. `create_workstream_task` accepts
+    only a connection opened here."""
+    from hermes_cli.kanban_db_connect import connect_closing
+
+    path = resolve_kanban_db_path(board)
+    # Known limit (issue #532): Hermes's open can create the file, so a board removed after this check and before
+    # the open may be re-created empty. Closing that window needs an open-without-create path in Hermes.
+    board_health(path)
+    with ExitStack() as stack:
+        try:
+            conn = stack.enter_context(connect_closing(board=board))
+        except (sqlite3.Error, OSError) as exc:
+            raise BoardUnavailable(f"the board {path.name} is {sqlite_problem(exc)} ({exc})") from None
+        _thread_list(_OPEN_BOARDS).append(conn)
+        try:
+            yield conn
+        finally:
+            _thread_list(_OPEN_BOARDS).remove(conn)
+
+
+@contextmanager
+def open_board_ro(board: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+    """A read-only ``sqlite3.Row`` connection to an existing board that passes `board_health` (the same check as a
+    write, so a read never reports a board that refuses writes as healthy); `BoardUnavailable` otherwise."""
+    path = resolve_kanban_db_path(board)
+    board_health(path)
+    try:
+        conn = open_kanban_ro(path, strict=True)
+    except sqlite3.Error as exc:
+        raise BoardUnavailable(f"the board {path.name} is unreadable ({exc})") from None
+    if conn is None:
+        raise BoardUnavailable(f"the board {path.name} is missing")
+    with closing(conn):
+        conn.row_factory = sqlite3.Row
+        yield conn
+
+
+@contextmanager
+def state_unknown_boundary(workstream: Any) -> Iterator[None]:
+    """Name ``workstream`` on every `StateUnknown` raised inside that names none (a store or lock failure found
+    before the Workstream was known to it), so each refusal carries ``{workstream, blocked_by, error}``."""
+    try:
+        yield
+    except StateUnknown as exc:
+        if exc.workstream is None and isinstance(workstream, str):
+            exc.workstream = workstream
+        raise
+
+
+def board_file(conn: Any) -> Optional[str]:
+    """The real path of the board file ``conn`` writes, ``None`` when it cannot be told (fails closed)."""
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+    except Exception:
+        return None
+    return next((os.path.realpath(row[2]) for row in rows if row[1] == "main" and row[2]), None)
+
+
+def _require_exemption_shape(workstream: str, kwargs: Mapping[str, Any], *, pause_hold: bool,
+                             resume_of: Optional[str]) -> None:
+    """Both exemptions are the owner's own (`owner_action`): the hold Card of the pause the owner's pause or resume
+    runs, and a child Card of the owner's resume of that pause (whose gate then checks the resume and the hold)."""
+    actions = _thread_list(_OWNER_ACTIONS)
+    key = str(kwargs.get("idempotency_key") or "")
+    if pause_hold and (not key.startswith(PAUSE_HOLD_KEY_PREFIX) or kwargs.get("assignee")
+                       or kwargs.get("initial_status") != "blocked"):
+        raise CardCreationRefused("the pause hold exemption covers only an unassigned, blocked hold Card keyed "
+                                  f"{PAUSE_HOLD_KEY_PREFIX}<pause decision id>")
+    if pause_hold and (workstream, key[len(PAUSE_HOLD_KEY_PREFIX):].split(":", 1)[0]) not in actions:
+        raise CardCreationRefused("the pause hold exemption covers only the hold Card of the owner's own pause or "
+                                  "resume of that pause")
+    if resume_of is not None and not list(kwargs.get("parents") or ()):
+        raise CardCreationRefused("a resume's Card is created only as a child of the pause hold Card")
+    if resume_of is not None and (workstream, str(resume_of)) not in actions:
+        raise CardCreationRefused(f"the resume exemption covers only the owner's own resume of pause {resume_of}")
+
+
+def gate_state(conn: Any, workstream: str, resume_of: Optional[str] = None,
+               card: Optional[Mapping[str, Any]] = None) -> Optional[str]:
+    """The registered pause gate's verdict for ``workstream`` on board ``conn``: its refusal, or ``None``. Raises
+    `CardStateUnknown` when the state cannot be established (any gate error counts) and `CardCreationRefused`
+    (`WorkstreamOnOtherBoard`) when the gate refuses with a structured error."""
+    if not _CARD_GATE:
+        raise CardStateUnknown("no pause gate is registered, so the pause state cannot be checked", workstream)
+    try:
+        return _CARD_GATE[0](conn, workstream, resume_of, card or {})
+    except (CardStateUnknown, CardCreationRefused):
+        raise
+    except StateUnknown as exc:  # a store's own failure (the Trail's `TrailUnavailable`) refuses the Card as is
+        raise CardStateUnknown(str(exc), workstream) from exc
+    except Exception as exc:
+        raise CardStateUnknown(f"the pause state of workstream {workstream!r} cannot be read ({exc})",
+                               workstream) from None
+
+
+def require_known_state(workstream: str, board: Optional[str] = None) -> None:
+    """The creation gate's state read, without the lock and without creating a Card: `CardStateUnknown` when the
+    board, the Decision Trail or the Workstream's history cannot be established. A paused Workstream passes (the
+    creation gate refuses its Cards). Commands with side effects before their Cards call it first."""
+    try:
+        with open_board_ro(board) as conn:
+            gate_state(conn, workstream)
+    except CardStateUnknown as exc:
+        exc.workstream = workstream
+        raise
+
+
+def _require_card_creation(conn: Any, workstream: str, *, resume_of: Optional[str] = None,
+                          pause_hold: bool = False, card: Optional[Mapping[str, Any]] = None) -> None:
+    """Raise `CardCreationRefused` (or `CardStateUnknown`) unless this thread holds `kanban_spawn_lock` for ``conn``'s board and the pause
+    gate, reading the Workstream's governing pause / resume row under that lock, allows a Card. ``resume_of`` (the
+    owner's resume of that pause) and ``pause_hold`` (the hold Card itself) are the two exemptions."""
+    board = board_file(conn)
+    if board is None or board not in _thread_list(_SPAWN_LOCKS):
+        raise CardCreationRefused("a Factonio Card is created only while holding kanban_spawn_lock for its board")
+    if not any(c is conn for c in _thread_list(_OPEN_BOARDS)):
+        raise CardCreationRefused("a Factonio Card is created only on a board opened with open_board, which never "
+                                  "creates a missing kanban.db")
+    if pause_hold:
+        return
+    refusal = gate_state(conn, workstream, resume_of, card)
+    if refusal is not None:
+        raise CardCreationRefused(refusal)
+
+
+def check_card_creation(conn: Any, workstream: str) -> None:
+    """`create_workstream_task`'s checks without creating a Card (raises `CardCreationRefused` or
+    `CardStateUnknown`)."""
+    _require_card_creation(conn, workstream)
+
+
+def preflight_card_creation(workstream: str, board: Optional[str] = None) -> None:
+    """`create_workstream_task`'s checks under the caller's `kanban_spawn_lock` before a spawn's first side effect
+    (guards that read the Trail, a seeded branch, a Trail row): `CardCreationRefused` or `CardStateUnknown`."""
+    with state_unknown_boundary(workstream), open_board(board) as conn:
+        check_card_creation(conn, workstream)
+
+
 def create_workstream_task(
-    conn: Any, *, workstream: str, reasoning_effort: Optional[str] = None, **kwargs: Any
+    conn: Any, *, workstream: str, reasoning_effort: Optional[str] = None, resume_of: Optional[str] = None,
+    pause_hold: bool = False, **kwargs: Any
 ) -> str:
-    """Hermes ``kanban_db.create_task`` for one Workstream (Hermes spells the kwarg ``tenant``).
+    """Hermes ``kanban_db.create_task`` for one Workstream (Hermes spells the kwarg ``tenant``): the only Card
+    creation point in Factonio. `_require_card_creation` runs first, so a Card exists only under `kanban_spawn_lock`
+    and never for a paused Workstream or one whose state is unknown. Exemptions: ``pause_hold=True`` (an unassigned,
+    blocked Card keyed `PAUSE_HOLD_KEY_PREFIX`) and ``resume_of=<pause decision id>`` (a Card the owner's resume of
+    that pause creates under its hold Card; ``parents`` required).
 
     ``reasoning_effort`` is re-normalized strictly and omitted when unset, so any Hermes version works; a set effort
     on a Hermes whose ``create_task`` cannot accept it raises ``ValueError`` before the Card is created.
     """
     from hermes_cli import kanban_db as kb
 
+    _require_exemption_shape(workstream, kwargs, pause_hold=pause_hold, resume_of=resume_of)
     effort = normalize_reasoning_effort(reasoning_effort)
     if effort is not None:
         require_reasoning_effort_support([effort])
         kwargs["reasoning_effort"] = effort
-    return kb.create_task(conn, tenant=workstream, **kwargs)
+    card = {**{k: kwargs.get(k) for k in ("title", "skills", "body")}, "parents": list(kwargs.get("parents") or ())}
+    _require_card_creation(conn, workstream, resume_of=resume_of, pause_hold=pause_hold, card=card)
+    if pause_hold or resume_of is not None or not _CARD_ORIGIN:  # both exemptions act on a recorded pause's board
+        task_id = kb.create_task(conn, tenant=workstream, **kwargs)
+    else:
+        from hermes_cli.kanban_db_connect import write_txn
+
+        # The board is recorded before the Card commits: a failed record rolls the Card back (Workstream start's
+        # order), so no Card of a Workstream is ever visible without the board it lives on.
+        with write_txn(conn, allow_nested=True):
+            task_id = kb.create_task(conn, tenant=workstream, **kwargs)
+            _CARD_ORIGIN[0](conn, workstream)
+    _thread_list(_CREATED).append(str(task_id))
+    return task_id
 
 
 def task_workstream(task: Any) -> str:
@@ -598,127 +964,3 @@ def query_run_attribution(db_path: PathLike, task_id: str, run_id: int, *, timeo
     if board_generation(db_path) != generation:
         raise sqlite3.OperationalError("kanban.db was replaced while it was read")
     return (dict(task) if task else None, dict(run) if run else None, dict(event) if event else None, generation)
-
-
-def resolve_calling_session_id(explicit: Optional[str] = None) -> Optional[str]:
-    """Resolve the active chat session id from explicit kwargs or Hermes session context."""
-    if explicit and str(explicit).strip():
-        return str(explicit).strip()
-    try:
-        from gateway.session_context import get_session_env
-
-        for key in ("HERMES_SESSION_CHAT_ID", "HERMES_SESSION_KEY"):
-            val = (get_session_env(key, "") or "").strip()
-            if val:
-                return val
-    except Exception:
-        pass
-    return None
-
-
-def _auto_subscribe_enabled() -> bool:
-    """``kanban.auto_subscribe_on_create`` (default ``True``; an unreadable config keeps the default)."""
-    try:
-        from hermes_cli.config import load_config_readonly
-
-        kanban = load_config_readonly().get("kanban")
-        return bool(kanban.get("auto_subscribe_on_create", True)) if isinstance(kanban, dict) else True
-    except Exception:
-        return True
-
-
-def _session_delivery_metadata(env: Callable[[str, str], str], platform: str, thread_id: Optional[str],
-                               chat_type: Optional[str]) -> Optional[dict[str, Any]]:
-    meta: dict[str, Any] = {k: v for k, v in (
-        ("thread_id", thread_id), ("chat_type", chat_type),
-        ("scope_id", env("HERMES_SESSION_SCOPE_ID", "")),
-        ("parent_chat_id", env("HERMES_SESSION_PARENT_CHAT_ID", "")),
-    ) if v}
-    if platform.lower() == "telegram" and thread_id and (chat_type or "").lower() in {"dm", "direct", "private"}:
-        meta["telegram_dm_topic_reply_fallback"] = True
-        if str(thread_id) not in {"", "1"}:
-            meta["direct_messages_topic_id"] = str(thread_id)
-        message_id = env("HERMES_SESSION_MESSAGE_ID", "")
-        if message_id:
-            meta["telegram_reply_to_message_id"] = str(message_id)
-    return meta or None
-
-
-def _session_notify_target() -> Optional[dict[str, Any]]:
-    """``kanban_db_notify.add_notify_sub`` kwargs for the calling chat session, or ``None`` (CLI / cron / tests).
-
-    Gateway sessions bind ``HERMES_SESSION_PLATFORM`` / ``CHAT_ID``; TUI / desktop sessions only inherit
-    ``HERMES_SESSION_KEY`` (``platform="tui"``). ``HERMES_SESSION_ID`` is never a fallback: every CLI run sets it.
-    shortcut: a TUI key that went stale after a compaction fork is not re-resolved to the live continuation
-    tip (Hermes exposes no public resolver); upgrade once one is public.
-    """
-    from gateway.session_context import get_session_env as env
-    from hermes_cli.profiles import current_profile_name
-
-    platform, chat_id = env("HERMES_SESSION_PLATFORM", ""), env("HERMES_SESSION_CHAT_ID", "")
-    if not platform or not chat_id:
-        session_key = env("HERMES_SESSION_KEY", "")
-        if not session_key:
-            return None
-        platform, chat_id = "tui", session_key
-    chat_type = env("HERMES_SESSION_CHAT_TYPE", "") or None
-    thread_id = env("HERMES_SESSION_THREAD_ID", "") or None
-    return dict(
-        platform=platform, chat_id=chat_id, chat_type=chat_type, thread_id=thread_id,
-        user_id=env("HERMES_SESSION_USER_ID", "") or None,
-        user_id_alt=env("HERMES_SESSION_USER_ID_ALT", "") or None,
-        notifier_profile=env("HERMES_SESSION_PROFILE", "") or current_profile_name("default"),
-        delivery_mode="notify+wake" if platform != "tui" else None,
-        delivery_metadata=_session_delivery_metadata(env, platform, thread_id, chat_type),
-    )
-
-
-def _subscribe_session(conn: Any, task_id: str) -> bool:
-    """Subscribe the calling chat session (idempotent on platform / chat / thread); ``False`` when there is none."""
-    if not _auto_subscribe_enabled():
-        return False
-    target = _session_notify_target()
-    if target is None:
-        return False
-    from hermes_cli import kanban_db_notify as kbn
-
-    if any(sub["platform"] == target["platform"] and sub["chat_id"] == target["chat_id"]
-           and (sub["thread_id"] or "") == (target["thread_id"] or "") for sub in kbn.list_notify_subs(conn, task_id)):
-        return True
-    kbn.add_notify_sub(conn, task_id=task_id, **target)
-    return True
-
-
-def auto_subscribe_task(conn: Any, task_id: str, *, session_id: Optional[str] = None) -> bool:
-    """Subscribe the calling chat session to completion/block wakes (matches `kanban_create`)."""
-    try:
-        if _subscribe_session(conn, task_id):
-            return True
-    except Exception:
-        pass
-
-    # Fallback when called with an explicit session_id outside gateway ContextVars (e.g. API/tests).
-    if not session_id:
-        return False
-    try:
-        from hermes_cli import kanban_db_notify as kbn
-
-        chat_id = str(session_id).strip()
-        if not chat_id:
-            return False
-        if any(
-            sub["platform"] == "local" and sub["chat_id"] == chat_id
-            for sub in kbn.list_notify_subs(conn, task_id)
-        ):
-            return True
-        kbn.add_notify_sub(
-            conn,
-            task_id=task_id,
-            platform="local",
-            chat_id=chat_id,
-            notifier_profile="default",
-            delivery_mode="notify+wake",
-        )
-        return True
-    except Exception:
-        return False

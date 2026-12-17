@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Optional
 from unittest import mock
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -248,7 +248,7 @@ class TestRetryLimits(unittest.TestCase):
             self.assertIsNone(resolve({"slug": "x"}))
 
     def test_real_config_is_read_only_and_corrupt_fails_closed(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             cfg = home / "config.yaml"
             self.assertEqual(config.resolve_default_max_retries(), 3)
             self.assertFalse(cfg.exists())
@@ -344,7 +344,7 @@ class TestTrailPhaseCompat(unittest.TestCase):
 
         self.assertIn("spawn_build", trail_audit._NON_ENACTING_DECISIONS)
         self.assertIn("spawn_implement", trail_audit._NON_ENACTING_DECISIONS)
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             trail.log_decision("spawn_implement", workstream="t1", phase="implement", why="legacy")
             trail.log_decision("spawn_build", workstream="t1", phase="build", why="canonical")
             trail.log_decision("note", workstream="t1", phase="verify-diff", why="d")
@@ -769,7 +769,7 @@ class TestRegistryAlias(unittest.TestCase):
         from factonio.config.config import resolve_repo_max_retries
         from factonio.repos import update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for kwargs, expected in (({"max_retries": 5}, 5), ({"merge_method": "rebase"}, 9)):
                 with self.subTest(kwargs=kwargs):
@@ -785,7 +785,7 @@ class TestRegistryAlias(unittest.TestCase):
     def test_update_fails_closed_with_zero_writes(self):
         from factonio.repos import update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             before = _store_bytes(home)
             for bad in INVALID:
@@ -797,7 +797,7 @@ class TestRegistryAlias(unittest.TestCase):
             self.assertEqual(_store_bytes(home), before)
 
     def test_add_persists_canonical_key_and_inherits_legacy_limit(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             res = _register(home, max_retries=4)
             self.assertEqual(res["repo"]["max_retries"], 4)
             self.assertNotIn("max_fix_rounds", _entry(home))
@@ -809,7 +809,7 @@ class TestRegistryAlias(unittest.TestCase):
     def test_add_fails_closed_before_any_gh_call_or_write(self):
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home, mock.patch("factonio.repos._run_gh", side_effect=_no_gh):
+        with isolated_hermes_home(stores=True) as home, mock.patch("factonio.repos._run_gh", side_effect=_no_gh):
             local = _local(home)
             for bad in INVALID:
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -861,7 +861,7 @@ class TestAgentToolAlias(unittest.TestCase):
 
     def test_update_tool_alias_and_fail_closed(self):
         tools = _tools()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             _seed_legacy(home)
             res = _call(tools, "factonio_update_repo", {"repo": "acme/sample", "max_retries": 4})
@@ -881,7 +881,7 @@ class TestAgentToolAlias(unittest.TestCase):
 
     def test_add_tool_forwards_by_key_presence(self):
         tools = _tools()
-        with isolated_hermes_home() as home, mock.patch("factonio.repos._run_gh", side_effect=_no_gh):
+        with isolated_hermes_home(stores=True) as home, mock.patch("factonio.repos._run_gh", side_effect=_no_gh):
             local = str(_local(home))
             cases = [{"max_retries": bad} for bad in INVALID] + [{"max_fix_rounds": bad} for bad in INVALID]
             cases += [{"max_fix_rounds": 2}, {"max_fix_rounds": 2, "max_retries": 2}]
@@ -891,7 +891,7 @@ class TestAgentToolAlias(unittest.TestCase):
                     self.assertFalse(res["ok"])
             self.assertFalse(_store_path(home).exists())
 
-        with isolated_hermes_home() as home, mock.patch("factonio.repos.inspect_github_repo", return_value={
+        with isolated_hermes_home(stores=True) as home, mock.patch("factonio.repos.inspect_github_repo", return_value={
             "repo": "acme/sample", "url": "https://github.com/acme/sample", "default_branch": "main",
             "required_checks": [], "has_required_checks": False,
         }):
@@ -945,7 +945,7 @@ class _Cli:
 
 class TestCliAlias(unittest.TestCase):
     def test_update_and_edit_accept_alias(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             run = _Cli()
             _seed_legacy(home)
@@ -962,7 +962,7 @@ class TestCliAlias(unittest.TestCase):
             self.assertIn("max_retries=6", out)
 
     def test_invalid_or_conflicting_exit_1_with_zero_writes(self):
-        with isolated_hermes_home() as home, mock.patch("factonio.repos._run_gh", side_effect=_no_gh):
+        with isolated_hermes_home(stores=True) as home, mock.patch("factonio.repos._run_gh", side_effect=_no_gh):
             _register(home)
             run = _Cli()
             before = _store_bytes(home)
@@ -986,7 +986,7 @@ class TestCliAlias(unittest.TestCase):
             self.assertEqual(_store_bytes(home), before)
 
     def test_add_alias_and_fail_closed(self):
-        with isolated_hermes_home() as home, mock.patch("factonio.repos._run_gh", side_effect=_no_gh):
+        with isolated_hermes_home(stores=True) as home, mock.patch("factonio.repos._run_gh", side_effect=_no_gh):
             run = _Cli()
             local = str(_local(home))
             for flags in (["--max-retries", "0"], ["--max-retries", "two"], ["--max-fix-rounds", "2"]):
@@ -997,7 +997,7 @@ class TestCliAlias(unittest.TestCase):
                         self.assertFalse(json.loads(out)["ok"])
             self.assertFalse(_store_path(home).exists())
 
-        with isolated_hermes_home() as home, mock.patch("factonio.repos.inspect_github_repo", return_value={
+        with isolated_hermes_home(stores=True) as home, mock.patch("factonio.repos.inspect_github_repo", return_value={
             "repo": "acme/sample", "url": "https://github.com/acme/sample", "default_branch": "main",
             "required_checks": [], "has_required_checks": False,
         }):
@@ -1010,7 +1010,7 @@ class TestCliAlias(unittest.TestCase):
         expected = {"add", "update", "edit", "remove", "list", "models", "trail", "eval", "metrics", "status", "verify"}
         self.assertTrue(expected <= set(_Cli().subcommands()))
         source = (PLUGIN_ROOT / "src/factonio/entrypoints/commands.py").read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"\badd_parser\(", source)), 29)
+        self.assertEqual(len(re.findall(r"\badd_parser\(", source)), 31)
 
     def test_help_text_uses_glossary_terms(self):
         cli = _Cli()
@@ -1031,7 +1031,7 @@ class TestCliAlias(unittest.TestCase):
 
 class TestModelsPhase(unittest.TestCase):
     def test_models_human_output_shows_build(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             code, out, _ = _Cli()("models")
             self.assertEqual(code, 0)
             labels = [line.split("->")[0].strip() for line in out.splitlines() if "->" in line and "(" in line]
@@ -1039,7 +1039,7 @@ class TestModelsPhase(unittest.TestCase):
             self.assertNotIn("implement", labels)
 
     def test_models_json_without_phase_keeps_contract(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             code, out, _ = _Cli()("--json", "models")
             self.assertEqual(code, 0)
             payload = json.loads(out)
@@ -1048,7 +1048,7 @@ class TestModelsPhase(unittest.TestCase):
 
     def test_models_phase_accepts_canonical_and_legacy(self):
         cli = _Cli()
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             for raw, key, label in (("build", "build", "build"), ("implement", "build", "build"),
                                     ("verify-code", "verify", "verify-code"), ("verify-diff", "verify", "verify-code"),
                                     ("verify-behavior", "verify", "verify-behavior"),
@@ -1067,7 +1067,7 @@ class TestModelsPhase(unittest.TestCase):
 
     def test_models_phase_subphase_reads_repo_override(self):
         cli = _Cli()
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             data = json.loads(_store_path(home).read_text(encoding="utf-8"))
             data["acme-sample"]["models"] = {"verify_diff": "acme/coder-1", "verify": "acme/generic-1"}
@@ -1087,7 +1087,7 @@ class TestModelsPhase(unittest.TestCase):
               "factonio_verify": {"provider": "anthropic", "model": "claude-y"}}, "Build (anthropic/claude-x) use the same"),
         )
         for aux, expected in cases:
-            with self.subTest(expected=expected), isolated_hermes_home() as home:
+            with self.subTest(expected=expected), isolated_hermes_home(stores=True) as home:
                 (home / "config.yaml").write_text(json.dumps({"auxiliary": aux}), encoding="utf-8")
                 code, out, _ = _Cli()("models")
                 self.assertEqual(code, 0)
@@ -1097,7 +1097,7 @@ class TestModelsPhase(unittest.TestCase):
 
     def test_models_unknown_phase_fails_closed(self):
         cli = _Cli()
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             for raw in ("nope", "verify-formal", "", "gate"):
                 with self.subTest(raw=raw):
                     code, out, _ = cli("--json", "models", "--phase", raw)
@@ -1136,7 +1136,7 @@ class TestConfigAndEvalCopy(unittest.TestCase):
     def test_eval_render_shows_canonical_phase(self):
         from factonio.evals import eval_skills
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             transcript = home / "t.jsonl"
             transcript.write_text(json.dumps({"role": "assistant", "content": "done"}) + "\n", encoding="utf-8")
             for phase in ("build", "implement"):
@@ -1199,7 +1199,7 @@ class TestDashboardPatchAlias(unittest.TestCase):
         return TestClient(app)
 
     def test_patch_accepts_only_max_retries_and_fails_closed(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             client = self._client()
             url = "/api/plugins/factonio/repos/acme-sample"
@@ -1519,8 +1519,8 @@ class TestTrailSchemaV3(unittest.TestCase):
         from factonio import trail
         from factonio.trail.store import SNAPSHOT_LEGACY_COLUMNS
 
-        with isolated_hermes_home() as home:
-            db = home / "trail.db"
+        with isolated_hermes_home(stores=True) as home:
+            db = init_trail_store(home / "trail.db")
             trail.record_metric_snapshot(self.METRICS, source="cli", db_path=db)
             _freeze_v2_store(db)
             before = (db.read_bytes(), self._columns(db))
@@ -1553,8 +1553,8 @@ class TestWorkstreamModeCanonical(unittest.TestCase):
     def test_trail_reads_historical_kind_and_fails_closed_on_malformed_mode(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
-            db = home / "trail.db"
+        with isolated_hermes_home(stores=True) as home:
+            db = init_trail_store(home / "trail.db")
             rows = {"old": {"kind": " Bug "}, "new": {"mode": "perf"}, "both": {"mode": "quick", "kind": "bug"},
                     "inv": {"kind": "investigate"}, "bogus": {"mode": "chaos", "kind": "bug"},
                     "null": {"mode": None, "kind": "bug"}, "blank": {"mode": "", "kind": "bug"},
@@ -1572,7 +1572,7 @@ class TestWorkstreamModeCanonical(unittest.TestCase):
         from factonio import metrics, trail
         from factonio.orchestrator import start_workstream, workstream_closure_status
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = start_workstream("acme/sample", "Speed it up", mode="perf", issue_number=4)
             self.assertEqual(res["mode"], "perf")
@@ -1610,14 +1610,14 @@ class TestReadOnlyProbesCleanRename(unittest.TestCase):
         self.assertIn("run_read_only_probes", harness.__all__)
         with self.assertRaises(TypeError):
             check_harness(".", run_cqs=True)  # type: ignore[call-arg]  # the retired keyword must be rejected
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             code, _, err = harness_cli()("harness", "check", ".", "--run-cqs")
         self.assertEqual(code, 2)
         self.assertIn("--run-cqs", err)
         props = {s.name: s for s in agent_tools.TOOL_SPECS}["factonio_bootstrap_verify"].parameters["properties"]
         self.assertIn("run_read_only_probes", props)
         self.assertNotIn("run_cqs", props)
-        with isolated_hermes_home(), mock.patch.object(agent_tools, "check_harness") as check:
+        with isolated_hermes_home(stores=True), mock.patch.object(agent_tools, "check_harness") as check:
             tools = _tools()
             for value in (True, False, None):
                 got = _call(tools, "factonio_bootstrap_verify", {"action": "check", "repo": ".", "run_cqs": value})
@@ -1657,7 +1657,7 @@ class TestTrailSchemaV4(unittest.TestCase):
         from factonio import trail
 
         trail.log_decision("start_workstream", workstream="ws-a", repo_slug="acme-api", phase="define",
-                           evidence={"mode": "bug"}, why="gateway flake", db_path=db)
+                           evidence={"mode": "bug"}, why="gateway flake", db_path=init_trail_store(db))
         trail.log_decision("note", workstream="ws-b", repo_slug="acme-api", phase="build", why="gateway retry",
                            result="blocked", db_path=db)
         trail.record_metric_snapshot({"cards_total": 2}, source="cli", workstream="ws-a", db_path=db)
@@ -1702,7 +1702,7 @@ class TestTrailSchemaV4(unittest.TestCase):
         from factonio import trail
 
         for version in ("1", "2", "3"):
-            with self.subTest(version=version), isolated_hermes_home() as home:
+            with self.subTest(version=version), isolated_hermes_home(stores=True) as home:
                 db = home / "trail.db"
                 self._seed(db)
                 if version == "2":
@@ -1736,8 +1736,8 @@ class TestTrailSchemaV4(unittest.TestCase):
     def test_v4_store_reads_read_only_then_migrates_to_v5_once(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home:
-            db = home / "trail.db"
+        with isolated_hermes_home(stores=True) as home:
+            db = init_trail_store(home / "trail.db")
             self._seed(db)
             _freeze_v4_store(db)
             before = (db.read_bytes(), self._schema(db))
@@ -1766,8 +1766,8 @@ class TestTrailSchemaV4(unittest.TestCase):
             real(conn)
             raise sqlite3.OperationalError("disk I/O error")
 
-        with isolated_hermes_home() as home:
-            db = home / "trail.db"
+        with isolated_hermes_home(stores=True) as home:
+            db = init_trail_store(home / "trail.db")
             self._seed(db)
             _freeze_pre_v4_store(db, "3")
             before = self._schema(db)
@@ -1784,7 +1784,7 @@ class TestRetiredTenantInputs(unittest.TestCase):
     """`tenant` / `--tenant` are retired on every Factonio-owned input surface: they fail closed, never alias."""
 
     def test_cli_rejects_tenant_flag(self):
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             run = _Cli()
             for argv in (("trail", "--tenant", "ws-a"), ("status", "--tenant", "ws-a"),
                          ("metrics", "--tenant", "ws-a"), ("trail", "--workstream", "ws-a", "--tenant", "ws-a")):
@@ -1799,7 +1799,7 @@ class TestRetiredTenantInputs(unittest.TestCase):
         from factonio import trail
 
         error = {"ok": False, "error": "tenant is no longer accepted: pass workstream."}
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             tools = _tools()
             for name, args in (("factonio_log_decision", {"decision": "note", "why": "w"}),
                                ("factonio_status", {}), ("factonio_evaluate_arena", {})):
@@ -1807,6 +1807,7 @@ class TestRetiredTenantInputs(unittest.TestCase):
                     with self.subTest(tool=name, legacy=legacy):
                         self.assertEqual(_call(tools, name, {**args, **legacy}), error)
             self.assertFalse((home / "plugin-data" / "factonio" / "trail.db").exists())
+            init_trail_store()  # a fresh install: Workstream start is the only creator of trail.db
             self.assertTrue(_call(tools, "factonio_log_decision", {"decision": "note", "why": "w",
                                                                    "workstream": "ws-a"})["ok"])
             self.assertEqual([r["workstream"] for r in trail.query_decisions()], ["ws-a"])
@@ -1814,7 +1815,7 @@ class TestRetiredTenantInputs(unittest.TestCase):
     def test_http_rejects_tenant_query_and_body_keys(self):
         from tests.test_trail import _api_client
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             client = _api_client("factonio_retired_tenant_api")
             for route in ("/cards", "/trail", "/trail/audit", "/metrics", "/metrics/history"):
                 for query in ("?tenant=ws-a", "?tenant=", "?workstream=ws-a&tenant=ws-a"):

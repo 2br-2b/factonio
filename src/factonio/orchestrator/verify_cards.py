@@ -112,7 +112,7 @@ def diff_card_body(
             f"{design_line}\n"
             f"## Local Target (unpublished; no pull request)\n"
             f"1. Confirm this command prints exactly `{sha}` (expected_head_sha). Any other value is a `reject` "
-            f"with finding `head_drift`; never verify a moving tip.\n"
+            f"with finding `head_drift`; never verify a moving tip.{EXACT_COMMIT_NOTE if local.get('exact_commit') else ''}\n"
             f"{shell_block(cmds['rev_parse'])}"
             f"{diff_step}"
             f"3. There is no pull / merge request: skip the forge diff, `factonio_change_gate` and remote CI. Do not push, create branches "
@@ -272,6 +272,10 @@ def blackbox_card_body(
     )
 
 
+EXACT_COMMIT_NOTE = (" This round verifies the recorded commit itself (the owner's resume): the branch may have moved "
+                     "or been deleted since, so never read the branch tip.")
+
+
 def local_verify_commands(repo_path: str, local: dict[str, str]) -> dict[str, str]:
     """Runnable shell commands for a local-branch target; every dynamic argument is ``shlex.quote``-d.
 
@@ -281,7 +285,9 @@ def local_verify_commands(repo_path: str, local: dict[str, str]) -> dict[str, st
     q = shlex.quote
     repo, branch, base, sha = q(str(repo_path)), local["branch"], local["base_branch"], local["head_sha"]
     return {
-        "rev_parse": f"git -C {repo} rev-parse {q(f'refs/heads/{branch}')}",
+        # The owner's resume verifies the recorded commit itself: its branch may have moved or been deleted since.
+        "rev_parse": (f"git -C {repo} rev-parse --verify {q(f'{sha}^{{commit}}')}" if local.get("exact_commit")
+                      else f"git -C {repo} rev-parse {q(f'refs/heads/{branch}')}"),
         "fetch_base": f"git -C {repo} fetch origin {q(base)}",
         "diff_remote": f"git -C {repo} diff {q(f'origin/{base}...{sha}')}",
         "diff_local": f"git -C {repo} diff {q(f'refs/heads/{base}...{sha}')}",

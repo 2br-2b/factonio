@@ -252,6 +252,8 @@ def gate_changes() -> dict[str, list[int]]:
 
 def seed_trail(names: list[str], count: int, rng: random.Random) -> None:
     from factonio.trail import log_decision
+    from factonio.trail.store import connect
+    connect(create=True).close()  # the store a Workstream start creates; Trail writers never create it
     previous = None
     changes = gate_changes()
     for i in range(count):

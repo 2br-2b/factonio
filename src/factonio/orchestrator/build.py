@@ -20,8 +20,11 @@ from ..harness import HARNESS_DIR_NAME, VERIFY_MD_NAME
 from ..foundation.store_kanban import (
     create_workstream_task,
     find_idempotent_task,
+    open_board,
+    preflight_card_creation,
     resolve_calling_session_id,
     resolve_kanban_db_path,
+    state_unknown_boundary,
 )
 from ..summaries import enqueue_best_effort
 from ..foundation.registries import resolve_repo_forge_id
@@ -234,7 +237,7 @@ def spawn_build_card(
         raise ValueError(f"Repository {repo_spec!r} is not registered with Factonio.")
     if seed_branch is not None:
         seed_branch = validate_seed_branch(repo, seed_branch, base_branch=base_branch, stack_parent_pr=stack_parent_pr)
-    with kanban_spawn_lock(resolve_kanban_db_path(board)):
+    with state_unknown_boundary(workstream), kanban_spawn_lock(resolve_kanban_db_path(board)):
         return spawn_build_locked(
             repo, workstream, unit_title, unit_body, parents=parents, session_id=session_id, board=board,
             idempotency_key=idempotency_key, base_branch=base_branch, stack_parent_pr=stack_parent_pr,
@@ -262,10 +265,9 @@ def spawn_build_locked(
     seed_branch: Optional[str] = None,
 ) -> dict[str, Any]:
     """`spawn_build_card` after input validation, holding `kanban_spawn_lock`."""
-    from hermes_cli.kanban_db_connect import connect_closing
-
     from ..repos import ensure_worktrees_excluded
 
+    preflight_card_creation(workstream, board)  # paused or unknown state: refused before any guard or branch
     overrides, replay, ledger_section = spawn_build_guards(workstream, board, repo, clean_unit, allow_overflow,
                                                            allow_closed, idempotency_key)
     slug = str(repo["slug"])
@@ -337,7 +339,7 @@ def spawn_build_locked(
 
     card_title = f"[build] {_LEADING_BUILD_TAGS_RE.sub('', unit_title.strip())}"[:120]
     effective_session_id = resolve_calling_session_id(session_id)
-    with connect_closing(board=board) as conn:
+    with open_board(board) as conn:
         task_id = create_workstream_task(
             conn,
             title=card_title,

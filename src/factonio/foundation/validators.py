@@ -65,6 +65,7 @@ _GITHUB_URL_RE = re.compile(
 )
 OWNER_REPO_RE = re.compile(r"\A([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\Z")
 _OWNER_REPO_SPEC_RE = re.compile(r"\A([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?\Z")
+_DECISION_ID_RE = re.compile(r"d_[0-9a-f]{12}")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
 RunGit = Callable[..., Any]  # (args, *, cwd) -> CompletedProcess
@@ -461,6 +462,13 @@ def validate_unit_slug(value: Any, field: str = "unit") -> str:
 
 
 IDEMPOTENCY_KEY_MAX_LEN = 128
+
+
+def validate_decision_id(value: Any, field: str = "decision_id") -> str:
+    """A Decision Trail row id (``d_`` and 12 lowercase hex digits), returned unchanged."""
+    if not isinstance(value, str) or _DECISION_ID_RE.fullmatch(value) is None:
+        raise ValueError(f"{field} must be a decision id (d_ and 12 lowercase hex digits)")
+    return value
 
 
 def validate_idempotency_key(value: Any, field: str = "idempotency_key") -> str:

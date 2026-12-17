@@ -518,6 +518,13 @@ def lifecycle_unit(unit: Mapping[str, Any], facts: WorkstreamFacts) -> Mapping[s
     return unit
 
 
+def settled_cards(units: Sequence[Mapping[str, Any]], snapshots: Any) -> set[int]:
+    """``id()`` of every card of a Unit whose Change is settled by its resolved lifecycle (`change_lifecycle`): the
+    Trail fold, or merged on the forge outside Factonio. A Trail-merged Unit that `lifecycle_unit` serves non-merged
+    for lack of a servable Change stays settled here: that downgrade only withholds the merged claim."""
+    return {id(c) for u in units if change_lifecycle(u, snapshots) == "merged" for c in u["cards"]}
+
+
 # --- served unit truth: Merge Gate state, word and activity (`UnitSummaryV2` / `UnitDetailV2`) ----------------
 
 MERGE_STATE_LABELS: dict[str, str] = dict(taxonomy.MERGE_STATES)

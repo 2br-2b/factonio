@@ -76,7 +76,7 @@ class TestPublishPolicyConfig(unittest.TestCase):
     def test_resolution_precedence(self):
         from factonio.config.config import resolve_publish_policy, save_settings
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self.assertEqual(resolve_publish_policy(), "ask")
             save_settings({"default_publish_policy": "auto"})
             self.assertEqual(resolve_publish_policy(), "auto")
@@ -95,7 +95,7 @@ class TestPublishPolicyConfig(unittest.TestCase):
     def test_invalid_values_raise(self):
         from factonio.config.config import resolve_publish_policy, save_settings
 
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             for kwargs in ({"override": "always"}, {"override": ""}, {"repo": {"publish_policy": "never"}},
                            {"repo": {"publish_policy": 1}}):
                 with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
@@ -108,7 +108,7 @@ class TestPublishPolicyConfig(unittest.TestCase):
     def test_explicit_null_or_empty_fails_closed_but_missing_key_inherits(self):
         from factonio.config.config import list_repos, resolve_publish_policy, save_settings
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             for bad in (None, "", "  "):
                 with self.subTest(repo_value=bad), self.assertRaises(ValueError):
                     resolve_publish_policy(repo={"slug": "x", "publish_policy": bad})
@@ -150,7 +150,7 @@ class TestRepoPublishPolicy(unittest.TestCase):
     def test_add_defaults_explicit_and_readd_preserves(self):
         from factonio.config.config import save_settings
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             self.assertEqual(_register_stub(home)["repo"]["publish_policy"], "ask")
             self.assertEqual(_register_stub(home, publish_policy="auto")["repo"]["publish_policy"], "auto")
             save_settings({"default_publish_policy": "ask"})
@@ -163,7 +163,7 @@ class TestRepoPublishPolicy(unittest.TestCase):
     def test_add_invalid_publish_policy_has_no_side_effects(self):
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             local = home / "dev" / "sample"
             with mock.patch("factonio.repos._run_gh") as gh, self.assertRaises(ValueError):
                 add_repo("acme/sample", local_path=str(local), publish_policy="always")
@@ -175,14 +175,14 @@ class TestRepoPublishPolicy(unittest.TestCase):
         from factonio.config.config import list_repos, save_settings
 
         for bad in (None, ""):
-            with self.subTest(config_yaml=bad), isolated_hermes_home() as home:
+            with self.subTest(config_yaml=bad), isolated_hermes_home(stores=True) as home:
                 save_settings({"default_publish_policy": bad})
                 with self.assertRaises(ValueError):
                     _register_stub(home)
                 self.assertFalse((home / "plugin-data" / "factonio" / "repos.json").exists())
                 self.assertEqual(_register_stub(home, publish_policy="ask")["repo"]["publish_policy"], "ask")
 
-            with self.subTest(repos_json=bad), isolated_hermes_home() as home:
+            with self.subTest(repos_json=bad), isolated_hermes_home(stores=True) as home:
                 _register_stub(home, publish_policy="ask")
                 repos = list_repos()
                 repos["acme-sample"]["publish_policy"] = bad
@@ -193,7 +193,7 @@ class TestRepoPublishPolicy(unittest.TestCase):
                 self.assertEqual(_store(home), before)
                 self.assertEqual(_register_stub(home, publish_policy="auto")["repo"]["publish_policy"], "auto")
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register_stub(home, publish_policy="ask")
             repos = list_repos()
             repos["acme-sample"].pop("publish_policy")
@@ -203,7 +203,7 @@ class TestRepoPublishPolicy(unittest.TestCase):
     def test_add_explicit_null_publish_policy_fails_closed(self):
         from factonio.repos import add_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             local = home / "dev" / "sample"
             (local / ".git").mkdir(parents=True)
             with mock.patch("factonio.repos._run_gh") as gh, self.assertRaises(ValueError):
@@ -222,7 +222,7 @@ class TestRepoPublishPolicy(unittest.TestCase):
     def test_update_publish_policy(self):
         from factonio.repos import update_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register_stub(home, merge_policy="ask")
             res = update_repo("acme/sample", publish_policy="ASK")
             self.assertEqual(res["updated_fields"], ["publish_policy"])
@@ -256,7 +256,7 @@ class TestPublishPr(unittest.TestCase):
         return res, git_calls
 
     def test_publishes_exact_sha_with_body_file_and_live_readback(self):
-        with isolated_hermes_home(), _git_env():
+        with isolated_hermes_home(stores=True), _git_env():
             fx = PublishFixture(Path(os.environ["HERMES_HOME"]))
             gh = PublishGh(head=fx.sha)
             res, git_calls = self._publish(fx, gh, title="Add x\nsecond line", expected_head_sha=fx.sha.upper())
@@ -303,7 +303,7 @@ class TestPublishPr(unittest.TestCase):
             )
 
     def test_draft_body_file_and_explicit_base(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home, verified_base="release")
             _git(fx.local, "branch", "release", fx.base_sha)
             body = fx.local / "docs" / "briefing.md"
@@ -321,7 +321,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertTrue(body.exists())
 
     def test_refusals_never_push_or_call_gh(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             _commit(fx.local, {"y.txt": "y\n"}, "main moved")
             nocheckout = home / "dev" / "nocheckout"
@@ -381,7 +381,7 @@ class TestPublishPr(unittest.TestCase):
 
         bad_refs = ("main~1", "main^1", "a@{b}", "@{-1}", "a:b", "main.", "/main", "main/", "main.lock",
                     "HEAD", "@", "a\\b", "a?b", "a*b", "a[b")
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             # Give @{-1} a real referent so only ref-format validation can catch it.
             _git(fx.local, "checkout", "-q", "feat/x")
@@ -418,7 +418,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertEqual({r["result"] for r in rows}, {"refused"})
 
     def test_unencodable_strings_and_non_bool_draft_refused_before_push(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             cases = {
                 "body": {"body": "bad \ud800 body"},
@@ -458,7 +458,7 @@ class TestPublishPr(unittest.TestCase):
         self.assertIsNone(fx.origin_ref("feat/x"))
 
     def test_space_named_remote_cannot_smuggle_unconfigured_path_remote(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             evil = fx.local / "evil.git"
             _git(fx.local, "init", "-q", "--bare", str(evil))
@@ -472,7 +472,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertEqual([r["result"] for r in _publish_rows()], ["refused"])
 
     def test_nul_in_title_body_and_body_file_content_refused_before_push(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             (fx.local / "nul.md").write_bytes(b"Summary\x00hidden payload\n")
             cases = {
@@ -497,7 +497,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertEqual({r["result"] for r in rows}, {"refused"})
 
     def test_bad_trail_context_is_refused_and_still_audited(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             cases = {
                 "workstream surrogate": {"workstream": "ten\ud800"},
@@ -529,7 +529,7 @@ class TestPublishPr(unittest.TestCase):
                 self.assertTrue(r["actor"])
 
     def test_unexpected_body_write_error_after_push_is_audited(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             gh = PublishGh(head=fx.sha)
             made: list[str] = []
@@ -552,7 +552,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertEqual([r["result"] for r in _publish_rows()], ["error"])
 
     def test_drift_after_verification_is_refused(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             _git(fx.local, "checkout", "-q", "feat/x")
             moved = _commit(fx.local, {"z.txt": "z\n"}, "unverified")
@@ -565,7 +565,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertEqual(gh.calls, [])
 
     def test_push_failure_is_error_without_gh(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             _git(fx.local, "remote", "set-url", "origin", str(home / "missing-origin.git"))
             gh = PublishGh(head=fx.sha)
@@ -579,7 +579,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertEqual(_publish_rows()[0]["result"], "error")
 
     def test_create_failure_cleans_body_file(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             gh = PublishGh(head=fx.sha, create_rc=1)
             res, _ = self._publish(fx, gh)
@@ -591,7 +591,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertEqual(_publish_rows()[0]["result"], "error")
 
     def test_readback_failure_or_mismatch_is_not_published(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             for name, gh in {
                 "view fails": PublishGh(head=fx.sha, view_rc=1),
@@ -606,7 +606,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertEqual({r["result"] for r in _publish_rows()}, {"error"})
 
     def test_unverified_or_rebased_target_is_refused_before_push(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home, verified_base=None)
             for name, verdict in (("never verified", None), ("rejected", "reject")):
                 with self.subTest(name):
@@ -622,7 +622,7 @@ class TestPublishPr(unittest.TestCase):
             fx.verify("main")
             res, _ = self._publish(fx, PublishGh(head=fx.sha))
             self.assertIn("rejected or were inconclusive", res["error"])  # the reject still blocks this SHA
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home, verified_base="develop")
             for kw in ({}, {"base_branch": "main"}):
                 with self.subTest(base=kw):
@@ -633,7 +633,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertEqual({r["evidence"]["gate"]["check"] for r in _publish_rows()}, {"local_verification"})
 
     def test_barrier_tainted_title_or_body_is_refused_before_push(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             (fx.local / "leak.md").write_text("Covers hold-out scenario 02\n", encoding="utf-8")
             for name, kw in (("title", {"title": "Fix holdout/s1.md"}), ("body", {"body": "see HOLDOUT notes"}),
@@ -646,7 +646,7 @@ class TestPublishPr(unittest.TestCase):
             self.assertNotIn("hold", json.dumps(_publish_rows()).lower())
 
     def test_body_file_is_confined_to_regular_files_inside_the_checkout(self):
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             outside = home / "secret.md"
             outside.write_text("token=abc\n", encoding="utf-8")
@@ -682,7 +682,7 @@ class TestPublishPr(unittest.TestCase):
     def test_publish_rows_audit_cleanly_and_close_escalations(self):
         from factonio import trail
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             trail.log_decision(
                 "verify_local", workstream="t-pub", card_id="t_card", phase="verify", why="awaiting publish approval",
@@ -730,7 +730,7 @@ class TestPublishToolAndCli(unittest.TestCase):
         args = {"repo": "acme/sample", "branch": "feat/x", "expected_head_sha": "a" * 40, "title": "T", "body": "B",
                 "draft": True, "card_id": "t_card"}
         with mock.patch("factonio.entrypoints.agent_tools.publish_pr", return_value={"ok": True, "published": True}) as pub, \
-                isolated_hermes_home(), mock.patch.dict(os.environ, {"HERMES_TENANT": "ten"}):
+                isolated_hermes_home(stores=True), mock.patch.dict(os.environ, {"HERMES_TENANT": "ten"}):
             res = json.loads(handler(args))
             with mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_worker"}):
                 refused = json.loads(handler(args))
@@ -764,7 +764,7 @@ class TestPublishToolAndCli(unittest.TestCase):
             "missing sha": ({k: v for k, v in good.items() if k != "expected_head_sha"}, "expected_head_sha"),
             "missing title": ({k: v for k, v in good.items() if k != "title"}, "title"),
         }
-        with isolated_hermes_home(), mock.patch("factonio.repos._run_gh") as gh, \
+        with isolated_hermes_home(stores=True), mock.patch("factonio.repos._run_gh") as gh, \
                 mock.patch("factonio.repos._run_git") as git:
             for name, (args, needle) in cases.items():
                 with self.subTest(case=name):
@@ -778,13 +778,13 @@ class TestPublishToolAndCli(unittest.TestCase):
             self.assertEqual(len(rows), len(cases))
             self.assertEqual({r["result"] for r in rows}, {"refused"})
 
-        with mock.patch("factonio.entrypoints.agent_tools.publish_pr", return_value={"ok": False}) as pub, isolated_hermes_home():
+        with mock.patch("factonio.entrypoints.agent_tools.publish_pr", return_value={"ok": False}) as pub, isolated_hermes_home(stores=True):
             handler(dict(good))
         kw = pub.call_args.kwargs
         self.assertEqual((kw["base_branch"], kw["remote"]), (None, "origin"))
 
     def test_cli_add_update_list_show_publish_policy(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             local = home / "dev" / "sample"
             (local / ".git").mkdir(parents=True)
             with mock.patch("factonio.repos.inspect_github_repo", return_value={
@@ -824,7 +824,7 @@ class TestPublishToolAndCli(unittest.TestCase):
 
         stub_remote = {"repo": "acme/sample", "url": "https://github.com/acme/sample", "default_branch": "main",
                        "required_checks": [], "has_required_checks": False}
-        with isolated_hermes_home() as home, mock.patch("factonio.repos.inspect_github_repo", return_value=stub_remote):
+        with isolated_hermes_home(stores=True) as home, mock.patch("factonio.repos.inspect_github_repo", return_value=stub_remote):
             local = home / "dev" / "sample"
             (local / ".git").mkdir(parents=True)
             args = {"repo": "acme/sample", "local_path": str(local), "clone": False}
@@ -849,7 +849,7 @@ class TestPublishToolAndCli(unittest.TestCase):
     def test_publish_tool_refuses_non_bool_draft_and_surrogates(self):
         from factonio.entrypoints.agent_tools import register_tools
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             ctx = _FakeCtx()
             register_tools(ctx)
@@ -879,7 +879,7 @@ class TestPublishToolAndCli(unittest.TestCase):
     def test_publish_tool_and_cli_refuse_nul_bodies_and_titles(self):
         from factonio.entrypoints.agent_tools import register_tools
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             (fx.local / "nul.md").write_bytes(b"Summary\x00hidden payload\n")
             ctx = _FakeCtx()
@@ -927,7 +927,7 @@ class TestPublishToolAndCli(unittest.TestCase):
         stub_remote = {"repo": "acme/sample", "url": "https://github.com/acme/sample", "default_branch": "main",
                        "required_checks": [], "has_required_checks": False}
         for bad in (None, ""):
-            with self.subTest(config_yaml=bad), isolated_hermes_home() as home, \
+            with self.subTest(config_yaml=bad), isolated_hermes_home(stores=True) as home, \
                     mock.patch("factonio.repos.inspect_github_repo", return_value=stub_remote):
                 local = home / "dev" / "sample"
                 (local / ".git").mkdir(parents=True)
@@ -940,7 +940,7 @@ class TestPublishToolAndCli(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("default_publish_policy", err)
 
-            with self.subTest(repos_json=bad), isolated_hermes_home() as home, \
+            with self.subTest(repos_json=bad), isolated_hermes_home(stores=True) as home, \
                     mock.patch("factonio.repos.inspect_github_repo", return_value=stub_remote):
                 local = home / "dev" / "sample"
                 (local / ".git").mkdir(parents=True)
@@ -970,7 +970,7 @@ class TestPublishToolAndCli(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("not allowed with", err)
 
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             fx = PublishFixture(home)
             with mock.patch("factonio.repos._run_gh", PublishGh(head=fx.sha)):
                 code, out, err = _run_cli("publish-change", "acme/sample", "feat/x", "--expected-head-sha", fx.base_sha,
@@ -1011,7 +1011,7 @@ class TestCompletionContract(unittest.TestCase):
         from factonio.orchestrator import _completion_contract_for_repo
 
         base = {"repo": "acme/svc", "slug": "acme-svc"}
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             for extra in ({"has_required_checks": True}, {"ci_contract": "github"},
                           {"ci_contract": "auto", "has_required_checks": True}):
                 with self.subTest(**extra):
@@ -1026,7 +1026,7 @@ class TestCompletionContract(unittest.TestCase):
         from factonio.orchestrator import _completion_contract_for_repo
 
         legacy = {"repo": "acme/svc", "slug": "acme-svc", "ci_contract": "github"}
-        with isolated_hermes_home():
+        with isolated_hermes_home(stores=True):
             self.assertEqual(_completion_contract_for_repo(legacy), "local-only")
             save_settings({"default_publish_policy": "auto"})
             self.assertEqual(_completion_contract_for_repo(legacy), "acme/svc")
@@ -1050,7 +1050,7 @@ class TestLocalOnlyImplementation(unittest.TestCase):
     def test_start_workstream_direct_paths_under_ask(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, publish_policy="ask")
             _set_repo_field("acme-svc", ci_contract="github", has_required_checks=True)
             for kwargs in ({"mode": "bug", "skip_define": True}, {"mode": "quick"}):
@@ -1068,7 +1068,7 @@ class TestLocalOnlyImplementation(unittest.TestCase):
     def test_start_workstream_auto_unchanged(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, publish_policy="auto")
             _set_repo_field("acme-svc", ci_contract="github")
             res = start_workstream("acme/svc", "Fix the widget", mode="quick")
@@ -1084,7 +1084,7 @@ class TestLocalOnlyImplementation(unittest.TestCase):
     def test_invalid_policy_fails_closed_before_any_card(self):
         from factonio.orchestrator import spawn_build_card, start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             _set_repo_field("acme-svc", publish_policy="sometimes")
             with self.assertRaisesRegex(ValueError, "publish_policy"):
@@ -1096,7 +1096,7 @@ class TestLocalOnlyImplementation(unittest.TestCase):
     def test_spawn_build_card_ask_auto_and_stacked(self):
         from factonio.orchestrator import spawn_build_card
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, publish_policy="ask")
             _set_repo_field("acme-svc", has_required_checks=True)
             res = spawn_build_card("acme/svc", "t-ask", "Unit 1", "Do the thing")
@@ -1125,7 +1125,7 @@ class TestLocalOnlyImplementation(unittest.TestCase):
         from factonio.repos import add_repo
         from tests._harness_fixtures import _make_repo
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, publish_policy="auto")
             for spec, name, kw in (("https://gitlab.com/grp/sub/app", "glsaas", {}),
                                    ("https://gitlab.internal:8443/grp/sub/self", "glself", {"forge": "gitlab"})):
@@ -1196,7 +1196,7 @@ class TestLocalVerifyTargetValidation(unittest.TestCase):
             ({"pr_number": True}, "pr_number"),
             ({"pr_number": "x"}, "pr_number"),
         ]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             for kwargs, pattern in bad_cases:
                 with self.subTest(kwargs=kwargs):
@@ -1208,7 +1208,7 @@ class TestLocalVerifyTargetValidation(unittest.TestCase):
             self.assertEqual(_trail_rows("spawn_verify"), [])
 
     def test_tool_passes_raw_inputs_and_schema(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             tool = _tools()["factonio_spawn_verify"]
             params = tool["schema"]["parameters"]
@@ -1239,7 +1239,7 @@ class TestLocalVerifyCards(unittest.TestCase):
         from factonio.harness import bootstrap_verify_harness
         from factonio.orchestrator import holdout_dir_path, spawn_verification_pair
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _register(home, git_repo=True)
             bootstrap_verify_harness("acme/svc")
             res = spawn_verification_pair(
@@ -1296,7 +1296,7 @@ class TestLocalVerifyCards(unittest.TestCase):
     def test_pr_target_unchanged(self):
         from factonio.orchestrator import spawn_verification_pair
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             res = spawn_verification_pair("acme/svc", "t-pr", 5, head_sha=SHA)
             self.assertEqual((res["target_mode"], res["pr_number"], res["branch"], res["base_branch"]), ("pr", 5, None, None))
@@ -1309,7 +1309,7 @@ class TestLocalVerifyCards(unittest.TestCase):
         from factonio.harness import bootstrap_verify_harness
         from factonio.orchestrator import holdout_dir_path, spawn_verification_pair
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             repo = _register(home, git_repo=True)
             bootstrap_verify_harness("acme/svc")
             with self.assertRaisesRegex(ValueError, "single vendor family"):
@@ -1352,7 +1352,7 @@ class TestLocalVerifyCards(unittest.TestCase):
         from factonio.repos import add_repo
 
         fences = _re.compile(r"^```sh\n(.*?)\n```$", _re.MULTILINE | _re.DOTALL)
-        with isolated_hermes_home() as home, _git_env():
+        with isolated_hermes_home(stores=True) as home, _git_env():
             root = home / "dir with spaces" / "it's $HOME;x"
             repo = root / "svc repo"
             repo.mkdir(parents=True)
@@ -1465,7 +1465,7 @@ class TestLocalTargetMetrics(unittest.TestCase):
         from factonio.metrics import thread_cards
         from factonio.orchestrator import evaluate_verification_panel, spawn_verification_pair, workstream_status
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             pr_panel = spawn_verification_pair("acme/svc", "t-lp", 9, rigor="high", panel_models=TWO_VENDORS)
             loc = spawn_verification_pair(
@@ -1569,7 +1569,7 @@ class TestLocalTargetMetrics(unittest.TestCase):
         from factonio.metrics import load_panel_lanes, thread_cards
         from factonio.orchestrator import evaluate_verification_panel, spawn_verification_pair
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home)
             loc = spawn_verification_pair(
                 "acme/svc", "t-sh2", branch="feat/x", head_sha=SHA, rigor="high", panel_models=TWO_VENDORS,
@@ -1640,7 +1640,7 @@ class TestLocalTargetMetrics(unittest.TestCase):
     def test_structured_local_handoff_beats_issue_ref_in_body(self):
         from factonio.orchestrator import start_workstream
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, publish_policy="ask")
             res = start_workstream("acme/svc", "Fix widget", mode="quick", issue_number=42)
             self.assertIn("- GitHub Issue: acme/svc#42", _get_task(res["task_id"]).body)
@@ -1649,7 +1649,7 @@ class TestLocalTargetMetrics(unittest.TestCase):
     def test_structured_local_handoff_beats_stack_parent_pr_in_body(self):
         from factonio.orchestrator import spawn_build_card
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, publish_policy="ask")
             res = spawn_build_card("acme/svc", "t-stk", "Unit 2", "Next", base_branch="feat/u1",
                                             stack_parent_pr=12)
@@ -1675,7 +1675,7 @@ class TestLocalTargetMetrics(unittest.TestCase):
         self.assertEqual((pr, local["branch"]), (None, "feat/x"))
 
     def test_status_json_after_subcommand(self):
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, publish_policy="ask")
             run = _cli()
             for argv in (("status", "--workstream", "t-js", "--json"), ("--json", "status", "--workstream", "t-js")):
@@ -1692,7 +1692,7 @@ class TestLocalTargetMetrics(unittest.TestCase):
         from factonio.metrics import thread_cards
         from factonio.orchestrator import spawn_build_card, workstream_status
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             _register(home, publish_policy="ask")
             impl = spawn_build_card("acme/svc", "t-hand", "Unit", "Do it")
             _complete(impl["task_id"], None, branch="factonio/t_1", base_branch="main", head_sha=SHA,
@@ -1736,7 +1736,7 @@ class TestPublishPromotionAndGateKick(unittest.TestCase):
         bad = [{"result": "refused"}, {"change_id": "42"}, {"change_id": True}, {"change_id": 0}, {"change_id": 4.2},
                {"head_sha": fx.OTHER_SHA}, {"head_sha": "a" * 12}, {"repo": "acme/web"}, {"repo": "../x"},
                {"branch": "feat/other"}, {"base_branch": "dev"}]
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             fx._register(home)
             fx._insert_verified_local_unit(home / "kanban.db")
             mod = fx._load_plugin_api("factonio_publish_promote_matrix")
@@ -1805,7 +1805,7 @@ class TestPublishPromotionAndGateKick(unittest.TestCase):
 
         new = "e" * 40
         # Newest head published by a workstream-less row (the older publish superseded): old round stays local.
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             fx._register(home)
             fx._insert_verified_local_unit(home / "kanban.db")
             self._insert_round(home / "kanban.db", "r2", new, fx.BRANCH, 100)
@@ -1822,7 +1822,7 @@ class TestPublishPromotionAndGateKick(unittest.TestCase):
             self.assertIsNone(badge)
             self.assertEqual(units, [(f"pr:{fx.REPO}#{fx.CHANGE_ID}", "Passed"), (f"local:{fx.BRANCH}", "Passed")])
         # Reverse direction: the older head was published; the newer verified head still asks to publish.
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             fx._register(home)
             fx._insert_verified_local_unit(home / "kanban.db")
             self._insert_round(home / "kanban.db", "r2", new, fx.BRANCH, 100)
@@ -1833,7 +1833,7 @@ class TestPublishPromotionAndGateKick(unittest.TestCase):
             self.assertEqual((badge, units), ("Ready to publish", [
                 (f"local:{fx.BRANCH}", "Ready to publish"), (f"pr:{fx.REPO}#{fx.CHANGE_ID}", "Passed")]))
         # Independent branches: publishing the newer branch never suppresses the older one.
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             fx._register(home)
             fx._insert_verified_local_unit(home / "kanban.db")
             self._insert_round(home / "kanban.db", "r2", new, "feat/other", 100)
@@ -1846,7 +1846,7 @@ class TestPublishPromotionAndGateKick(unittest.TestCase):
     def test_publish_route_kicks_gate_refresh_and_keeps_the_response(self):
         from tests import test_publish_promote_and_trail_path_scrub as fx
 
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(stores=True) as home:
             fx._register(home)
             mod = fx._load_plugin_api("factonio_publish_route_kick")
             client = fx._client(mod)

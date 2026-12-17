@@ -233,7 +233,8 @@ class TestImportGraph(unittest.TestCase):
             "foundation.vocabulary": set(),
             "foundation.git_cli": set(),
             "foundation.validators": {"foundation.vocabulary"},
-            "foundation.store_kanban": {"foundation.vocabulary"},
+            "foundation.kanban_subscribe": set(),
+            "foundation.store_kanban": {"foundation.kanban_subscribe", "foundation.vocabulary"},
             "foundation.journey_contract": set(),
             "foundation.ports": {"foundation.journey_contract"},
             "foundation.registries": {"foundation.journey_contract", "foundation.ports", "foundation.validators",
@@ -603,6 +604,65 @@ class TestHermesCoreHygiene(unittest.TestCase):
     def test_scanner_passes_public_apis_internal_privates_and_other_tables(self):
         for snippet in _HERMES_HYGIENE_CLEAN:
             self.assertEqual(_scan_hermes_core_hygiene(snippet), [], snippet)
+
+
+# One Card creation point (#476): only `store_kanban.create_workstream_task` reaches Hermes `kanban_db.create_task`
+# (attribute, import, alias or a ``getattr`` string), so its spawn-lock and pause checks cannot be bypassed, and only
+# `config.kanban_spawn_lock` marks a board's spawn lock as held.
+CARD_CREATION_OWNERS: dict[str, frozenset[str]] = {
+    "create_task": frozenset({"foundation.store_kanban"}),
+    "mark_spawn_lock_held": frozenset({"foundation.store_kanban", "config.config"}),
+}
+
+
+def _uses(source: str, name: str) -> list[int]:
+    return sorted({getattr(node, "lineno", 0) for node in ast.walk(ast.parse(source))
+                   if (isinstance(node, ast.Attribute) and node.attr == name)
+                   or (isinstance(node, ast.Name) and node.id == name)
+                   or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name)
+                   or (isinstance(node, ast.alias) and node.name.rpartition(".")[2] == name)
+                   or (isinstance(node, ast.Constant) and node.value == name)})
+
+
+# The pause state is read in one place (#476): only the gate's module and the owner actions read the Trail's pause rows,
+# only these modules reach the gate's state read (Card creation, owner pause / resume, status), and no hook
+# `register()` installs is a pause callback, so nothing on a tick, claim or completion reads or acts on it.
+PAUSE_STATE_READERS: dict[str, frozenset[str]] = {
+    "trail.pause": frozenset({"orchestrator.pause", "orchestrator.pause_actions", "orchestrator.pause_owner",
+                              "orchestrator.pause_resume"}),
+    "orchestrator.pause": frozenset({"", "orchestrator.pause_actions", "orchestrator.pause_resume", "orchestrator.panel",
+                                     "orchestrator.start", "orchestrator.verify"}),
+}
+
+
+class TestOneCardCreationPoint(unittest.TestCase):
+    def test_only_the_gate_and_the_owner_actions_read_the_pause_state(self):
+        for reader, allowed in PAUSE_STATE_READERS.items():
+            importers = {m for m, scan in SCANS.items() if reader in scan.top | scan.lazy}
+            self.assertEqual(sorted(importers - allowed), [], reader)
+            self.assertTrue(importers, reader)
+
+    def test_no_registered_hook_is_a_pause_callback(self):
+        calls = [n for n in ast.walk(ast.parse(_source(""))) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Attribute) and n.func.attr == "register_hook" and len(n.args) == 2]
+        callbacks = [ast.unparse(call.args[1]) for call in calls]
+        self.assertTrue(callbacks)
+        self.assertEqual([c for c in callbacks if "pause" in c], [])
+        self.assertNotIn("kanban_task_claimed", (ROOT / "plugin.yaml").read_text(encoding="utf-8"))
+
+    def test_only_store_kanban_calls_hermes_create_task(self):
+        for name, owners in CARD_CREATION_OWNERS.items():
+            found = {m or "__init__": lines for m in MODULES if m not in owners and (lines := _uses(_source(m), name))}
+            self.assertEqual(found, {}, name)
+            self.assertTrue(all(_uses(_source(m), name) for m in owners), name)
+
+    def test_scanner_flags_every_spelling(self):
+        for snippet in ("from hermes_cli import kanban_db\nkanban_db.create_task(c, title='x')",
+                        "import hermes_cli.kanban_db as kb\nkb.create_task", "from hermes_cli.kanban_db import create_task",
+                        "from hermes_cli.kanban_db import create_task as make", "getattr(kb, 'create_task')(c)"):
+            self.assertTrue(_uses(snippet, "create_task"), snippet)
+        for snippet in ("create_workstream_task(conn, workstream='w')", "doc = 'calls create_task once'"):
+            self.assertEqual(_uses(snippet, "create_task"), [], snippet)
 
 
 # Strict 5-layer DAG (spec "Shape A"): a module may import only from its own layer or below.
@@ -1294,7 +1354,9 @@ TEST_SUITE_DOMAIN: dict[str, str] = {
               "status_watchdog_finding"),
     **_domain("orchestrator", "define_executable_tests", "define_use_cases", "journey_receipts", "mechanical_verify_gate",
               "orchestrator_and_repos", "orchestrator_facade", "orchestrator_unit_guards", "verify_panel",
-              "workstream_modes", "workstream_done", "findings_ledger", "verify_reports"),
+              "workstream_modes", "workstream_done", "workstream_pause", "workstream_pause_state", "workstream_pause_stores", "workstream_pause_gate",
+              "workstream_pause_resume",
+              "findings_ledger", "verify_reports"),
     **_domain("plugin", "plugin_registration"),
     **_domain("repo-tooling", "repo_integrity", "run_tests", "journey_dogfood", "owner_release_policy",
               "owner_release_workflows"),

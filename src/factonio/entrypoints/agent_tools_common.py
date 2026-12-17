@@ -14,8 +14,14 @@ def json_ok(payload: dict[str, Any]) -> str:
     return json.dumps(payload, default=str)
 
 
+def refusal_fields(exc: Any) -> dict[str, Any]:
+    """``workstream`` and ``blocked_by`` of a structured refusal (``state_unknown``), else nothing."""
+    blocked_by = getattr(exc, "blocked_by", None)
+    return {"workstream": getattr(exc, "workstream", None), "blocked_by": blocked_by} if blocked_by else {}
+
+
 def json_err(exc: Exception) -> str:
-    return json.dumps({"ok": False, "error": str(exc)})
+    return json.dumps({"ok": False, **refusal_fields(exc), "error": str(exc)})
 
 
 def strict_int(value: Any, name: str, *, default: Optional[int] = None, minimum: int = 1) -> Optional[int]:

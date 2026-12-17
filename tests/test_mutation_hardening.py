@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from typing import Any, Optional
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -18,7 +18,7 @@ if str(PLUGIN_ROOT / "src") not in sys.path:
 # Port, cold-read fast-path, specialist stamp and Unit Retry suites: the `mutation-core` manifest runs only this module, so it re-exports them.
 from tests.test_glossary_read_compat import TestUnitRetries as TestUnitRetries
 from tests.test_mutation_hardening_cold_read import TestColdReadFastPathHardening as TestColdReadFastPathHardening
-from tests.test_foundation_layer import TestReportAndFormalPorts as TestReportAndFormalPorts
+from tests.test_foundation_layer import TestNamedRowId as TestNamedRowId, TestReportAndFormalPorts as TestReportAndFormalPorts
 from tests.test_formal_backend_contracts import TestValidateFormalConfig as TestValidateFormalConfig
 from tests.test_report_parser_contracts import TestValidateReportConfig as TestValidateReportConfig, TestValidateReportParser as TestValidateReportParser
 from tests.test_specialist_reviewers import TestCardIdentity as TestCardIdentity
@@ -1250,7 +1250,7 @@ class TestLocalBranchStatusHardening(unittest.TestCase):
 
         with isolated_hermes_home() as home:
             db = home / "kanban.db"
-            trail = home / "trail.db"
+            trail = init_trail_store(home / "trail.db")
             body = _local_body()
             _make_board(db, [{"id": "d1", "skills": DIFF, "body": _panel_body("vp_a", "openai") + body},
                              {"id": "b1", "skills": BB, "body": _panel_body("vp_a", "google") + body}],
@@ -1277,7 +1277,7 @@ class TestLocalBranchStatusHardening(unittest.TestCase):
             lanes = [{"workstream": None}, {"workstream": "ten"}]
             self.assertIsNone(expected_panel_lane_ids("vp_a", lanes, db_path=trail))
             log_decision("spawn_verify", workstream="ten", phase="verify", evidence={"panel_id": "vp_a", "panel_lanes": []},
-                         db_path=trail)
+                         db_path=init_trail_store(trail))
             self.assertIsNone(expected_panel_lane_ids("vp_a", lanes, db_path=trail))
             log_decision("spawn_verify", workstream="ten", phase="verify", db_path=trail, evidence={
                 "panel_id": "vp_a", "panel_lanes": [{"verify_diff_task_id": "d1", "verify_blackbox_task_id": "b1"}]})
@@ -1298,8 +1298,8 @@ def _mechanical_checks_row(trail: Path, *, diff_id: str = "d1", workstream: str 
     evidence = {"blackbox_mode": "mechanical_only", "verify_diff_task_id": diff_id,
                 "verify_blackbox_task_id": None, "blackbox_card_id": None, "branch": "feat", "base_branch": "main",
                 "head_sha": SHA, "mechanical_checks_receipt": dict(GOOD_RECEIPT), **over}
-    return str(log_decision(decision, workstream=workstream, phase="verify", evidence=evidence, db_path=trail,
-                            supersedes_id=supersedes_id)["id"])
+    return str(log_decision(decision, workstream=workstream, phase="verify", evidence=evidence,
+                            db_path=init_trail_store(trail), supersedes_id=supersedes_id)["id"])
 
 
 class TestMechanicalChecksReceiptHardening(unittest.TestCase):

@@ -15,7 +15,7 @@ import stat
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,8 +28,17 @@ try:
 except ImportError:  # non-POSIX: fall back to the in-process lock plus retry
     fcntl = None  # type: ignore[assignment]
 
-from ..config.config import PLUGIN_ID, get_root_hermes_home_path
-from ..foundation.vocabulary import contains_holdout_reference, trail_phase_filter_values
+from ..config.config import (
+    KANBAN_WORKSTREAM_COLUMN,
+    PLUGIN_ID,
+    StoreProblem,
+    get_root_hermes_home_path,
+    open_kanban_ro,
+    resolve_kanban_db_path,
+    sqlite_problem,
+    store_health,
+)
+from ..foundation.vocabulary import StateUnknown, contains_holdout_reference, trail_phase_filter_values
 
 SCHEMA_VERSION = "5"
 DEFAULT_LIMIT = 100
@@ -319,6 +328,36 @@ def _is_transient(exc: BaseException) -> bool:
     return "locked" in msg or "busy" in msg
 
 
+class TrailUnavailable(StateUnknown, sqlite3.OperationalError):
+    """``state_unknown`` from the Trail store itself: `trail.db` is missing, unreadable (read-only, or a lock that did
+    not clear) or corrupt. Still a ``sqlite3.OperationalError`` (never a ``ValueError``), so callers that map a Trail
+    failure (``503``, best effort) keep doing so."""
+
+
+def _store_failure(exc: BaseException) -> bool:
+    """A failure of the store, not of the request: I/O, locks, read-only, or a file that is not a database."""
+    return isinstance(exc, (OSError, sqlite3.OperationalError)) or type(exc) is sqlite3.DatabaseError
+
+
+store_problem = sqlite_problem  # what a store failure says about the SQLite file (one classifier)
+
+
+@contextmanager
+def store_errors(workstream: Optional[str] = None) -> Iterator[None]:
+    """Turn a store failure inside into `TrailUnavailable` naming `trail.db` and what is wrong with it: the one place
+    Trail store errors become ``state_unknown``. Request errors (``ValueError``, constraint violations) pass."""
+    try:
+        yield
+    except StateUnknown:
+        raise
+    except Exception as exc:
+        if not _store_failure(exc):
+            raise
+        name = resolve_db_path(None).name
+        detail = "" if isinstance(exc, StoreProblem) else f" ({exc})"
+        raise TrailUnavailable(f"the Decision Trail {name} is {store_problem(exc)}{detail}", workstream) from exc
+
+
 def _locked(what: str) -> sqlite3.OperationalError:
     # Phrased like SQLITE_BUSY so callers and `_is_transient` treat it as lock contention.
     return sqlite3.OperationalError(f"database is locked ({what})")
@@ -383,16 +422,17 @@ def busy_timeout_ms() -> int:
     return max(1, min(budget.busy_timeout_ms, remaining_ms))
 
 
-def with_retry(op: Callable[[], _T]) -> _T:
+def with_retry(op: Callable[[], _T], *, workstream: Optional[str] = None) -> _T:
     """Run ``op``, retrying transient lock contention with jittered exponential backoff.
 
     The single retry loop for an operation: ``op`` itself must not retry. Attempts are capped by
     `_RETRY_ATTEMPTS` and by a wall-clock deadline (the active budget, else `_DURABLE_DEADLINE_S`)
-    that also bounds every lock and busy wait inside ``op``.
+    that also bounds every lock and busy wait inside ``op``. A store failure left after the retries is
+    `TrailUnavailable` (``state_unknown`` for ``workstream``).
     """
     seams = facade()
     attempts = seams._RETRY_ATTEMPTS
-    with _deadline_scope(seams._DURABLE_DEADLINE_S, seams._BUSY_TIMEOUT_MS):
+    with store_errors(workstream), _deadline_scope(seams._DURABLE_DEADLINE_S, seams._BUSY_TIMEOUT_MS):
         delay = RETRY_BASE_DELAY
         for attempt in range(attempts):
             try:
@@ -520,14 +560,54 @@ def _initialized(conn: sqlite3.Connection) -> bool:
         return False  # e.g. no schema_meta table yet
 
 
-def open_store(path: Path) -> sqlite3.Connection:
-    """One read-write connection (WAL, busy timeout, FKs), initializing/migrating a fresh store."""
+_TRAIL_TABLES = ("schema_meta", "decisions")
+_DECISION_COLUMNS = ("id", "ts", "decision", "evidence_json")
+_VERSIONED_TABLES = (("metric_snapshots", 2), ("decision_idempotency", 5))
+
+
+def _schema_problem(conn: sqlite3.Connection) -> Optional[str]:
+    """The Decision Trail schema a store's own ``schema_version`` promises, beyond `_TRAIL_TABLES`: its versioned
+    tables and a Workstream column (``tenant`` before v4). An older, complete schema is healthy (writers
+    migrate it in place, `docs/compatibility.md`); an incomplete one is not."""
+    version = _schema_version(conn)  # 0 when unrecorded: the oldest stores, migrated in place like the rest
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    gaps = [f"no {table} table" for table, since in _VERSIONED_TABLES
+            if since <= version <= int(SCHEMA_VERSION) and table not in names]  # a newer store's schema is its own
+    if not {"workstream", "tenant"} & {str(r[1]) for r in conn.execute("PRAGMA table_info(decisions)")}:
+        gaps.append("table decisions has no workstream column")
+    return f"incomplete ({'; '.join(gaps)})" if gaps else None
+
+
+def trail_health(path: Path, *, write_probe: bool = True) -> Optional[str]:
+    """What is wrong with `trail.db` at ``path`` (`store_kanban.store_health`: missing, unreadable, read-only, locked,
+    corrupt, or without the complete current schema), ``None`` when it is healthy. Never creates or changes it."""
+    return store_health(path, tables=_TRAIL_TABLES, columns={"decisions": _DECISION_COLUMNS}, check=_schema_problem,
+                        busy_s=busy_timeout_ms() / 1000, write_probe=write_probe)
+
+
+def open_store(path: Path, *, create: bool = False) -> sqlite3.Connection:
+    """One read-write connection (WAL, busy timeout, FKs) to an existing `trail.db` with a complete schema
+    (`trail_health`; ``mode=rw``: never created or initialized, a complete older schema migrated in place; otherwise
+    ``FileNotFoundError`` or a `StoreProblem`). ``create=True`` (`bootstrap_store`, test fixtures) also creates and
+    initializes it."""
     busy_ms = busy_timeout_ms()
-    conn = sqlite3.connect(str(path), timeout=busy_ms / 1000)
+    if not create and not trail_db_exists(path):
+        raise FileNotFoundError(f"no such file: {path.name}")
+    target, uri = (str(path), False) if create else (f"{path.resolve().as_uri()}?mode=rw", True)
+    conn = sqlite3.connect(target, uri=uri, timeout=busy_ms / 1000)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={busy_ms}")
         conn.execute("PRAGMA foreign_keys=ON")
+        if not create:
+            problem = store_health(path, tables=_TRAIL_TABLES, columns={"decisions": _DECISION_COLUMNS},
+                                   check=_schema_problem, busy_s=busy_ms / 1000, write_probe=False)
+            if problem is not None:
+                raise StoreProblem(path.name, problem)
+            if _schema_version(conn) < int(SCHEMA_VERSION):
+                with _init_guard(path):
+                    _migrate(conn)  # a complete older schema, migrated in place; never an initialization
+            return conn
         if _initialized(conn):
             return conn
         with _init_guard(path):
@@ -540,15 +620,84 @@ def open_store(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def connect(db_path: Optional[Path] = None, *, retry: bool = True) -> sqlite3.Connection:
-    """Open (creating if needed) the trail store with WAL, busy timeout, and FK enforcement.
+def connect(db_path: Optional[Path] = None, *, retry: bool = True, create: bool = False) -> sqlite3.Connection:
+    """Open an existing trail store with WAL, busy timeout, and FK enforcement (`open_store`; ``create=True``:
+    creating it if needed). Only Workstream start creates `trail.db`, through `bootstrap_store`.
 
     Pass ``retry=False`` from inside an operation that already runs under `with_retry`.
     """
     seams = facade()
     path = Path(db_path) if db_path is not None else seams.trail_db_path()
+    if not create:
+        return with_retry(lambda: seams._open(path, create=False)) if retry else seams._open(path, create=False)
     path.parent.mkdir(parents=True, exist_ok=True)
-    return with_retry(lambda: seams._open(path)) if retry else seams._open(path)
+    return with_retry(lambda: seams._open(path, create=True)) if retry else seams._open(path, create=True)
+
+
+def require_board_history(conn: sqlite3.Connection, workstream: str) -> None:
+    """`TrailUnavailable` when ``workstream`` has no row on ``conn`` but Cards on the board (in any status): its
+    Trail history is lost, and a first row written now (a note) would make that unknown state read as known."""
+    col = workstream_column(conn, "decisions")
+    if conn.execute(f"SELECT 1 FROM decisions WHERE {col} = ? LIMIT 1", (workstream,)).fetchone() is not None:
+        return
+    board = open_kanban_ro(resolve_kanban_db_path(), strict=True)
+    if board is None:
+        return
+    with closing(board):
+        cards = board.execute(f"SELECT 1 FROM tasks WHERE {KANBAN_WORKSTREAM_COLUMN} = ? LIMIT 1", (workstream,))
+        if cards.fetchone() is not None:
+            raise TrailUnavailable(f"workstream {workstream!r} has Cards but no Decision Trail entries; a note cannot "
+                                   "stand in for its lost history", workstream)
+
+
+def _remove_store(path: Path, *, init_lock: bool = False) -> None:
+    for name in (path.name, f"{path.name}-wal", f"{path.name}-shm", f"{path.name}-journal",
+                 *((f"{path.name}.lock",) if init_lock else ())):
+        try:
+            path.with_name(name).unlink()
+        except FileNotFoundError:
+            pass
+
+
+def bootstrap_store(path: Optional[Path] = None) -> tuple[int, int]:
+    """Create `trail.db` (fresh install only: the caller established that none exists and nothing was lost) as an
+    initialized, empty store that appears atomically, never half-built; returns its ``(st_dev, st_ino)`` for
+    `discard_bootstrap`. ``FileExistsError`` when one appeared meanwhile (left as is)."""
+    target = resolve_db_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = target.with_name(f".{target.name}.bootstrap-{os.getpid()}-{threading.get_ident()}")
+    _remove_store(staging, init_lock=True)
+    try:
+        open_store(staging, create=True).close()  # the last close checkpoints the WAL into the file
+        os.link(staging, target)
+        st = os.stat(target)
+        return st.st_dev, st.st_ino
+    finally:
+        _remove_store(staging, init_lock=True)
+
+
+def discard_bootstrap(identity: tuple[int, int], path: Optional[Path] = None) -> bool:
+    """Remove the `trail.db` `bootstrap_store` created when it is still that file and holds no row (a start that did
+    not record its entry leaves no store behind); ``True`` when removed. Any other store is left alone.
+    shortcut: a writer that opened the empty store just before the unlink appends into the removed file; only start
+    knows the store exists this early, upgrade to an unlink under every writer's lock if that ever changes."""
+    target = resolve_db_path(path)
+    try:
+        st = os.stat(target)
+        if (st.st_dev, st.st_ino) != identity:
+            return False
+        with closing(sqlite3.connect(f"{target.resolve().as_uri()}?mode=rw", uri=True,
+                                     timeout=busy_timeout_ms() / 1000)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if conn.execute("SELECT 1 FROM decisions LIMIT 1").fetchone() is not None:
+                    return False
+                _remove_store(target)
+            finally:
+                conn.rollback()
+        return True
+    except (OSError, sqlite3.Error):
+        return False
 
 
 def open_trail_ro(path: Path, *, immutable: bool = False) -> sqlite3.Connection:

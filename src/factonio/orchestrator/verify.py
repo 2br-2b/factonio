@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Iterator, Mapping, Optional
 
 from ..config.config import PLUGIN_ID, WORKER_PROFILE, resolve_rigor, resolve_verify_panel, spec_file_path
 from ..harness import HARNESS_DIR_NAME, VERIFY_MD_NAME
 from ..foundation.store_kanban import (
+    CardStateUnknown,
     create_workstream_task,
+    open_board,
+    preflight_card_creation,
+    require_known_state,
     require_reasoning_effort_support,
     resolve_calling_session_id,
 )
-from ..trail import record_transition, scrub_public
+from .. import trail
+from ..trail import scrub_public
 from ..foundation.validators import is_full_sha, validate_workstream_slug
+from ..foundation.vocabulary import RESUME_CARD_KEY_PREFIX
 from ..verification.panel import BEHAVIOR_CHECK_MODE_FULL, BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY, valid_mechanical_checks_receipt
 from .common import (
     facade,
@@ -45,9 +52,10 @@ from .verify_cards import (
     verify_task_ids,
 )
 from .contracts import format_journey_section
+from .pause import board_lock, open_holds, resume_decision_id, workstream_tasks
 from .mechanical_verify import mv_blocked, mv_spawn_inputs, mv_spawned, mv_summary, mechanical_verify_sections
 from .verify_prior import lane_body, verify_round_inputs
-from .specialists import policy_reviewers, spawn_specialist_cards, specialist_plan
+from .specialists import policy_reviewers, spawn_specialist_cards, specialist_plan, subscribe_specialists
 
 
 def scrub_mechanical_checks_receipt(fast_path: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
@@ -74,18 +82,56 @@ def mechanical_only_receipt(
     return scrub_mechanical_checks_receipt(fast_path)
 
 
+def _resume_key(ctx: Mapping[str, Any], lane: str) -> Optional[str]:
+    """For the owner's resume (``resume_of``), the Card's idempotency key: the pause, this run's nonce, the Unit, the
+    head and the ``lane`` (its check, and its panel member's index or its reviewer), never a title, model, provider
+    or effort. The nonce makes it unique to the run, so Hermes never returns a Card created before it (it replays
+    any unarchived Card for a known key)."""
+    if ctx.get("resume_of") is None:
+        return None
+    return (f"{RESUME_CARD_KEY_PREFIX}{ctx['resume_of']}:{ctx['resume_nonce']}:{ctx.get('unit') or '-'}:"
+            f"{ctx['target_info'].get('head_sha') or '-'}:{lane}")
+
+
+def _parents(ctx: Mapping[str, Any], conn: Any) -> list[str]:
+    """The Card's parents: its Build, plus, for the owner's resume, the pause hold Card that keeps it unstarted."""
+    if ctx.get("resume_of") is None:
+        return list(ctx["parents"])
+    holds = open_holds(workstream_tasks(conn, ctx["workstream"]))
+    if not holds:
+        raise CardStateUnknown("the pause hold Card is missing; run resume again", ctx["workstream"])
+    return [*ctx["parents"], holds[0]]
+
+
 def create_verify_card(ctx: dict[str, Any], conn: Any, *, title: str, body: str, skill: str,
-                       model: dict[str, Any]) -> str:
+                       model: dict[str, Any], lane: str) -> str:
+    """One Verification Card for ``lane``; under the owner's resume, a child of the pause hold Card keyed by
+    `_resume_key`. A failure carries the note ``lane <lane>``, so the resume can name the lane it is missing."""
+    try:
+        return _create_verify_card(ctx, conn, title=title, body=body, skill=skill, model=model, lane=lane)
+    except Exception as exc:
+        exc.add_note(f"lane {lane}")
+        raise
+
+
+def _resume_link(ctx: Mapping[str, Any], body: str) -> str:
+    """``body`` of a Card the owner's resume creates, linked to the resume decision that created it."""
+    decision = ctx.get("resume_decision")
+    return f"{body.rstrip()}\n- Resume decision: `{decision}`\n" if decision else body
+
+
+def _create_verify_card(ctx: dict[str, Any], conn: Any, *, title: str, body: str, skill: str,
+                        model: dict[str, Any], lane: str) -> str:
     return create_workstream_task(
         conn,
         title=title,
-        body=body,
+        body=_resume_link(ctx, body),
         assignee=WORKER_PROFILE,
         created_by=PLUGIN_ID,
         workspace_kind="scratch",
         project_id="",
         workstream=ctx["workstream"],
-        parents=ctx["parents"],
+        parents=_parents(ctx, conn),
         skills=[skill],
         model_override=model["model_override"],
         provider_override=model["provider_override"],
@@ -94,6 +140,8 @@ def create_verify_card(ctx: dict[str, Any], conn: Any, *, title: str, body: str,
         session_id=ctx["session_id"],
         board=ctx["board"],
         completion_contract="local-only",
+        resume_of=ctx.get("resume_of"),
+        idempotency_key=_resume_key(ctx, lane),
     )
 
 
@@ -172,7 +220,8 @@ def base_result(ctx: dict[str, Any], rigor: str) -> dict[str, Any]:
 
 
 def record_spawn_verify(ctx: dict[str, Any], *, why: str, evidence: dict[str, Any]) -> None:
-    record_transition(
+    """The round's durable receipt: a Trail that refuses it fails the round (an ordinary round's Cards roll back)."""
+    trail.log_decision(
         "spawn_verify",
         workstream=ctx["workstream"],
         repo_slug=ctx["slug"],
@@ -199,25 +248,41 @@ def blackbox_fields(bb_id: Optional[str], receipt: Optional[dict[str, Any]]) -> 
     return {"blackbox_card_id": None, "blackbox_mode": BEHAVIOR_CHECK_MODE_MECHANICAL_ONLY, "mechanical_checks_receipt": receipt}
 
 
-def specialist_round(ctx: dict[str, Any], plan: Optional[dict[str, Any]],
-                     subscribed: bool) -> tuple[dict[str, Any], dict[str, Any]]:
-    """``(spawn_verify evidence, result)`` additions after the built-in Cards exist: one specialist Card per planned
-    reviewer, recorded as the roster. ``subscribed`` (the built-in Cards' aggregate) turns ``False`` when any specialist
-    subscription failed. With no reviewer only ``subscribed`` is returned, so legacy keys stay byte-identical."""
-    if plan is None:
-        return {}, {"subscribed": bool(subscribed)}
-    out = spawn_specialist_cards(ctx, plan, create_verify_card)
-    return {"specialists": out["roster"]}, {"specialists": out["specialists"],
-                                            "specialist_cards": out["specialist_cards"],
-                                            "subscribed": bool(subscribed) and out["subscribed"]}
+def specialist_round(ctx: dict[str, Any], conn: Any, plan: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """One specialist Card per planned reviewer on the round's board ``conn``, after the built-in Cards (``None``
+    with no reviewer)."""
+    return None if plan is None else spawn_specialist_cards(ctx, conn, plan, create_verify_card)
+
+
+def specialist_result(ctx: dict[str, Any], conn: Any, out: Optional[dict[str, Any]], subscribed: bool
+                      ) -> dict[str, Any]:
+    """The result additions of the specialist Cards ``out``, subscribed once their round committed. ``subscribed``
+    (the built-in Cards' aggregate) turns ``False`` when any specialist subscription failed. With no reviewer only
+    ``subscribed`` is returned, so legacy keys stay byte-identical."""
+    if out is None:
+        return {"subscribed": bool(subscribed)}
+    subscribed = subscribe_specialists(ctx, conn, out) and subscribed
+    return {"specialists": out["specialists"], "specialist_cards": out["specialist_cards"], "subscribed": subscribed}
+
+
+@contextmanager
+def staged_round(ctx: dict[str, Any], conn: Any) -> Iterator[None]:
+    """An ordinary round's Cards and its ``spawn_verify`` receipt commit together in one board transaction, so a
+    refused or failed Card, reviewer or receipt leaves none of them. The owner's resume (``resume_of``) creates its
+    round under the hold Card instead: a partial round stays held there and the next resume replaces it."""
+    if ctx.get("resume_of") is not None:
+        yield
+        return
+    from hermes_cli.kanban_db_connect import write_txn
+
+    with write_txn(conn):
+        yield
 
 
 def spawn_standard_verify(ctx: dict[str, Any], mode: Optional[dict[str, Any]],
                           receipt: Optional[dict[str, Any]],
                           specialists: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """One Code Check + Behavior Check pair, or only Code Check when a Mechanical Checks ``receipt`` replaces it."""
-    from hermes_cli.kanban_db_connect import connect_closing
-
     diff_suffix, bb_suffix = mode_sections(mode)
     diff_suffix, bb_suffix = ctx["mv_stamps"][0] + diff_suffix, ctx["mv_stamps"][1] + bb_suffix
     code_lane_model = phase_model_kwargs("verify", ctx["slug"], subphase="verify_code")
@@ -227,21 +292,26 @@ def spawn_standard_verify(ctx: dict[str, Any], mode: Optional[dict[str, Any]],
     bb_body = None if behavior_lane_model is None else behavior_lane_body(ctx, bb_suffix)
     require_verify_unit_stamps(ctx, [diff_body] + ([bb_body] if bb_body is not None else []))
     require_reasoning_effort_support([code_lane_model["reasoning_effort"], (behavior_lane_model or {}).get("reasoning_effort")])
-    with connect_closing(board=ctx["board"]) as conn:
-        diff_id = create_verify_card(ctx, conn, title=f"[verify:code] {ctx['pr_ref']}", body=diff_body,
-                                     skill="factonio:verify-code", model=code_lane_model)
-        if behavior_lane_model is not None and bb_body is not None:
-            bb_id = create_verify_card(ctx, conn, title=f"[verify:behavior] {ctx['pr_ref']}", body=bb_body,
-                                       skill="factonio:verify-behavior", model=behavior_lane_model)
-        # A list, not a generator: every card is subscribed even after one subscription fails.
-        subscribed = all([facade().auto_subscribe_task(conn, tid, session_id=ctx["session_id"]) for tid in (diff_id, bb_id) if tid])
-    fields = blackbox_fields(bb_id, receipt)
+    fields: dict[str, Any] = {}
     diff_mode = {"diff_mode": mode["diff_mode"]} if mode is not None else {}
     models = verify_models(code_lane_model["resolved"], behavior_lane_model["resolved"] if behavior_lane_model is not None else None)
-    sp_evidence, sp_result = specialist_round(ctx, specialists, subscribed)
-    record_spawn_verify(ctx, why=ctx["target_why"], evidence={
-        **verify_task_ids(diff_id, bb_id), **models, "rigor": "standard", **fields, **diff_mode, **sp_evidence,
-    })
+    with open_board(ctx["board"]) as conn:
+        with staged_round(ctx, conn):
+            diff_id = create_verify_card(ctx, conn, title=f"[verify:code] {ctx['pr_ref']}", body=diff_body,
+                                         skill="factonio:verify-code", model=code_lane_model, lane="code")
+            if behavior_lane_model is not None and bb_body is not None:
+                bb_id = create_verify_card(ctx, conn, title=f"[verify:behavior] {ctx['pr_ref']}", body=bb_body,
+                                           skill="factonio:verify-behavior", model=behavior_lane_model,
+                                           lane="behavior")
+            fields = blackbox_fields(bb_id, receipt)
+            sp = specialist_round(ctx, conn, specialists)
+            record_spawn_verify(ctx, why=ctx["target_why"], evidence={
+                **verify_task_ids(diff_id, bb_id), **models, "rigor": "standard", **fields, **diff_mode,
+                **({"specialists": sp["roster"]} if sp is not None else {}),
+            })
+        # A list, not a generator: every card is subscribed even after one subscription fails.
+        subscribed = all([facade().auto_subscribe_task(conn, tid, session_id=ctx["session_id"]) for tid in (diff_id, bb_id) if tid])
+        sp_result = specialist_result(ctx, conn, sp, subscribed)
     return {
         **base_result(ctx, "standard"),
         **verify_task_ids(diff_id, bb_id),
@@ -301,17 +371,17 @@ def panel_lane_bodies(ctx: dict[str, Any], panel_id: str, entry: dict[str, Any],
             behavior_lane_body(ctx, suffixes[1], panel_line=panel_line, panel_note=PANEL_LANE_NOTE))
 
 
-def spawn_panel_lane(ctx: dict[str, Any], conn: Any, panel: dict[str, Any], entry: dict[str, Any],
-                     bodies: tuple[str, str]) -> dict[str, Any]:
+def spawn_panel_lane(ctx: dict[str, Any], conn: Any, panel: dict[str, Any], member: int, bodies: tuple[str, str]
+                     ) -> dict[str, Any]:
+    """The Code Check and Behavior Check of panel member ``member`` (its index: two members may share a vendor)."""
+    entry = panel["entries"][member]
     vendor = entry.get("vendor") or "unknown"
     model = panel_lane_model(panel, entry)
     diff_body, bb_body = bodies
     diff_id = create_verify_card(ctx, conn, title=f"[verify:code] {ctx['pr_ref']} [panel:{vendor}]", body=diff_body,
-                                 skill="factonio:verify-code", model=model)
+                                 skill="factonio:verify-code", model=model, lane=f"panel:{member}:code")
     bb_id = create_verify_card(ctx, conn, title=f"[verify:behavior] {ctx['pr_ref']} [panel:{vendor}]", body=bb_body,
-                               skill="factonio:verify-behavior", model=model)
-    subscribed = facade().auto_subscribe_task(conn, diff_id, session_id=ctx["session_id"])
-    subscribed = facade().auto_subscribe_task(conn, bb_id, session_id=ctx["session_id"]) and subscribed
+                               skill="factonio:verify-behavior", model=model, lane=f"panel:{member}:behavior")
     return {
         "vendor": entry.get("vendor"),
         "provider": entry.get("provider"),
@@ -320,44 +390,50 @@ def spawn_panel_lane(ctx: dict[str, Any], conn: Any, panel: dict[str, Any], entr
         **verify_task_ids(diff_id, bb_id),
         **verify_models(model["resolved"], model["resolved"]),
         "model_resolved": model["resolved"],
-        "_subscribed": bool(subscribed),
     }
+
+
+def panel_lane_subscribed(ctx: dict[str, Any], conn: Any, lane: Mapping[str, Any]) -> bool:
+    """Subscribe both Cards of a committed panel lane (each one, even after the first failed)."""
+    subscribed = facade().auto_subscribe_task(conn, lane["verify_code_task_id"], session_id=ctx["session_id"])
+    return bool(facade().auto_subscribe_task(conn, lane["verify_behavior_task_id"], session_id=ctx["session_id"])
+                and subscribed)
 
 
 def spawn_panel_verify(ctx: dict[str, Any], panel: dict[str, Any], mode: Optional[dict[str, Any]],
                        specialists: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """One Code Check + Behavior Check pair per panel member under a shared ``panel_id`` (rigor=high)."""
-    from hermes_cli.kanban_db_connect import connect_closing
-
     panel_id = f"vp_{uuid.uuid4().hex[:10]}"
     diff_suffix, bb_suffix = mode_sections(mode)
     suffixes = (ctx["mv_stamps"][0] + diff_suffix, ctx["mv_stamps"][1] + bb_suffix)
     bodies = [panel_lane_bodies(ctx, panel_id, entry, suffixes) for entry in panel["entries"]]
     require_verify_unit_stamps(ctx, [body for pair in bodies for body in pair])
     require_reasoning_effort_support([entry.get("reasoning_effort") for entry in panel["entries"]])
-    with connect_closing(board=ctx["board"]) as conn:
-        lanes = [spawn_panel_lane(ctx, conn, panel, entry, pair) for entry, pair in zip(panel["entries"], bodies, strict=True)]
-    # A list, not a generator: the private key is popped from every lane before aggregating.
-    all_subscribed = all([bool(lane.pop("_subscribed")) for lane in lanes])
-    first = lanes[0]
-    fields = blackbox_fields(first["verify_behavior_task_id"], None)
-    models = verify_models(first["model_resolved"], first["model_resolved"])
-    sp_evidence, sp_result = specialist_round(ctx, specialists, all_subscribed)
-    record_spawn_verify(ctx, why=ctx["target_why"] + f"; high-rigor panel {panel_id} ({', '.join(panel['vendors'])})",
-                        evidence={
-        **verify_task_ids(first["verify_code_task_id"], first["verify_behavior_task_id"]),
-        **models,
-        **fields,
-        "rigor": "high",
-        "panel_id": panel_id,
-        "vendors": list(panel["vendors"]),
-        "panel_source": panel["source"],
-        "panel_lanes": [
-            {k: lane[k] for k in ("vendor", "label", *LANE_ID_KEYS, *LANE_MODEL_KEYS)}
-            for lane in lanes
-        ],
-        **sp_evidence,
-    })
+    with open_board(ctx["board"]) as conn:
+        with staged_round(ctx, conn):
+            lanes = [spawn_panel_lane(ctx, conn, panel, member, pair) for member, pair in enumerate(bodies)]
+            first = lanes[0]
+            fields = blackbox_fields(first["verify_behavior_task_id"], None)
+            models = verify_models(first["model_resolved"], first["model_resolved"])
+            sp = specialist_round(ctx, conn, specialists)
+            record_spawn_verify(ctx, why=ctx["target_why"] + f"; high-rigor panel {panel_id} "
+                                f"({', '.join(panel['vendors'])})", evidence={
+                **verify_task_ids(first["verify_code_task_id"], first["verify_behavior_task_id"]),
+                **models,
+                **fields,
+                "rigor": "high",
+                "panel_id": panel_id,
+                "vendors": list(panel["vendors"]),
+                "panel_source": panel["source"],
+                "panel_lanes": [
+                    {k: lane[k] for k in ("vendor", "label", *LANE_ID_KEYS, *LANE_MODEL_KEYS)}
+                    for lane in lanes
+                ],
+                **({"specialists": sp["roster"]} if sp is not None else {}),
+            })
+        # A list, not a generator: every lane is subscribed even after one subscription fails.
+        all_subscribed = all([panel_lane_subscribed(ctx, conn, lane) for lane in lanes])
+        sp_result = specialist_result(ctx, conn, sp, all_subscribed)
     return {
         **base_result(ctx, "high"),
         **verify_task_ids(first["verify_code_task_id"], first["verify_behavior_task_id"]),
@@ -397,6 +473,7 @@ def spawn_verification_pair(
     run_mechanical_checks_fn: Any = None,
     pr_gate_fn: Any = None,
     unit: Optional[str] = None,
+    resume_of: Optional[str] = None,
 ) -> dict[str, Any]:
     """Run the Mechanical Verification, then spawn isolated parallel Verification cards (Diff + Black-Box).
 
@@ -440,8 +517,17 @@ def spawn_verification_pair(
     ``spawn_verify`` row gains the ``specialists`` roster and the result gains ``specialists`` (``policy_revision``,
     ``reviewers[]`` of ``id``, ``role``, ``card_id``, ``status`` ``pending`` / ``not_started``, ``model``) and
     ``specialist_cards``; ``spawned_cards`` still lists only built-in Cards. No reviewer: no new key, no extra Card.
+
+    The Workstream's state is read first (`require_known_state`): when it is unknown, ``CardStateUnknown`` is raised
+    before any Trail row or Mechanical Verification. Every Card of the round is created in one `kanban_spawn_lock`
+    hold, where the Card creation point refuses (`CardCreationRefused`, a ``ValueError``) a paused Workstream, so a
+    pause recorded while the gate ran creates no Card. ``resume_of`` (the owner's resume of that pause) creates a
+    fresh full round under the pause hold Card, each Card keyed uniquely to this call (`_resume_key`), and verifies
+    the exact recorded ``head_sha`` of a local target whether or not its branch still points there (Mechanical
+    Verification and the Card instructions check that commit, never the branch tip).
     """
     validate_workstream_slug(workstream)
+    require_known_state(workstream, board)
     clean_unit = optional_unit(unit)
     require_supplied_unit_stamp(clean_unit, workstream, run_hint)
     repo = facade().get_repo(repo_spec)
@@ -449,6 +535,8 @@ def spawn_verification_pair(
         raise ValueError(f"Repository {repo_spec!r} is not registered with Factonio.")
 
     pr, local = resolve_verify_target(repo, pr_number, branch, base_branch, head_sha)
+    if local is not None and resume_of is not None:  # the owner's resume verifies the recorded commit, not the tip
+        local = {**local, "exact_commit": "true"}
     reviewers = policy_reviewers(repo)  # an invalid stored policy stops Verify before anything runs
     slug = str(repo["slug"])
     effective_rigor = resolve_rigor(repo_slug=slug, override=rigor)
@@ -463,8 +551,11 @@ def spawn_verification_pair(
     gate = facade().run_mechanical_verify(
         repo_spec, workstream, pr, branch=branch, base_branch=base_branch, head_sha=head_sha, impl_card_id=impl_card_id,
         rigor=effective_rigor, gate_verify_on_ci=gate_verify_on_ci, has_ui=ui, run_mechanical_checks_fn=run_mechanical_checks_fn,
-        pr_gate_fn=pr_gate_fn, unit=clean_unit,
+        pr_gate_fn=pr_gate_fn, unit=clean_unit, **({"exact_commit": True} if resume_of is not None else {}),
     )
+    if (mechanical_only or not gate["ok"]) and resume_of is None:
+        with board_lock(board):  # the creation gate's own check: a paused Workstream is refused naming its pause
+            preflight_card_creation(workstream, board)
     if mechanical_only:
         extra = {} if gate["ok"] else {"blocked_by": "mechanical_verification"}
         return {**gate, **extra, "mechanical_only": True, "mechanical_verify_decision_id": gate["decision_id"],
@@ -477,8 +568,11 @@ def spawn_verification_pair(
     ctx = verify_context(repo, workstream, pr, local, head_sha=pinned, impl_card_id=impl_card_id, run_hint=run_hint,
                          session_id=session_id, board=board, gate=gate if gate["decision_id"] else None,
                          unit=clean_unit)
+    ctx["resume_of"], ctx["resume_nonce"] = resume_of, uuid.uuid4().hex[:12]
+    ctx["resume_decision"] = resume_decision_id(workstream, resume_of) if resume_of is not None else None
     plan = specialist_plan(ctx, reviewers, local["base_branch"] if local is not None else gate.get("base_branch"))
-    if panel is not None:
-        return mv_spawned(spawn_panel_verify(ctx, panel, mode, plan), gate)
-    receipt = mechanical_only_receipt(panel, effective_rigor, mode, evidence, pinned)
-    return mv_spawned(spawn_standard_verify(ctx, mode, receipt, plan), gate)
+    with board_lock(board):
+        if panel is not None:
+            return mv_spawned(spawn_panel_verify(ctx, panel, mode, plan), gate)
+        receipt = mechanical_only_receipt(panel, effective_rigor, mode, evidence, pinned)
+        return mv_spawned(spawn_standard_verify(ctx, mode, receipt, plan), gate)

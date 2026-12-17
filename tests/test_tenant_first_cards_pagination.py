@@ -24,7 +24,7 @@ from unittest import mock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tests._env import PLUGIN_ROOT, isolated_hermes_home
+from tests._env import PLUGIN_ROOT, init_trail_store, isolated_hermes_home
 
 if str(PLUGIN_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "src"))
@@ -1095,10 +1095,11 @@ class TestWorkstreamsApi(unittest.TestCase):
             "ws-taint-slug": (("", None), "taint", None),                           # registered tainted repo
             "taint-feature": (("", None), None, None),                              # tainted registered prefix
         }
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             data = self._seed_repo_board(home, {ws: c[0] for ws, c in cards.items()},
                                          {"acme-api": {"repo": "acme/api", "max_retries": 2},
                                           "taint": {"repo": "acme/holdout-x"}})
+            init_trail_store()  # only Workstream start creates trail.db
             for ws, (_card, slug, _want) in cards.items():
                 if slug:
                     trail.log_decision("start_workstream", workstream=ws, repo_slug=slug)
@@ -1131,9 +1132,10 @@ class TestWorkstreamsApi(unittest.TestCase):
             "acme-api-taint": (("acme/holdout-x",), None),             # nor a valid registered prefix
             "ws-older-taint": (("acme/holdout-x", "acme-api"), "acme/api"),
         }
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             self._seed_repo_board(home, dict.fromkeys(slugs, ("", None)), {"acme-api": {"repo": "acme/api",
                                                                                          "max_retries": 2}})
+            init_trail_store()  # only Workstream start creates trail.db
             for ws, (logged, _want) in slugs.items():
                 for slug in logged:
                     trail.log_decision("start_workstream", workstream=ws, repo_slug=slug)
@@ -1149,7 +1151,7 @@ class TestWorkstreamsApi(unittest.TestCase):
 
     def test_pre_pr_repo_fails_closed_on_each_unreadable_store(self):
         registry = json.dumps({"acme-api": {"repo": "acme/api"}})
-        with isolated_hermes_home() as home:
+        with isolated_hermes_home(fresh=True) as home:
             data = self._seed_repo_board(home, {"ws-stamp": ("- Repository: `acme/web`\n", None),
                                                 "acme-api-feature": ("", None)}, registry)
             client = _api_client()
@@ -1324,6 +1326,7 @@ class TestGoverningTrailRowsSurviveUnrelatedActivity(unittest.TestCase):
             db = home / "trail.db"
             self.assertEqual(trail.governing_decisions_from_trail([self.T, "", 3], db_path=db), {self.T: []})
             self.assertFalse(db.exists(), "a missing trail.db is never created")
+            init_trail_store(db)  # only Workstream start creates trail.db
             trail.log_decision("Design_Approved", workstream=self.T, phase="design", card_id="t_g", db_path=db)
             trail.log_decision("spawn_verify", workstream="other", phase="verify", db_path=db)
             rows = trail.governing_decisions_from_trail([self.T, "other"], db_path=db)
