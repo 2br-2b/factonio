@@ -205,17 +205,33 @@ def _observation_repo(cards: Sequence[Mapping[str, Any]], trail_repo: Optional[s
     return selected
 
 
-def observation_run_keys(contexts: Iterable[RunContext], cards: Iterable[Mapping[str, Any]],
-                         trail_repos: Mapping[str, str], repos: Mapping[str, Any], repo: Optional[str]) -> set[str]:
-    """Reader handoff: scope board-proven runs using the complete Card set, never a page or a name prefix."""
+def _cards_by_workstream(cards: Iterable[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
     by_ws: dict[str, list[Mapping[str, Any]]] = {}
-    identities = set()
     for card in cards:
         ws = card.get("workstream")
         if isinstance(ws, str) and isinstance(card.get("id"), str):
             by_ws.setdefault(ws, []).append(card)
-            identities.add((ws, card["id"]))
-    matched = {ws: _observation_repo(group, trail_repos.get(ws), repos) for ws, group in by_ws.items()}
+    return by_ws
+
+
+def observation_workstream_repos(cards: Iterable[Mapping[str, Any]], trail_repos: Mapping[str, str],
+                                 repos: Mapping[str, Any]) -> dict[str, Optional[str]]:
+    """``{workstream: registered slug}`` from the complete Card set and explicit evidence only: ``None`` when the
+    evidence is absent, prefix-only, ambiguous or conflicting."""
+    return _matched_repos(_cards_by_workstream(cards), trail_repos, repos)
+
+
+def _matched_repos(by_ws: Mapping[str, Sequence[Mapping[str, Any]]], trail_repos: Mapping[str, str],
+                   repos: Mapping[str, Any]) -> dict[str, Optional[str]]:
+    return {ws: _observation_repo(group, trail_repos.get(ws), repos) for ws, group in by_ws.items()}
+
+
+def observation_run_keys(contexts: Iterable[RunContext], cards: Iterable[Mapping[str, Any]],
+                         trail_repos: Mapping[str, str], repos: Mapping[str, Any], repo: Optional[str]) -> set[str]:
+    """Reader handoff: scope board-proven runs using the complete Card set, never a page or a name prefix."""
+    by_ws = _cards_by_workstream(cards)
+    identities = {(ws, card["id"]) for ws, group in by_ws.items() for card in group}
+    matched = _matched_repos(by_ws, trail_repos, repos)
     return {c.key for c in contexts if c.phase in PHASES and (c.workstream, c.task_id) in identities
             and matched[c.workstream] is not None and repo in (None, matched[c.workstream])}
 

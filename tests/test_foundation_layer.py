@@ -61,9 +61,25 @@ class TestVocabulary(unittest.TestCase):
             (trail._GATE_LOOSENING_TOKENS, vocabulary.GATE_LOOSENING_TOKENS),
             (trail.scrub_public, vocabulary.scrub_public),
             (trail.contains_holdout_reference, vocabulary.contains_holdout_reference),
+            (trail._parse_iso, vocabulary.parse_iso),
         ]
         for legacy, canonical in pairs:
             self.assertIs(legacy, canonical)
+
+    def test_parse_iso_returns_aware_utc_and_rejects_unrepresentable(self):
+        from datetime import datetime, timezone
+
+        from factonio.foundation.vocabulary import parse_iso
+
+        expected = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        for text in ("2026-01-02T03:04:05Z", " 2026-01-02T03:04:05z ", "2026-01-02T03:04:05", "2026-01-02T04:04:05+01:00"):
+            with self.subTest(text=text):
+                parsed = parse_iso(text)
+                self.assertEqual(parsed, expected)
+                self.assertIs(parsed.tzinfo, timezone.utc)
+        for text in ("", "not-a-date", "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_iso(text)
 
     def test_holdout_detection_and_public_scrub(self):
         from factonio.foundation.vocabulary import contains_holdout_reference, redact_holdout_text, scrub_public

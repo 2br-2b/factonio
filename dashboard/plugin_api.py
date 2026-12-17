@@ -121,6 +121,7 @@ _CAPABILITY_ROUTES: dict[str, tuple[str, str]] = {
     "v2_evidence_draft": ("POST", "/v2/trail/evidence-draft"),
     "v2_inbox": ("GET", "/v2/inbox"),
     "v2_insights": ("GET", "/v2/insights"),
+    "v2_insights_performance": ("GET", "/v2/insights"),
     "v2_interventions": ("GET", "/v2/inbox/{item_id}"),
     "v2_recheck_blocker": ("POST", "/v2/inbox/{item_id}/recheck"),
     "v2_meta_taxonomy": ("GET", "/v2/meta/taxonomy"),
@@ -767,17 +768,24 @@ def v2_refresh(request: Request, payload: Any = Depends(_v2_json_body)):
 
 @router.get("/v2/insights")
 def v2_insights(request: Request):
-    """Daily bucket series, the KPI tiles folded from it and phase durations for ``range=7d|30d|all`` (default
-    ``30d``), optionally only the workstreams of one registered ``repo`` slug."""
-    query = _v2_query(request, ("range", "repo"))
-    range_key = query.get("range", _projection_insights.DEFAULT_RANGE)
-    if range_key not in _projection_insights.RANGES:
-        raise _v2_error(422, "invalid_request", f"range must be one of {', '.join(_projection_insights.RANGES)}.")
+    """Bucket series, the KPI tiles folded from it and phase durations for ``range=24h|7d|30d|all`` (default
+    ``30d``; ``24h`` hourly, optionally the UTC ``day=YYYY-MM-DD``), optionally only the workstreams of one registered
+    ``repo`` slug. ``performance=1`` adds the worker and Mechanical Verification ``performance`` series, narrowed by
+    the optional worker ``phase`` / ``route`` choices; without it the legacy shape is unchanged."""
+    query = _v2_query(request, _projection_insights.QUERY_PARAMS)
+    now_ms = int(time.time() * 1000)
     try:
-        payload = _v2_store(lambda: _projection_insights.insights(range_key, query.get("repo"), int(time.time() * 1000)))
+        parsed = _projection_insights.parse_query(query, now_ms)
+    except ValueError as exc:
+        raise _v2_error(422, "invalid_request", str(exc)) from None
+    try:
+        payload = _v2_store(lambda: _projection_insights.insights(parsed.range_key, parsed.repo, now_ms, query=parsed))
     except _projection_insights.UnknownRepoError:
         raise _v2_error(422, "invalid_request", "repo must be a registered repository slug.") from None
-    return _v2_public(_schemas.InsightsResponse, payload)
+    except _projection_insights.InvalidSelectionError as exc:
+        raise _v2_error(422, "invalid_request", str(exc)) from None
+    model = _schemas.InsightsPerformanceResponse if parsed.performance else _schemas.InsightsResponse
+    return _v2_public(model, payload)
 
 
 def _v2_attention_view(view: Any, roots: tuple[str, ...]) -> tuple[dict[str, Any], dict[str, Any]]:

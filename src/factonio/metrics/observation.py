@@ -69,7 +69,7 @@ def _positive_int_text(value: Any) -> Optional[int]:
     return number if number <= MAX_SAFE_INT else None
 
 
-def _real(value: Any) -> Optional[float]:
+def finite_number(value: Any) -> Optional[float]:
     """A finite real number (never a boolean or numeric string); an int beyond float range is rejected, not raised."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -81,7 +81,7 @@ def _real(value: Any) -> Optional[float]:
 
 
 def _epoch(value: Any) -> Optional[float]:
-    number = _real(value)
+    number = finite_number(value)
     return number if number is not None and MIN_EPOCH_S <= number <= MAX_EPOCH_S else None
 
 
@@ -212,7 +212,7 @@ def _timing(kwargs: Mapping[str, Any]) -> Optional[tuple[float, float, Optional[
         return None
     if kwargs.get("api_duration") is None:
         return start, end, None  # completed, not timed: never infer a measurement from wall clocks
-    duration = _real(kwargs["api_duration"])
+    duration = finite_number(kwargs["api_duration"])
     if duration is None or not 0 <= duration <= MAX_CALL_SECONDS or abs(end - start - duration) > 1e-3:
         return None
     return start, end, duration
@@ -677,13 +677,26 @@ def _summary_labels_valid(row: Mapping[str, Any]) -> bool:
 def valid_summary(row: Mapping[str, Any]) -> Optional[RunSummary]:
     """A stored run summary revalidated on read, or ``None`` when any field is malformed (never coerced)."""
     try:
-        duration_sum = _real(row.get("duration_sum"))
+        duration_sum = finite_number(row.get("duration_sum"))
         if (duration_sum is None or duration_sum < 0 or _count(row.get("run_id")) in (None, 0)
                 or not _summary_labels_valid(row) or not _summary_counts_valid(row) or not _summary_times_valid(row)):
             return None
         return RunSummary(**{f: row[f] for f in RunSummary.__dataclass_fields__})
     except (KeyError, TypeError):
         return None
+
+
+def summary_matches(summary: RunSummary, ctx: RunContext) -> bool:
+    """Whether a stored summary agrees with the board-proven run it is joined to: every identity it carries (key,
+    board, Card, run, Workstream, Phase) equals ``ctx`` and its calls ended inside the run (`_in_window`: board
+    clock precision only). A contradiction is not that run's evidence."""
+    if (summary.key, summary.board, summary.task_id, summary.run_id, summary.workstream, summary.phase) != (
+            ctx.key, ctx.board, ctx.task_id, ctx.run_id, ctx.workstream, ctx.phase):
+        return False
+    first, last = summary.first_call_ended, summary.last_call_ended
+    if first is None or last is None:
+        return summary.calls == 0 and first is None and last is None
+    return _in_window(first, last, last, None, ctx)
 
 
 @dataclass(frozen=True)
@@ -700,7 +713,7 @@ class CallRow:
 
 
 def valid_call(row: Mapping[str, Any]) -> Optional[CallRow]:
-    ended, duration = _epoch(row.get("ended_at")), _real(row.get("duration"))
+    ended, duration = _epoch(row.get("ended_at")), finite_number(row.get("duration"))
     output = row.get("output_tokens")
     if ended is None or (row.get("duration") is not None and (duration is None or not 0 <= duration <= MAX_CALL_SECONDS)):
         return None

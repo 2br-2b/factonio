@@ -332,7 +332,7 @@ class TestTilesAgreeWithSeries(unittest.TestCase):
             parts = [insights.project(insights.for_repo(facts, ws_repos, r), range_key="30d", repo=None,
                                       now_ms=NOW_MS) for r in ("acme/api", "acme/web")]
             lo, hi = whole["buckets"][0]["start_ms"], whole["buckets"][-1]["end_ms"]
-            loose = [f for f in facts if f.workstream is None and lo <= f.ts_ms < hi]
+            loose = [f for f in facts if f.workstream is None and lo <= f.ts_ms < hi and f.ts_ms <= NOW_MS]
             unassigned = {"code_check_pass_rate": sum(1 for f in loose if f.kind == "code" and f.value == 1.0),
                           "workstreams_count": sum(1 for f in loose if f.kind == "started")}
             for key, extra in unassigned.items():

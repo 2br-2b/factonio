@@ -92,6 +92,16 @@ def get_root_hermes_home_path() -> Path:
     return active
 
 
+def current_board() -> str:
+    """Hermes's current board slug (``get_current_board``), else its documented ``default`` board."""
+    try:
+        from hermes_cli.kanban_db import get_current_board
+
+        return str(get_current_board())
+    except Exception:  # Hermes absent or older
+        return "default"
+
+
 def resolve_kanban_db_path(board: Optional[str] = None) -> Path:
     """Hermes's active `kanban.db`: Hermes ``kanban_db_path(board=)`` (which honors ``HERMES_KANBAN_DB``
     and boards), else ``HERMES_KANBAN_DB``, else ``<root HERMES_HOME>/kanban.db``."""

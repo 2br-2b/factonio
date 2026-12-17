@@ -39,6 +39,7 @@ from ..config.config import (
     store_health,
 )
 from ..foundation.vocabulary import StateUnknown, contains_holdout_reference, trail_phase_filter_values
+from ..foundation.vocabulary import parse_iso as parse_iso  # re-export for trail callers
 
 SCHEMA_VERSION = "5"
 DEFAULT_LIMIT = 100
@@ -303,21 +304,6 @@ def iso(dt: datetime) -> str:
 
 def now_iso() -> str:
     return iso(datetime.now(timezone.utc))
-
-
-def parse_iso(value: str) -> datetime:
-    """Parse ISO-8601 as an aware UTC datetime; ``ValueError`` for anything unrepresentable."""
-    text = value.strip()
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    dt = datetime.fromisoformat(text)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    try:
-        # Offsets at 0001-01-01 / 9999-12-31 fall outside datetime's range once shifted to UTC.
-        return dt.astimezone(timezone.utc)
-    except OverflowError:
-        raise ValueError(f"timestamp {value!r} is out of range in UTC") from None
 
 
 def _is_transient(exc: BaseException) -> bool:

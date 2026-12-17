@@ -10,6 +10,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, Optional
 
@@ -587,6 +588,21 @@ def duration_or_none(value: Any) -> Optional[float]:
     except OverflowError:
         return None
     return round(seconds, 3) + 0.0 if math.isfinite(seconds) else None
+
+
+def parse_iso(value: str) -> datetime:
+    """Parse ISO-8601 as an aware UTC datetime; ``ValueError`` for anything unrepresentable."""
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        # Offsets at 0001-01-01 / 9999-12-31 fall outside datetime's range once shifted to UTC.
+        return dt.astimezone(timezone.utc)
+    except OverflowError:
+        raise ValueError(f"timestamp {value!r} is out of range in UTC") from None
 
 
 def timeout_or_none(value: Any) -> Optional[int]:
