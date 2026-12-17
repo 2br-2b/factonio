@@ -16,6 +16,7 @@ from ...foundation.validators import WORKSTREAM_RE
 from ...foundation.vocabulary import canonical_or_legacy, contains_holdout_reference
 from .core import (
     Card,
+    FRAMING_PHASES,
     MAX_HEADLINE_CHARS,
     MAX_NAME_CHARS,
     Panels,
@@ -333,7 +334,6 @@ def _ws_repo(workstream: str, meta: Mapping[str, Any], repos: Iterable[str]) -> 
 # `validators.make_workstream` keeps 24 characters of the label and 64 of the whole slug.
 _TAIL_MAX = 24
 _SLUG_MAX = 64
-_FRAMING_PHASES = frozenset({"define", "design"})
 
 
 def _name_parts(workstream: str, repos: Iterable[str]) -> tuple[Optional[str], str]:
@@ -364,7 +364,7 @@ def _topic(cards: Sequence[Card], arenas: Sequence[Mapping[str, Any]]) -> Option
     for arena in arenas:
         if title := barrier_str(arena.get("title")):
             return title
-    framing = sorted((c for c in cards if norm_phase(c) in _FRAMING_PHASES), key=chrono_key)
+    framing = sorted((c for c in cards if norm_phase(c) in FRAMING_PHASES), key=chrono_key)
     return next((t for c in framing if (t := barrier_str(strip_tags(c.get("title")))) is not None), None)
 
 

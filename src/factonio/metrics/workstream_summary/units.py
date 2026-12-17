@@ -34,6 +34,7 @@ from .core import (
     num_or_zero,
     positive_int,
     pr_unit_key,
+    raises_attention,
     strip_tags,
     unit_is_settled,
     unit_slug,
@@ -106,7 +107,10 @@ def _unresolved_verdict(card: Card, unit_cards: Sequence[Card], tone: str) -> bo
 
 
 def card_needs_attention(card: Card, unit_key: str, unit_cards: Sequence[Card], covered: Container[str] = ()) -> bool:
-    """An unresolved block, or an unsuperseded reject / inconclusive verdict no countersign ``covered`` (card ids)."""
+    """An attention-eligible card (`raises_attention`) with an unresolved block, or an unsuperseded reject /
+    inconclusive verdict no countersign ``covered`` (card ids)."""
+    if not raises_attention(card):
+        return False
     if _unresolved_block(card, unit_key, unit_cards):
         return True
     return (is_str_in(card.get("verdict"), OPEN_VERDICTS) and str(card.get("id")) not in covered
@@ -176,7 +180,10 @@ class Scope:
         return self._settled[key]
 
     def unresolved(self, card: Card, kind: str, merged: bool = False) -> bool:
-        """``kind``: ``reject`` / ``inconclusive`` (unsuperseded verdict) or ``block`` (any unresolved block)."""
+        """``kind``: ``reject`` / ``inconclusive`` (unsuperseded verdict) or ``block`` (any unresolved block) of an
+        attention-eligible card (`raises_attention`)."""
+        if not raises_attention(card):
+            return False
         unit = self.unit_cards(card, merged)
         if kind == "block":
             return _unresolved_block(card, self.key(card, merged), unit)

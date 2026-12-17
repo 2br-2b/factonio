@@ -23,6 +23,7 @@ from ...foundation.vocabulary import (
 Card = Mapping[str, Any]
 
 UNIT_PHASES = frozenset({"build", "verify-code", "verify-behavior"})
+FRAMING_PHASES = frozenset({"define", "design"})
 ATTENTION_STATUSES = frozenset({"blocked", "triage"})
 OPEN_VERDICTS = REJECT_VERDICTS | INCONCLUSIVE_VERDICTS
 EMPTY_COUNTS = {"all": 0, "active": 0, "attention": 0, "done": 0, "unresolved_attention": 0, "total_cards": 0}
@@ -63,6 +64,12 @@ def verdict_tone(verdict: Any) -> Optional[str]:
     if v in REJECT_VERDICTS:
         return "reject"
     return {"pass": "pass", "inconclusive": "warn"}.get(v)
+
+
+def raises_attention(card: Card) -> bool:
+    """Only Unit and Framing Cards can raise card-level Workstream Attention (an allowlist: any other phase's
+    reject, inconclusive, block or triage stays visible history, never Attention)."""
+    return norm_phase(card) in UNIT_PHASES or norm_phase(card) in FRAMING_PHASES
 
 
 def needs_input(card: Card) -> bool:
