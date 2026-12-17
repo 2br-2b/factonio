@@ -460,9 +460,25 @@ class TestDraftApi(unittest.TestCase):
                 self.assertEqual(len(body["draft"]["evidence"]), 5)
 
     def test_single_flight_per_id_and_busy_for_another_id(self):
+        from dashboard import plugin_api
+
+        drafter = plugin_api._evidence_drafter
+        joined = threading.Event()
+
+        class _Done(threading.Event):
+            def wait(self, timeout: Optional[float] = None) -> bool:
+                joined.set()
+                return super().wait(timeout)
+
+        class _WatchedFlight(drafter._Flight):
+            def __init__(self) -> None:
+                super().__init__()
+                self.done = _Done()
+
         gate = threading.Event()
         llm = _Llm(json.dumps({"evidence": []}), gate=gate)
-        with isolated_hermes_home() as home, _ModelEnv(_Host(SESSION), llm):
+        with isolated_hermes_home() as home, _ModelEnv(_Host(SESSION), llm), \
+                mock.patch.object(drafter, "_Flight", _WatchedFlight):
             _seed(home)
             _insert([_row("d_weak2", _ts(9), "verify_manual", phase="verify", evidence={"merged_pr": 5})])
             client = _client()
@@ -472,6 +488,9 @@ class TestDraftApi(unittest.TestCase):
             threads[0].start()
             self.assertTrue(llm.started.wait(10))
             threads[1].start()
+            # Open the gate only once the second request is parked on the leader's flight; otherwise it can
+            # arrive after the flight ends and (correctly) lead a second one.
+            self.assertTrue(joined.wait(10))
             busy = _draft(client, {"decision_id": "d_weak2"})
             gate.set()
             for t in threads:
