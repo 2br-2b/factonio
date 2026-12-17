@@ -2,14 +2,16 @@ import type { PluginContext } from '@hermes/plugin-sdk'
 import { useCardClock } from '../../api/clock'
 import { openExternalUrl, useFocusWhen } from '../../api/host'
 import type { Disclosure } from '../../api/host'
-import { PAGE_TABS, resolveTab, useRoute } from '../../api/routes'
+import { PAGE_TABS, inspectorHref, resolveTab, useRoute } from '../../api/routes'
 import { Glyph } from '../../components/Glyph'
 import type { ScreenQuery } from '../../components/ScreenState'
 import { ScreenState } from '../../components/ScreenState'
 import { Spine, StateGlyph } from '../../components/Spine'
 import { fmtDur } from '../../pure/formatters'
-import type { ChangeV2, InboxItemV2, StageV2, TaxonomyResponse, UnitDetailV2, UnitSummaryV2, WorkstreamDetailResponse } from '../../types/api.generated'
+import type { ChangeV2, InboxItemV2, TaxonomyResponse, UnitDetailV2, UnitSummaryV2, WorkstreamDetailResponse } from '../../types/api.generated'
+import { DashLink } from './NavLink'
 import { liveSeconds, stageId, stageLabels, stageOpenRule } from './railData'
+import { RetryLine } from './RetryLine'
 import { domId, UnitSpine } from './UnitSpine'
 import type { StageDisclosure } from './UnitSpine'
 
@@ -62,15 +64,21 @@ function MergedOn({ ms }: { ms: number | null | undefined }) {
   return <time className="fc2-urow-date" dateTime={at.toISOString()} title={`Merged ${FULL.format(at)}`}>{DAY.format(at)}</time>
 }
 
-/** Line 2, on every unit: the four-stage spine, the served badge word, the change and the served merge date. */
-function Line2({ ctx, unit, taxonomy }: { ctx: PluginContext; unit: UnitSummaryV2; taxonomy: TaxonomyResponse | null }) {
+interface Line2Props { ctx: PluginContext; unit: UnitSummaryV2; taxonomy: TaxonomyResponse | null; href: string; current: boolean }
+
+/** Line 2, on every unit: the four-stage spine, the served badge word, the change and the served merge date, then the
+ * unit's open-in-dashboard icon at its right (a closed unit's too). */
+function Line2({ ctx, unit, taxonomy, href, current }: Line2Props) {
   const badge = text(unit.badge)
   const line = text(unit.status_line)
   return <div className="fc2-urow-sub">
-    <Spine key="s" states={unit.spine} labels={stageLabels(taxonomy)} />
-    {badge === '' ? null : <span key="b" className="fc2-urow-badge" data-tone={unit.tone ?? undefined} title={line || undefined}>{badge}</span>}
-    {unit.change ? <ChangeRef key="c" ctx={ctx} change={unit.change} title={unit.title} /> : null}
-    <MergedOn key="d" ms={unit.change?.merged_ms} />
+    <span key="m" className="fc2-urow-meta">
+      <Spine key="s" states={unit.spine} labels={stageLabels(taxonomy)} />
+      {badge === '' ? null : <span key="b" className="fc2-urow-badge" data-tone={unit.tone ?? undefined} title={line || undefined}>{badge}</span>}
+      {unit.change ? <ChangeRef key="c" ctx={ctx} change={unit.change} title={unit.title} /> : null}
+      <MergedOn key="d" ms={unit.change?.merged_ms} />
+    </span>
+    <DashLink key="i" href={href} label={`Open ${unit.title} in dashboard`} current={current} />
   </div>
 }
 
@@ -109,19 +117,20 @@ export interface UnitRowProps {
   focus: unknown
 }
 
-/** Each stage's detail: open by default while its served spine status is in trouble, else as last toggled at that status. */
+/** Each stage's detail: open by default while its served spine status is in trouble, else as last toggled at that
+ * status (`Specialist reviews`, outside the spine, at its served review state: closed by default). */
 const stageDisclosure = (d: Disclosure, id: string, unit: UnitSummaryV2): StageDisclosure => {
-  const rule = (s: StageV2) => [stageId(id, s.stage), ...stageOpenRule(unit, s.stage, s.status)] as const
+  const rule = (code: string, status: string) => [stageId(id, code), ...stageOpenRule(unit, code, status)] as const
   return {
-    isOpen: s => d.isOpen(...rule(s)),
-    set: (s, open) => d.set(...rule(s), open),
+    isOpen: (code, status) => d.isOpen(...rule(code, status)),
+    set: (code, status, open) => d.set(...rule(code, status), open),
   }
 }
 
 /**
- * A unit disclosure row rendered from the list summary alone, with line 2 under it: a click opens or closes its Signal
- * Spine in place and never navigates, at any width. Only the open unit's `… in dashboard ↗` links change the main
- * canvas; `#<n> ↗` opens the forge outside the app.
+ * A unit disclosure row rendered from the list summary alone, with line 2 and its retry line under it: a click opens
+ * or closes its Signal Spine in place and never navigates, at any width. Only the open-in-dashboard icons change the
+ * main canvas; `#<n> ↗` opens the forge outside the app.
  */
 export function UnitRow(p: UnitRowProps) {
   const route = useRoute()
@@ -137,10 +146,11 @@ export function UnitRow(p: UnitRowProps) {
       <span key="t" className="fc2-urow-title">{isComplete(p.unit) ? <StateGlyph key="d" state="pass" label="Completed" /> : null}{p.unit.title}</span>
       <RightSlot key="r" unit={p.unit} />
     </button>
-    <Line2 key="l2" ctx={p.ctx} unit={p.unit} taxonomy={p.taxonomy} />
+    <Line2 key="l2" ctx={p.ctx} unit={p.unit} taxonomy={p.taxonomy} href={inspectorHref(p.workstream, key, null)} current={shown} />
+    <RetryLine key="rt" unit={p.unit} detail={live} />
     {p.open ? <ScreenState key="body" query={p.detail} paused={p.paused}>
       {() => (live === undefined ? <p className="fc2-rail-calm">{'That unit is not in this workstream.'}</p>
-        : <UnitSpine ctx={p.ctx} workstream={p.workstream} unit={live} item={p.item} taxonomy={p.taxonomy} current={shown} stages={stageDisclosure(p.disclosure, p.id, p.unit)} bodyId={bodyId} />)}
+        : <UnitSpine ctx={p.ctx} workstream={p.workstream} unit={live} item={p.item} taxonomy={p.taxonomy} stages={stageDisclosure(p.disclosure, p.id, p.unit)} bodyId={bodyId} />)}
     </ScreenState> : null}
   </li>
 }

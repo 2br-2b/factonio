@@ -1919,7 +1919,7 @@ class TestRailOneColumnGeometryInChromium(unittest.TestCase):
                 self.assertEqual((r["wide"], r["layout"], r["peek_in_row"], r["lane_rows"]), (None, None, True, 4))
                 self.assertGreaterEqual(r["peek"]["y"], r["row"]["b"] - 0.5)
                 order = r["order"]
-                self.assertEqual(order[order.index("stage:ai_verification") + 1:order.index("stage:merge_gate")], ["detail-link"])
+                self.assertEqual(order[order.index("stage:ai_verification") + 1:order.index("stage:merge_gate")], ["open-dashboard"])  # the stage's icon, then its detail
 
 
 class TestRailClocksAndGateEvidenceInChromium(unittest.TestCase):

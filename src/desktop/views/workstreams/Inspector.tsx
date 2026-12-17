@@ -6,6 +6,7 @@ import type { KeyboardEvent, ReactNode } from 'react'
 import { actionId } from '../../api/actions'
 import { openExternalUrl } from '../../api/host'
 import { useStatusQuery, useV2Query } from '../../api/live'
+import { useRoute } from '../../api/routes'
 import { useEffect, useState } from '../../api/runtime'
 import { getReport, hasCapability, parseV2Error, refreshWorkstream, v2Key } from '../../api/v2'
 import type { ReportResponse } from '../../api/v2'
@@ -319,9 +320,10 @@ function Stages({ ctx, detail, unit, go, steps, stage, framing, designItem }: St
 /** `Specialist reviews` (when the backend serves the capability and the unit a review), History, then decisions. */
 function UnitSections({ ctx, detail, unit, jump }: { ctx: PluginContext; detail: WorkstreamDetailResponse; unit: UnitDetailV2; jump: number }) {
   const served = hasCapability(useStatusQuery(ctx).status.data, 'specialist_reviewers')
+  const routed = useRoute().section === 'specialist_reviews'
   const review = served ? unit.specialist_review ?? null : null
   return <>
-    {review === null ? null : <SpecialistReviews key="sr" ctx={ctx} review={review} focus={jump} />}
+    {review === null ? null : <SpecialistReviews key="sr" ctx={ctx} review={review} focus={jump} routed={routed} />}
     <RoundsHistory key="hist" rounds={unit.rounds} />
     <UnitDecisions key="dec" ctx={ctx} ws={detail.workstream} unit={unit} />
   </>

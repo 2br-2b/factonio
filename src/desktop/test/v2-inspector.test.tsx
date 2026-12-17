@@ -808,6 +808,19 @@ describe('Unit Inspector: Specialist reviews', () => {
     expect(normText(get(open(), hasCls('fc2-insp-calm')))).toBe('Nothing needed from you')
   })
 
+  test('a sidebar link to ?section=specialist_reviews scrolls to and focuses the section once it mounts', () => {
+    envSr(review())
+    env.scrolls.length = 0
+    const m = mountArea('page')
+    at(m, `${INSPECT}&unit=pr%3A42&section=specialist_reviews`)
+    expect([section(at(m, `${INSPECT}&unit=pr%3A42&section=specialist_reviews`)) !== null, env.scrolls.at(-1), m.focusLog.at(-1)]).toEqual([true, 'fc2-sr', 'fc2-sr'])
+    // Without the section the unit opens at its top (no jump).
+    env.scrolls.length = 0
+    const plain = mountArea('page')
+    at(plain, `${INSPECT}&unit=pr%3A42`)
+    expect([env.scrolls.includes('fc2-sr'), plain.focusLog.includes('fc2-sr')]).toEqual([false, false])
+  })
+
   test('nothing applies (null review) or an older backend: no section', () => {
     envSr(null)
     expect(section(open())).toBeNull()

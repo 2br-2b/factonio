@@ -70,7 +70,7 @@ describe('rail unit header and copy', () => {
     expect(normText(date)).toBe(new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(new Date(MERGED_MS)))
     // No recorded merge: no date is guessed. A local branch: its name, no link.
     expect([normText(line2(tree, 'pr:8')), find(line2(tree, 'pr:8'), n => n.type === 'time')]).toEqual(['Merged #8 ↗', null])
-    expect([normText(line2(tree, 'local:feat/x')), find(line2(tree, 'local:feat/x'), byAttr('data-action', 'open-change')), find(line2(tree, 'local:feat/x'), n => n.type === 'a')]).toEqual(['Held feat/x', null, null])
+    expect([normText(line2(tree, 'local:feat/x')), find(line2(tree, 'local:feat/x'), byAttr('data-action', 'open-change')), find(line2(tree, 'local:feat/x'), n => n.type === 'a' && n.props['data-action'] !== 'open-dashboard')]).toEqual(['Held feat/x', null, null])
     // A served time outside the Date range shows no date instead of breaking the row.
     expect([normText(line2(tree, 'pr:9')), find(line2(tree, 'pr:9'), n => n.type === 'time')]).toEqual(['Merged #9', null])
     // The served word keeps its served tone (green only for a served `ok`); the PR control is never inside the toggle.

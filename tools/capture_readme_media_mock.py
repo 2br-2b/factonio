@@ -7,6 +7,7 @@ from __future__ import annotations
 from capture_readme_media_cards import CARDS_SCENE_JS
 from capture_readme_media_insights import INSIGHTS_SCENES_JS
 from capture_readme_media_interventions import INTERVENTION_SCENES_JS
+from capture_readme_media_retry import RETRY_SCENES_JS
 from capture_readme_media_verify import VERIFY_SCENES_JS
 
 
@@ -913,4 +914,4 @@ export async function bootPlugin(restHandler, stored = {}) {
   plugin.register(ctx);
   return { regs, settingsPage, ctx };
 }
-""" + VERIFY_SCENES_JS + INTERVENTION_SCENES_JS + CARDS_SCENE_JS + INSIGHTS_SCENES_JS
+""" + VERIFY_SCENES_JS + INTERVENTION_SCENES_JS + CARDS_SCENE_JS + INSIGHTS_SCENES_JS + RETRY_SCENES_JS

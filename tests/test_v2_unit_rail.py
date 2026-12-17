@@ -541,6 +541,24 @@ class TestCaptureFixturesServedContract(unittest.TestCase):
                       for u in w["units"] if u["key"] == "pr:352"]
             self.assertEqual((calm["need"], calm["merge_state"], calm["badge"]), (None, "ready", "Ready to merge"))
 
+    def test_the_landing_copy_case_serves_the_previews_three_reruns_and_only_its_reruns_scene_four(self):
+        from tests.test_desktop_plugin import _HAS_NODE, _shim_probe
+        if not _HAS_NODE:
+            self.skipTest("node is required for the capture fixtures")
+        v2 = _shim_probe()["v2"]
+
+        def landing(scene: str) -> tuple:
+            [unit] = [u for u in v2[f"retry-{scene} /v2/workstreams/omnim-ai-factonio-landing-copy"][1]["units"] if u["key"] == "local:landing-copy"]
+            [rnd] = unit["rounds"]
+            replaced = [c["phase"] for c in rnd["cards"] if c["superseded"]]
+            mech = rnd["mechanical"]
+            return (unit["retry_summary"]["reruns"], replaced, [(e["harness_passed"], e["harness_total"]) for e in mech["earlier_runs"]],
+                    (mech["harness_passed"], mech["harness_total"]))
+
+        for scene in ("1", "all"):
+            self.assertEqual(landing(scene), (3, ["verify-code", "verify-behavior"], [(6, 7)], (7, 7)), scene)
+        self.assertEqual(landing("reruns"), (4, ["verify-code", "verify-behavior", "verify-behavior"], [(6, 7)], (7, 7)))
+
 
 class TestRailBackendProbe(unittest.TestCase):
     """`tools/rail_backend_probe.py`, the Behavior Check's self-contained backend setup, run end to end: real Kanban /

@@ -21,6 +21,8 @@ export const LEDGER_PRESETS = ['mine', 'human', 'merges', 'overrides', 'flagged'
 export const LEDGER_REPO_SCOPES = ['all', 'registered', 'other'] as const
 export const INSIGHT_RANGES = ['24h', '7d', '30d', 'all'] as const
 export const REPO_SECTIONS = ['list', 'policy'] as const
+/** `Work` sections an Inspector link can scroll to and focus once its unit mounts. */
+export const INSPECTOR_SECTIONS = ['specialist_reviews'] as const
 
 /** Every documented `/factonio` query parameter, in the order `pageHref` writes them. */
 export const ROUTE_PARAMS = [
@@ -68,7 +70,7 @@ export function readRoute() {
     since: p('since'),
     until: p('until'),
     range: oneOf(INSIGHT_RANGES, p('range')),
-    section: oneOf(REPO_SECTIONS, p('section')),
+    section: oneOf([...REPO_SECTIONS, ...INSPECTOR_SECTIONS], p('section')),
     harness: p('harness') === '1',
   }
 }
@@ -95,6 +97,9 @@ export const navigatePage = (params: RouteParams): void => host.navigate(pageHre
 
 /** The Inspector in `Work` on a workstream (and its unit and stage, when given). */
 export const inspectorHref = (ws: string, unit?: string | null, stage?: string | null): string => pageHref({ tab: 'work', ws, unit, stage })
+
+/** A unit's `Specialist reviews` section in the Inspector (scrolled to and focused once it mounts). */
+export const specialistsHref = (ws: string, unit: string): string => pageHref({ tab: 'work', ws, unit, section: 'specialist_reviews' })
 
 /** One gate selected in `Work`. */
 export const gateHref = (itemId: string): string => pageHref({ tab: 'work', item: itemId })

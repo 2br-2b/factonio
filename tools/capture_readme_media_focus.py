@@ -7,7 +7,7 @@ shim, the host's real React reconciler (`--react real`, after `bun install`), or
 
 * `journeys`: the open Unit's keyboard-only verification flow at a narrow (320px) and a wide (560px) pane: Tab to the
   AI Verification stage, Enter, Space, Space (never refocused), a data refresh plus live-clock re-renders with the
-  focus still visible on it, Tab to its `AI Verification in dashboard` link, then Escape back to the stage row.
+  focus still visible on it, Tab to its open-in-dashboard icon, then Escape back to the stage row.
 * `controls`: a fixed fixture of the focus outcomes a reconciler decides: a re-rendered control keeps focus (also with
   changed props or a keyed sibling inserted before it); a removed, re-keyed or re-parented control, or a deliberate
   blur, leaves it on `BODY`; an effect's intentional move wins; a disabled control and a focused node outside the
@@ -284,7 +284,8 @@ def _is_stage(f: dict[str, Any]) -> bool:
 
 
 def _is_detail_link(f: dict[str, Any]) -> bool:
-    return f["tag"] == "A" and f["peek"] == "ai_verification" and str(f["label"]).startswith("AI Verification in dashboard")
+    """The open AI Verification stage's own control past its row: its open-in-dashboard icon."""
+    return f["tag"] == "A" and f["peek"] == "ai_verification" and str(f["label"]).startswith("Open AI Verification in dashboard")
 
 
 def _visible(f: dict[str, Any]) -> bool:
@@ -333,7 +334,7 @@ def run_journey(page: CdpPipe, base: str, scene: str, pane: int) -> list[dict[st
     record("Focus stays visible through live ticks and a data refresh", f,
            _is_stage(f) and f["expanded"] == "true" and _visible(f) and f["rest_calls"] > calls, refetched=f["rest_calls"] - calls)
     tabs, f = _tab_until(page, _is_detail_link, 40)
-    record("Tab to AI Verification in dashboard", f, _is_detail_link(f) and _visible(f), tabs=tabs)
+    record("Tab to Open AI Verification in dashboard", f, _is_detail_link(f) and _visible(f), tabs=tabs)
     page.press("Escape")
     f = page.focus()
     record("Escape returns to the AI Verification stage", f, _is_stage(f) and f["expanded"] == "false" and f["peek"] is None and _visible(f))

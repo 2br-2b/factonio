@@ -184,7 +184,7 @@ SIDEBAR_HTML = f"""<!doctype html>
   </div>
   <script type="module">
     import {{ __mount }} from 'react';
-    import {{ bootPlugin, cardsScene, interventionScene, laneScene, markDoneScene, qaOverflow, railFault, verifyScene, RAIL_GLOBAL_INBOX, RAIL_ITEMS_OPEN, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
+    import {{ bootPlugin, cardsScene, interventionScene, laneScene, markDoneScene, qaOverflow, railFault, retryScene, verifyScene, RAIL_GLOBAL_INBOX, RAIL_ITEMS_OPEN, RAIL_OPEN, RAIL_SESSION, RAIL_STATUS, RAIL_TAXONOMY }} from '/__harness/mock-data.js';
 
     // Global reads of this scene: 4 need you across chats (3 here), with the real inbox-kind labels.
     window.__fcV2Scene = (route, query) => {{
@@ -199,6 +199,9 @@ SIDEBAR_HTML = f"""<!doctype html>
     // no hold control; blocking: the blockers, one hold control in the sidebar, then the same five);
     // `?scene=verify-<name>` serves one Workstream whose Unit opens on its verification state (`verifyScene`);
     // `?scene=cards` serves the Workstream and Unit card states the default sidebar never shows together (`cardsScene`);
+    // `?scene=retry-1`…`retry-7` serve the approved retry / rerun / Specialist reviews cases, `retry-all` all seven and
+    // `retry-fallback` Cases 1, 3 and 6 as an older backend serves them, `retry-reruns` Case 1 with Behavior Check run
+    // three times (`retryScene`);
     // `?scene=decision|recovery|recovery-cleared|long|missing` serves intervention cards, opened in the stack
     // (`interventionScene`; `&check=present|unavailable` on `recovery`);
     // `?scene=mark-done` advertises `workstream_done`: the workstream menu offers `Mark Done`, whose POST succeeds, or
@@ -209,7 +212,7 @@ SIDEBAR_HTML = f"""<!doctype html>
     const verify = verifyScene(qs.get('scene'));
     const cards = interventionScene(qs.get('scene'), 'sidebar', qs.get('check') ?? undefined);
     const markDone = markDoneScene(qs.get('scene'), qs.get('refuse') === '1');
-    const qaCards = cardsScene(qs.get('scene'));
+    const qaCards = cardsScene(qs.get('scene')) ?? retryScene(qs.get('scene'));
     const lanes = verify?.answer ?? cards?.answer ?? markDone?.answer ?? qaCards?.answer ?? laneScene(qs.get('scene'), 'sidebar');
     if (lanes) {{
       const base = window.__fcV2Scene;
