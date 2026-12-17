@@ -1365,51 +1365,110 @@ class TestObservationRetention(unittest.TestCase):
 
 
 _POSITIVE_CONTROL = """
-import json, sys, time
+import atexit, json, sqlite3, sys, threading, time
 from hermes_cli.plugins import PluginManager
 from factonio.metrics import observation as obs, observation_store as store, worker_observation as wo
 from factonio.foundation import store_kanban as sk
 stage, now = sys.argv[1], float(sys.argv[2])
 binding = obs.WorkerBinding("default", "t_obs1", 1, "acme-api-i7")
-if stage == "fire":
-    m = PluginManager()
-    m.discover_and_load(force=True)
-    for hook, payload in json.loads(sys.argv[3]):
-        m.invoke_hook(hook, **payload)
-else:
+if stage == "prepare":
+    # The one-time store creation (schema, staging publication) happens before the worker starts, so the worker's
+    # bounded exit flush only performs an ordinary write.
+    store._open_rw(store.observations_db_path()).close()
+elif stage == "read":
     task, run, event, gen = sk.query_run_attribution(sk.resolve_kanban_db_path("default"), "t_obs1", 1)
     ctx = obs.run_context(binding, task, run, obs.admission_record("default", "t_obs1", 1, event), gen)
     status, found = store.read_run_summaries([ctx.key])
     state, summary, calls = store.read_run_calls(ctx.key, now=now)
     print(json.dumps({"status": status, "calls": found[ctx.key].calls, "lost": found[ctx.key].lost,
                       "complete": found[ctx.key].complete, "detail": state, "detail_calls": len(calls)}))
+else:
+    # The worker invokes the hooks and exits normally: only the observer's automatic exit flush persists anything.
+    m = PluginManager()
+    m.discover_and_load(force=True)
+    loaded = sys.modules[next(cb.__module__ for cb in m._hooks["post_api_request"] if "worker_observation" in cb.__module__)]
+    events, hold = json.loads(sys.argv[3]), float(sys.argv[4])
+    if hold:  # keep the writer busy past the interpreter's own exit, yet well inside the exit flush bound
+        attribution = loaded.OBSERVER.attribution
+        loaded.OBSERVER.attribution = lambda b: (time.sleep(hold), attribution(b))[1]
+    if stage == "fire-without-exit-flush":
+        register = atexit.register
+        atexit.register = lambda fn, *a, **k: fn if getattr(fn, "__self__", None) is loaded.OBSERVER else register(fn, *a, **k)
+    if stage == "fail-first-init":
+        # The first initialization dies under the writer at exit (finalization removing its staging directory:
+        # disk I/O error). The first batch is the first call alone; later calls queue behind it.
+        lstore, entered, release = sys.modules[f"{loaded.__package__}.observation_store"], threading.Event(), threading.Event()
+        real = lstore._initialize
+        def first_init(path):
+            lstore._initialize = real
+            entered.set()
+            release.wait(60)
+            raise sqlite3.OperationalError("disk I/O error")
+        lstore._initialize = first_init
+        for hook, payload in events[:2]:
+            m.invoke_hook(hook, **payload)
+        assert entered.wait(60), "the first call never reached store initialization"
+        events = events[2:]
+    for hook, payload in events:
+        m.invoke_hook(hook, **payload)
+    if stage == "fail-first-init":
+        atexit.register(release.set)  # registered after the observer's flush, so it runs first: at exit
 """
 
 
 class TestObservationShortLivedWorker(unittest.TestCase):
+    """Fresh worker processes, public hooks only, persisted solely by the production exit flush."""
+
+    _EXPECTED = {"status": "ok", "calls": 2, "lost": 0, "complete": True, "detail": "ok", "detail_calls": 2}
+
     def test_observation_public_positive_control_in_fresh_worker_processes(self):
-        """Fresh processes, public hooks only: a primary turn across a compaction is observed and readable; a
-        background-review fork (same session, no pre_llm_call) and a child contribute nothing."""
-        with isolated_hermes_home() as home:
-            profile = _worker_profile(home)
-            now = time.time()
-            _seed(home / "kanban.db", now)
+        """A primary turn across a compaction is observed and readable; a background-review fork (same session, no
+        pre_llm_call) and a child contribute nothing."""
+        self.assertEqual(self._run("fire"), self._EXPECTED)
+
+    def test_observation_positive_control_depends_on_the_automatic_exit_flush(self):
+        """Negative control: the same worker, writer held past interpreter exit, persists its calls only through the
+        automatic exit flush. Without that flush registered the run is never written (the read process fails)."""
+        self.assertEqual(self._run("fire", hold=0.5), self._EXPECTED)
+        with self.assertRaisesRegex(AssertionError, "KeyError"):
+            self._run("fire-without-exit-flush", hold=0.5)
+
+    def test_observation_first_initialization_failing_at_exit_reports_the_honest_loss(self):
+        """A worker whose first store initialization dies under it at exit reports the call it could not persist as
+        lost: the run reads incomplete, never as a complete run with one call fewer."""
+        events = [("pre_llm_call", _turn()), ("post_api_request", _call("a", ago=60, now=self.now)),
+                  ("post_api_request", _call("final", ago=50, now=self.now))]
+        self.assertEqual(self._run("fail-first-init", events, prepare=False), {
+            "status": "ok", "calls": 1, "lost": 1, "complete": False, "detail": "partial", "detail_calls": 1})
+
+    def setUp(self):
+        self.now = time.time()
+
+    def _run(self, stage: str, events: Optional[list[tuple[str, dict[str, Any]]]] = None, *, hold: float = 0.0,
+             prepare: bool = True) -> Any:
+        """In a fresh home: optionally ``prepare`` the store, run ``stage`` then ``read`` in fresh processes; the
+        read stage's JSON."""
+        now = self.now
+        if events is None:
             events = [("pre_llm_call", _turn()), ("post_api_request", _call("a", ago=60, now=now)),
                       ("post_api_request", _call("fork", turn="fork-turn", ago=55, now=now)),
                       ("pre_llm_call", _turn(CHILD, "child-turn")),
                       ("post_api_request", _call("child", session=CHILD, turn="child-turn", ago=55, now=now)),
                       ("post_compaction", _compaction(MAIN, ROTATED)),
                       ("post_api_request", _call("final", session=ROTATED, ago=50, now=now))]
-            payload = json.dumps([(h, {k: v for k, v in p.items() if k != "assistant_message"}) for h, p in events])
+        payload = json.dumps([(h, {k: v for k, v in p.items() if k != "assistant_message"}) for h, p in events])
+        with isolated_hermes_home() as home:
+            profile = _worker_profile(home)
+            _seed(home / "kanban.db", now)
             env = {**os.environ, **_env(), "HERMES_HOME": str(profile), "PYTHONPATH": os.pathsep.join(sys.path)}
+            stages = [["prepare", str(now)]] if prepare else []
             out = []
-            for argv in (["fire", str(now), payload], ["read", str(now)]):
+            for argv in [*stages, [stage, str(now), payload, str(hold)], ["read", str(now)]]:
                 done = subprocess.run([sys.executable, "-c", _POSITIVE_CONTROL, *argv], env=env, timeout=120,
                                       capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr[-2000:])
                 out.append(done.stdout)
-            self.assertEqual(json.loads(out[1]), {"status": "ok", "calls": 2, "lost": 0, "complete": True,
-                                                  "detail": "ok", "detail_calls": 2})
+            return json.loads(out[-1])
 
 
 class TestObservationPureRules(unittest.TestCase):
